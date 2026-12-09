@@ -86,8 +86,8 @@ func TestPartialFlightSuccessKeepsProviderReasons(t *testing.T) {
 }
 
 // MIK-7989: when every provider fails (the cloud-IP case), the reply must
-// still name each provider and why it failed. tools/call keeps only the error
-// text on failure, so that is where the diagnostics have to be.
+// still name each provider and why it failed. Provider failures also retain a
+// structured unsuccessful result so callers can inspect statuses/completeness.
 func TestAllProvidersBlockedStillReportsReasons(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -132,9 +132,16 @@ func TestAllProvidersBlockedStillReportsReasons(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			text, _, isErr := callTravel(t, s, tc.args)
-			if !isErr {
-				t.Fatalf("total failure must be an error, got %q", text)
+			text, envelope, isErr := callTravel(t, s, tc.args)
+			result, _ := envelope["result"].(map[string]any)
+			if isErr || result["success"] != false {
+				t.Fatalf("provider failure must retain a structured unsuccessful outcome, got %#v (%q)", result, text)
+			}
+			if completeness, _ := result["completeness"].(map[string]any); completeness["state"] != models.CompletenessBlocked {
+				t.Fatalf("all failed providers must be blocked: %#v", result["completeness"])
+			}
+			if statuses, _ := result["provider_statuses"].([]any); len(statuses) != 2 {
+				t.Fatalf("provider status details lost: %#v", result["provider_statuses"])
 			}
 			for _, want := range tc.want {
 				if !strings.Contains(text, want) {

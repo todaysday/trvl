@@ -33,7 +33,9 @@ const (
 	PriceWarningMinStayUnknown = "min_stay_unknown"
 	// PriceWarningFirstMonthRent marks a quote that is the first month's rent
 	// (Spotahome), not necessarily the recurring monthly rent.
-	PriceWarningFirstMonthRent = "first_month_rent"
+	PriceWarningFirstMonthRent    = "first_month_rent"
+	PriceWarningPartialStayOffers = "partial_stay_offers"
+	PriceWarningUnavailableOffers = "unavailable_offers"
 )
 
 // FinalizeHotelPriceTrust fills source-level trust metadata, chooses the
@@ -77,6 +79,23 @@ func FinalizeHotelResultPriceTrust(h *HotelResult, preferredCurrency string, now
 	}
 
 	h.Sources = finalizePriceSources(h.Sources, now)
+	// Source-specific caveats belong to the selected quote. The complete
+	// originals remain on every source, including unavailable/partial offers.
+	for _, source := range h.Sources {
+		for _, warning := range source.Warnings {
+			h.PriceWarnings = withoutString(h.PriceWarnings, warning)
+		}
+	}
+	h.PriceWarnings = withoutString(h.PriceWarnings, PriceWarningPartialStayOffers)
+	h.PriceWarnings = withoutString(h.PriceWarnings, PriceWarningUnavailableOffers)
+	for _, source := range h.Sources {
+		if !sourceMatchesRequestedStay(source) {
+			h.PriceWarnings = appendUniqueString(h.PriceWarnings, PriceWarningPartialStayOffers)
+		}
+		if !sourceAvailableForHeadline(source) && (source.MatchesRequest == nil || *source.MatchesRequest) {
+			h.PriceWarnings = appendUniqueString(h.PriceWarnings, PriceWarningUnavailableOffers)
+		}
+	}
 	preferredCurrency = strings.ToUpper(strings.TrimSpace(preferredCurrency))
 	h.Sources = dropSubFloorQuotes(h.Sources, preferredCurrency, convert)
 	if selected, ok := selectPrimaryHotelSource(h.Sources, preferredCurrency, h.Currency, convert); ok {
@@ -88,7 +107,10 @@ func FinalizeHotelResultPriceTrust(h *HotelResult, preferredCurrency string, now
 		// The headline credits the quote the trust rule picked; cheapest_source
 		// below may name a cheaper, less trusted one.
 		h.HeadlineProvider = selected.Provider
-		h.PriceProvenance = ""
+		h.PriceProvenance = selected.Provenance
+		for _, warning := range selected.Warnings {
+			h.PriceWarnings = appendUniqueString(h.PriceWarnings, warning)
+		}
 		h.PriceWarnings = withoutString(h.PriceWarnings, PriceWarningCurrencyNotConverted)
 		if preferredCurrency != "" && h.Currency != preferredCurrency {
 			if amount, ok := convertPrice(convert, h.Price, h.Currency, preferredCurrency); ok {
@@ -100,7 +122,7 @@ func FinalizeHotelResultPriceTrust(h *HotelResult, preferredCurrency string, now
 		// Savings are displayed in the headline's currency ("saves EUR 20"),
 		// but merge computed them in whichever currency had the most quotes.
 		// Restate them in the headline currency, or drop them if they cannot be.
-		h.Savings, h.CheapestSource = savingsIn(h.Sources, h.Currency, convert)
+		h.Savings, h.CheapestSource = savingsIn(comparableSources(h.Sources, selected), h.Currency, convert)
 		if selected.BookingURL != "" {
 			h.BookingURL = selected.BookingURL
 		}
@@ -249,7 +271,7 @@ func topTrustTier(sources []PriceSource) []PriceSource {
 	var tier []PriceSource
 	bestConf, bestBasis := 0, -1
 	for _, s := range sources {
-		if s.Price <= 0 || strings.TrimSpace(s.Currency) == "" {
+		if s.Price <= 0 || strings.TrimSpace(s.Currency) == "" || !sourceAvailableForHeadline(s) || !sourceMatchesRequestedStay(s) {
 			continue
 		}
 		conf, basis := priceConfidenceRank(s.PriceConfidence), priceBasisRank(s.PriceBasis)
@@ -261,7 +283,7 @@ func topTrustTier(sources []PriceSource) []PriceSource {
 			tier = append(tier, s)
 		}
 	}
-	return tier
+	return largestComparableGroup(tier, false)
 }
 
 // cheapestConverted compares sources by their price converted into currency,
@@ -289,6 +311,7 @@ func cheapestConverted(sources []PriceSource, currency string, convert func(amou
 // converted into currency, and the cheapest provider. Quotes the converter
 // cannot handle are left out; fewer than two comparable quotes means none.
 func savingsIn(sources []PriceSource, currency string, convert func(amount float64, from, to string) (float64, bool)) (float64, string) {
+	sources = largestComparableGroup(sources, false)
 	minPrice, maxPrice := math.MaxFloat64, 0.0
 	cheapest, n := "", 0
 	for _, s := range sources {

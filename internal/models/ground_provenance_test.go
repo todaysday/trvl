@@ -14,8 +14,9 @@ func groundRouteFixture(provider string, price float64, prov PriceProvenance, ur
 		Currency:        "EUR",
 		ComparablePrice: price,
 		PriceProvenance: prov,
-		Departure:       GroundStop{City: "Prague", Time: "2026-07-01T08:00:00"},
-		Arrival:         GroundStop{City: "Vienna", Time: "2026-07-01T12:00:00"},
+		Departure:       GroundStop{City: "Prague", Station: "Florenc", Time: "2026-07-01T08:00:00"},
+		Arrival:         GroundStop{City: "Vienna", Station: "Erdberg", Time: "2026-07-01T12:00:00"},
+		Legs:            []GroundLeg{{Type: "bus", Provider: "FlixBus", ServiceNumber: "N60"}},
 		BookingURL:      url,
 	}
 }

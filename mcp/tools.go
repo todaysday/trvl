@@ -90,13 +90,17 @@ func registerTools(s *Server) {
 		coalesceTripTool(),
 	}
 	s.toolDefs = make(map[string]ToolDef, len(legacyTools)+1)
-	for _, tool := range legacyTools {
-		tool = withSearchResultsApp(tool)
+	for i, tool := range legacyTools {
+		tool = withSearchResultsApp(withSourcesSchema(tool))
+		legacyTools[i] = tool
 		s.toolDefs[tool.Name] = tool
 	}
-	s.toolDefs["travel"] = travelTool()
+	s.toolDefs["travel"] = withSourcesSchema(travelTool())
 	s.tools = advertisedToolSurface(legacyTools)
-	s.handlers["travel"] = s.handleTravel
+	for i, tool := range s.tools {
+		s.tools[i] = s.toolDefs[tool.Name]
+	}
+	s.handlers["travel"] = sourceScopeHandler(s.handleTravel)
 	// plan_journey is a smart capability reachable via the travel router intent,
 	// not a legacy compatibility alias — registered as a handler but kept out of
 	// the advertised legacyTools surface (see registeredMCPCompatibilityAliasCount).
@@ -106,7 +110,7 @@ func registerTools(s *Server) {
 	// toolDefs for discoverability/validation but it is deliberately kept out of
 	// the advertised legacyTools surface so the compatibility-alias count is
 	// unchanged.
-	s.toolDefs[nlSupertoolName] = nlSupertoolTool()
+	s.toolDefs[nlSupertoolName] = withSourcesSchema(nlSupertoolTool())
 	s.handlers[nlSupertoolName] = s.wrapHandler(nlSupertoolName, handleNLSupertool)
 	// travel_nudges surfaces grounded proactive nudges from the personal travel
 	// graph. Like plan_journey, it is a smart capability reachable via the travel
@@ -191,6 +195,11 @@ func registerTools(s *Server) {
 // search in trip state. name is used for slog metrics.
 func (s *Server) wrapHandler(name string, inner ToolHandler) ToolHandler {
 	return func(ctx context.Context, args map[string]any, elicit ElicitFunc, sampling SamplingFunc, progress ProgressFunc) ([]ContentBlock, interface{}, error) {
+		var scopeErr error
+		ctx, scopeErr = withRequestSources(ctx, args)
+		if scopeErr != nil {
+			return nil, nil, scopeErr
+		}
 		// Start span before semaphore so queued time is part of the span.
 		ctx, span := telemetry.Tracer().Start(ctx, "mcp.tool."+name)
 		defer span.End()

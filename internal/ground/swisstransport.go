@@ -44,6 +44,7 @@ type swissTransportResponse struct {
 type swissTransportStop struct {
 	Station struct {
 		Name string `json:"name"`
+		ID   string `json:"id"`
 	} `json:"station"`
 	Departure string `json:"departure"`
 	Arrival   string `json:"arrival"`
@@ -130,13 +131,15 @@ func parseSwissTransportConnections(body []byte, from, to string) ([]models.Grou
 			Provider:  "swiss_transport",
 			Duration:  swissTransportDuration(c.Duration, start, end),
 			Transfers: c.Transfers,
-			Departure: models.GroundStop{City: from, Station: c.From.Station.Name, Time: start},
-			Arrival:   models.GroundStop{City: to, Station: c.To.Station.Name, Time: end},
+			Departure: withSwissUIC(models.GroundStop{City: from, Station: c.From.Station.Name, Time: start}, c.From.Station.ID),
+			Arrival:   withSwissUIC(models.GroundStop{City: to, Station: c.To.Station.Name, Time: end}, c.To.Station.ID),
 		}
 		for _, sec := range c.Sections {
 			var leg models.GroundLeg
 			leg.Departure.Station, leg.Departure.Time = sec.Departure.Station.Name, oebbShopParseTime(sec.Departure.Departure)
 			leg.Arrival.Station, leg.Arrival.Time = sec.Arrival.Station.Name, oebbShopParseTime(sec.Arrival.Arrival)
+			leg.Departure = withSwissUIC(leg.Departure, sec.Departure.Station.ID)
+			leg.Arrival = withSwissUIC(leg.Arrival, sec.Arrival.Station.ID)
 			switch {
 			case sec.Journey != nil:
 				leg.Type = swissTransportLegType(sec.Journey.Category)

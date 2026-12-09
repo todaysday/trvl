@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync"
 
 	"github.com/MikkoParkkola/trvl/internal/batchexec"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/searchctx"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 // Round-trip support combines two complementary sources:
@@ -50,6 +52,14 @@ const (
 // ReturnDate differs from this call's), so there is no self-deadlock.
 func searchRoundTripComposed(ctx context.Context, client *batchexec.Client, origin, destination, date string, opts SearchOptions) (*models.FlightSearchResult, error) {
 	returnDate := opts.ReturnDate
+	// Independent MCP return fares do not share Google's rate budget. Start
+	// them beside leg searches so three polling budgets do not add serially.
+	var bridgeReturn <-chan providerOutcome
+	if sources.Allows(opts.Sources, "go2trip") {
+		result := make(chan providerOutcome, 1)
+		bridgeReturn = result
+		go func() { result <- searchBridgeNativeReturn(ctx, origin, destination, date, opts) }()
+	}
 
 	// Per-leg options are one-way (clear ReturnDate) and must not collapse to a
 	// single result before pairing (clear FirstResult).
@@ -77,11 +87,26 @@ func searchRoundTripComposed(ctx context.Context, client *batchexec.Client, orig
 	// rare unset-currency path, where normalisation harmlessly no-ops. If this
 	// shifts a 429 onto an inbound leg, split-ticket simply has fewer options — an
 	// acceptable trade to secure the native return fare the user actually asked for.
-	googleRT, googleStatuses := searchGoogleNativeRoundTrip(ctx, client, origin, destination, date, returnDate, opts, nativeRoundTripCurrency(opts, nil, nil))
+	var googleRT []models.FlightResult
+	var googleStatuses []models.ProviderStatus
+	if sources.Allows(opts.Sources, "google_flights") {
+		googleRT, googleStatuses = searchGoogleNativeRoundTrip(ctx, client, origin, destination, date, returnDate, opts, nativeRoundTripCurrency(opts, nil, nil))
+	}
 	statuses = append(statuses, googleStatuses...)
 
-	outbound, outErr := SearchFlightsWithClient(legCtx, client, origin, destination, date, legOpts)
-	inbound, inErr := SearchFlightsWithClient(legCtx, client, destination, origin, returnDate, legOpts)
+	var outbound, inbound *models.FlightSearchResult
+	var outErr, inErr error
+	var legsWG sync.WaitGroup
+	legsWG.Add(2)
+	go func() {
+		defer legsWG.Done()
+		outbound, outErr = SearchFlightsWithClient(legCtx, client, origin, destination, date, legOpts)
+	}()
+	go func() {
+		defer legsWG.Done()
+		inbound, inErr = SearchFlightsWithClient(legCtx, client, destination, origin, returnDate, legOpts)
+	}()
+	legsWG.Wait()
 
 	var outFlights, inFlights []models.FlightResult
 	if outbound != nil {
@@ -94,6 +119,15 @@ func searchRoundTripComposed(ctx context.Context, client *batchexec.Client, orig
 	}
 
 	composed, truncated := composeRoundTrips(outFlights, inFlights, opts)
+	if opts.MaxPrice > 0 {
+		withinBudget := composed[:0]
+		for _, candidate := range composed {
+			if candidate.Price <= float64(opts.MaxPrice) {
+				withinBudget = append(withinBudget, candidate)
+			}
+		}
+		composed = withinBudget
+	}
 
 	// Native round-trip pass (Skiplagged, then the Google fares fetched above, then
 	// Kiwi): providers that price a return as a single fare can beat the sum of two
@@ -103,7 +137,11 @@ func searchRoundTripComposed(ctx context.Context, client *batchexec.Client, orig
 	// discounted native fare naturally outranks a more expensive composed pair;
 	// FareType keeps the two honestly distinguishable. Skiplagged and Kiwi run
 	// after the legs — distinct providers, no shared Google rate budget.
-	nativeRT, nativeStatuses := searchNativeRoundTrip(legCtx, client, origin, destination, date, returnDate, opts, nativeRoundTripCurrency(opts, composed, outFlights))
+	var nativeRT []models.FlightResult
+	var nativeStatuses []models.ProviderStatus
+	if sources.Allows(opts.Sources, "skiplagged") {
+		nativeRT, nativeStatuses = searchNativeRoundTrip(legCtx, client, origin, destination, date, returnDate, opts, nativeRoundTripCurrency(opts, composed, outFlights))
+	}
 	statuses = append(statuses, nativeStatuses...)
 	nativeRT = append(nativeRT, googleRT...)
 
@@ -111,7 +149,11 @@ func searchRoundTripComposed(ctx context.Context, client *batchexec.Client, orig
 	// full return total, return chosen at booking). kiwiEligibleOptions wrongly
 	// excluded ReturnDate as unsupported — verified live it is supported — so
 	// query it natively too; its discounted returns then compete in the merge.
-	kiwiRT, kiwiStatuses := searchKiwiNativeRoundTrip(ctx, client, origin, destination, date, returnDate, opts, nativeRoundTripCurrency(opts, composed, outFlights))
+	var kiwiRT []models.FlightResult
+	var kiwiStatuses []models.ProviderStatus
+	if sources.Allows(opts.Sources, "kiwi") {
+		kiwiRT, kiwiStatuses = searchKiwiNativeRoundTrip(ctx, client, origin, destination, date, returnDate, opts, nativeRoundTripCurrency(opts, composed, outFlights))
+	}
 	statuses = append(statuses, kiwiStatuses...)
 	nativeRT = append(nativeRT, kiwiRT...)
 
@@ -126,9 +168,20 @@ func searchRoundTripComposed(ctx context.Context, client *batchexec.Client, orig
 	// When unset: silent fast skip (no error, no warning, no latency).
 	// Any AFKLM error is non-fatal (log + continue). --provider afklm remains
 	// "AFKLM only"; this path only augments the default Google+Kiwi+Skiplagged.
-	afklmRT, afklmSt := searchAFKLMNativeRoundTrip(ctx, origin, destination, date, returnDate, opts)
+	var afklmRT []models.FlightResult
+	var afklmSt []models.ProviderStatus
+	if sources.Allows(opts.Sources, "afklm") {
+		afklmRT, afklmSt = searchAFKLMNativeRoundTrip(ctx, origin, destination, date, returnDate, opts)
+	}
 	statuses = append(statuses, afklmSt...)
 	nativeRT = append(nativeRT, afklmRT...)
+	if bridgeReturn != nil {
+		ext := awaitBridgeNativeReturn(ctx, bridgeReturn)
+		if ext.status.ID != "" {
+			statuses = append(statuses, ext.status)
+			nativeRT = append(nativeRT, ext.flights...)
+		}
+	}
 
 	// One hop further: native fares that priced the return "at booking" carry
 	// only an outbound leg, so there is nothing for a return-leg condition filter
@@ -256,6 +309,7 @@ func composeRoundTrips(outbound, inbound []models.FlightResult, opts SearchOptio
 // its Direction ("outbound"/"inbound") so consumers can tell the return legs
 // apart in the otherwise-flat Legs slice (return-ticket data, not just one-way).
 func composeItinerary(out, in models.FlightResult) models.FlightResult {
+	out, in = out.Clone(), in.Clone()
 	legs := make([]models.FlightLeg, 0, len(out.Legs)+len(in.Legs))
 	legs = append(legs, taggedLegs(out.Legs, "outbound")...)
 	legs = append(legs, taggedLegs(in.Legs, "inbound")...)
@@ -265,14 +319,18 @@ func composeItinerary(out, in models.FlightResult) models.FlightResult {
 	warnings = append(warnings, in.Warnings...)
 
 	return models.FlightResult{
-		Price:    out.Price + in.Price,
-		Currency: out.Currency,
-		Duration: out.Duration + in.Duration,
-		Stops:    out.Stops + in.Stops,
-		Provider: composedProviderLabel(out.Provider, in.Provider),
-		FareType: models.FareSplitTickets,
-		Legs:     legs,
-		Warnings: warnings,
+		SourceRefs:      models.MergeSourceRefs(out.SourceRefs, in.SourceRefs),
+		SegmentSources:  []models.PriceSource{composedLegQuote(out, "outbound"), composedLegQuote(in, "inbound")},
+		SelfConnect:     out.SelfConnect || in.SelfConnect,
+		ComparablePrice: out.PriceForRanking() + in.PriceForRanking(),
+		Price:           out.Price + in.Price,
+		Currency:        out.Currency,
+		Duration:        out.Duration + in.Duration,
+		Stops:           out.Stops + in.Stops,
+		Provider:        composedProviderLabel(out.Provider, in.Provider),
+		FareType:        models.FareSplitTickets,
+		Legs:            legs,
+		Warnings:        warnings,
 	}
 }
 

@@ -17,6 +17,7 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/destinations"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/searchctx"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 	"golang.org/x/sync/singleflight"
 	"golang.org/x/time/rate"
 )
@@ -30,7 +31,7 @@ var groundCache = cache.New()
 // groundCacheTTL is the TTL for cached ground transport results.
 const groundCacheTTL = 10 * time.Minute
 
-const sharedGroundSearchTimeout = 30 * time.Second
+const sharedGroundSearchTimeout = 120 * time.Second
 
 // httpClient is a shared HTTP client with sensible timeouts for FlixBus/RegioJet.
 var httpClient = newGuardedHTTPClient()
@@ -52,6 +53,8 @@ func rateLimitedDo(ctx context.Context, limiter *rate.Limiter, req *http.Request
 
 // SearchOptions configures a ground transport search.
 type SearchOptions struct {
+	Sources               []string // unified selection inherited by composed searches
+	Adults                int      // party size for external transport sources; default 1
 	Currency              string   // Default: EUR
 	Providers             []string // Filter to specific providers; empty = all
 	ExcludeProviders      []string // Skip these providers even when otherwise enabled
@@ -110,6 +113,14 @@ func providerEnabled(name string, include, exclude []string) bool {
 // SearchByName searches all providers for ground transport between two cities
 // given by name. Resolves city names to provider-specific IDs automatically.
 func SearchByName(ctx context.Context, from, to, date string, opts SearchOptions) (*models.GroundSearchResult, error) {
+	var sourceErr error
+	ctx, opts.Sources, sourceErr = sources.Bind(ctx, opts.Sources, sources.Ground)
+	if sourceErr != nil {
+		return nil, sourceErr
+	}
+	if opts.Adults <= 0 {
+		opts.Adults = 1
+	}
 	// A per-call override takes over entirely, bypassing defaults, caching,
 	// and every provider — the same contract flights.SearchOptions.SearchOverride
 	// gives test callers. See SearchOptions.SearchOverride.
@@ -200,7 +211,7 @@ func SearchByName(ctx context.Context, from, to, date string, opts SearchOptions
 // currency, provider filters, price and type filters, browser fallbacks. The
 // cache key appends savingsoff to it; the savings-pass memo uses it as is.
 func groundTripKey(from, to, date string, opts SearchOptions) string {
-	return fmt.Sprintf("%s|%s|%s|%s|%s|%.2f|%s|%t|x=%s", from, to, date, opts.Currency, groundProviderKey(opts), opts.MaxPrice, opts.Type, browserFallbacksEnabled(opts), groundExcludeKey(opts))
+	return fmt.Sprintf("sources=%s|mcp=%s|adults=%d|", sources.Key(opts.Sources), sources.ConfigurationKey(), max(1, opts.Adults)) + fmt.Sprintf("%s|%s|%s|%s|%s|%.2f|%s|%t|x=%s", from, to, date, opts.Currency, groundProviderKey(opts), opts.MaxPrice, opts.Type, browserFallbacksEnabled(opts), groundExcludeKey(opts))
 }
 
 // groundPassKey is the savings-pass memo key for a ground trip.
@@ -217,8 +228,22 @@ func searchRoundTripByName(ctx context.Context, from, to, date, returnDate strin
 	oneWay := opts
 	oneWay.ReturnDate = ""
 
-	outbound, outErr := SearchByName(ctx, from, to, date, oneWay)
-	inbound, inErr := SearchByName(ctx, to, from, returnDate, oneWay)
+	// Each direction has its own provider polling budget. Run them together
+	// so one round trip stays within one request deadline instead of adding
+	// two independent 90-second MCP waits.
+	var outbound, inbound *models.GroundSearchResult
+	var outErr, inErr error
+	var directions sync.WaitGroup
+	directions.Add(2)
+	go func() {
+		defer directions.Done()
+		outbound, outErr = SearchByName(ctx, from, to, date, oneWay)
+	}()
+	go func() {
+		defer directions.Done()
+		inbound, inErr = SearchByName(ctx, to, from, returnDate, oneWay)
+	}()
+	directions.Wait()
 
 	// Propagate an error only when BOTH directions fail; a single working
 	// direction is still useful and must not be masked by the other's failure.
@@ -299,14 +324,14 @@ func searchByNameCore(ctx context.Context, from, to, date string, opts SearchOpt
 	results := make(chan providerResult, searchResultBufferCapacity())
 
 	useProvider := func(name string) bool {
-		return providerEnabled(name, opts.Providers, opts.ExcludeProviders)
+		return sources.Allows(opts.Sources, name) && providerEnabled(name, opts.Providers, opts.ExcludeProviders)
 	}
 
 	// Rows for providers asked for by name that were not launched: their route
 	// gate says they do not serve the pair, or a required key is missing.
 	// An unfiltered search lists only the providers it queried.
 	var gated []models.ProviderStatus
-	explicit := len(opts.Providers) > 0
+	explicit := len(opts.Providers) > 0 || len(opts.Sources) > 0
 	notServed := func(name string) {
 		if explicit {
 			gated = append(gated, models.ProviderStatus{ID: name, Name: name, Status: models.StatusSkipped, Reason: models.ReasonRouteNotServed})
@@ -622,6 +647,9 @@ func searchByNameCore(ctx context.Context, from, to, date string, opts SearchOpt
 		})
 	}
 
+	if useProvider("virail") {
+		launchBridgeGround(ctx, &wg, results, from, to, date, opts)
+	}
 	go func() {
 		wg.Wait()
 		close(results)
@@ -633,6 +661,10 @@ func searchByNameCore(ctx context.Context, from, to, date string, opts SearchOpt
 		statuses = append(statuses, gated...)
 		sort.Slice(statuses, func(i, j int) bool { return statuses[i].ID < statuses[j].ID })
 	}
+
+	// Classify native fares before normalization captures their raw source
+	// quotes, so the resolver preserves estimated/unavailable provenance.
+	classifyGroundProvenance(allRoutes)
 
 	// Normalize currencies for truthful cross-currency ranking BEFORE filter
 	// (so MaxPrice uses comparable numbers) and BEFORE resolve. Target mirrors
@@ -659,10 +691,6 @@ func searchByNameCore(ctx context.Context, from, to, date string, opts SearchOpt
 		}
 		normalizeGroundCurrencies(ctx, allRoutes, target, conv)
 	}
-
-	// Fail-closed provenance: only parsers mark a fare live; a priced route
-	// without a provenance is estimated and Price 0 is unavailable.
-	classifyGroundProvenance(allRoutes)
 
 	// Filter/deduplicate in one pass: RegioJet sold-out rows are removed first,
 	// then duplicate routes are suppressed before MaxPrice and Type filters.

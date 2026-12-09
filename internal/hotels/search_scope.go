@@ -66,7 +66,9 @@ func scopedAuxTasks(tasks []hotelAuxTask, scope HotelSearchScope) []hotelAuxTask
 	if scope != SearchScopeProperty {
 		return tasks
 	}
-	return slices.DeleteFunc(tasks, func(task hotelAuxTask) bool { return task.id != "booking" })
+	return slices.DeleteFunc(tasks, func(task hotelAuxTask) bool {
+		return task.id != "booking" && task.id != "ghotels" && task.id != "openbnb" && task.id != "pricewin"
+	})
 }
 
 // queryLocality is the place a by-name query names: the text after its first

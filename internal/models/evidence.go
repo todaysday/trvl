@@ -29,6 +29,7 @@ const (
 	StatusStale         = "stale"          // results exist but older than freshness threshold
 	StatusCircuitBroken = "circuit_broken" // provider skipped because recent failures tripped breaker
 	StatusRateLimited   = "rate_limited"   // upstream rate-limited / blocked / challenge — RETRYABLE, not empty
+	StatusPartial       = "partial"        // a valid, incomplete page/poll response; not an exhaustive answer
 )
 
 // ErrRateLimited is the typed sentinel for an upstream provider that rate-limited
@@ -171,7 +172,14 @@ func statusAttempted(s string) bool {
 func ComputeCompleteness(statuses []ProviderStatus) Completeness {
 	c := Completeness{State: CompletenessComplete}
 	partialAnswers := 0 // missing providers that still returned results
+	unavailable := false
 	for _, s := range statuses {
+		switch s.Status {
+		case StatusDisabled, StatusNotConfigured, StatusNotAuthorized:
+			unavailable = true
+		case StatusSkipped:
+			unavailable = unavailable || s.Reason == ReasonUnsupported
+		}
 		if statusAttempted(s.Status) {
 			c.Queried++
 		}
@@ -188,6 +196,8 @@ func ComputeCompleteness(statuses []ProviderStatus) Completeness {
 		}
 	}
 	switch {
+	case c.Queried == 0 && c.Succeeded == 0 && unavailable:
+		c.State = CompletenessBlocked
 	case c.Succeeded == 0 && partialAnswers == 0 && c.Queried > 0:
 		c.State = CompletenessBlocked
 	case len(c.Missing) > 0:
@@ -218,6 +228,8 @@ var missingOrder = []string{missingNoAnswer, missingRefused, missingRateLimited,
 // never claims the provider was silent.
 func (p ProviderStatus) MissingPhrase() string {
 	switch p.Status {
+	case StatusPartial:
+		return missingPartial
 	case StatusCircuitBroken:
 		return missingNotTried
 	case StatusTimeout, StatusFailed, StatusError, StatusRateLimited:

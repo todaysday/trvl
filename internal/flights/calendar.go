@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 	"net/url"
 	"sort"
 	"strings"
@@ -54,6 +55,9 @@ func (o *CalendarOptions) defaults() {
 // cannot be parsed. A Google refusal is returned as an error: it does not
 // start a per-day scan.
 func SearchCalendar(ctx context.Context, origin, dest string, opts CalendarOptions) (*models.DateSearchResult, error) {
+	if err := sources.Require(ctx, "google_flights"); err != nil {
+		return nil, err
+	}
 	return searchCalendarWithClient(ctx, DefaultClient(), origin, dest, opts, searchCalendarFallback)
 }
 

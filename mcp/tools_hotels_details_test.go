@@ -52,7 +52,7 @@ func TestHandleSearchHotelsWithDetailsEnrichesTopResults(t *testing.T) {
 					HotelID:    "hotel-one",
 					Price:      150,
 					Currency:   "EUR",
-					BookingURL: "https://booking.example/hotel-one",
+					BookingURL: "https://www.booking.com/hotel/fr/hotel-one.html",
 				},
 				{
 					Name:     "Hotel Two",
@@ -73,7 +73,7 @@ func TestHandleSearchHotelsWithDetailsEnrichesTopResults(t *testing.T) {
 		if opts.HotelID != "hotel-one" {
 			t.Fatalf("room HotelID = %q, want hotel-one", opts.HotelID)
 		}
-		if opts.BookingURL != "https://booking.example/hotel-one" {
+		if opts.BookingURL != "https://www.booking.com/hotel/fr/hotel-one.html" {
 			t.Fatalf("BookingURL = %q, want search result URL", opts.BookingURL)
 		}
 		if opts.Location != "Paris" {

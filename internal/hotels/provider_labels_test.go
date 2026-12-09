@@ -355,8 +355,8 @@ func TestEnrichHotelRooms_VerifiedQuoteWinsUnderItsSeller(t *testing.T) {
 			src = &h.Sources[i]
 		}
 	}
-	if src == nil || src.Seller != "Expedia" || src.Currency != "EUR" || src.PriceBasis != models.PriceBasisTaxInclusiveTotal {
-		t.Errorf("serpapi source = %+v, want seller Expedia, EUR, tax_inclusive_total", src)
+	if src == nil || src.Seller != "Expedia" || src.Currency != "EUR" || src.PriceBasis != models.PriceBasisRoomNightly || src.TaxesFeesIncluded == nil || !*src.TaxesFeesIncluded {
+		t.Errorf("serpapi source = %+v, want seller Expedia, EUR, tax-inclusive room_nightly", src)
 	}
 	if len(h.RoomTypes) != 1 || h.RoomTypes[0].Price != 100 || h.RoomTypes[0].Provider != "Hotels.com" {
 		t.Errorf("room_types = %+v, want the room to keep Hotels.com's 100", h.RoomTypes)

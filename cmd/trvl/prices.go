@@ -19,17 +19,19 @@ import (
 
 func pricesCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "prices <hotel_id>",
+		Use:   "prices [source_id]",
 		Short: "Look up booking prices for a specific hotel",
 		Long: `Get prices from multiple booking providers for a specific hotel.
 
-The hotel_id is a Google place ID (e.g. "/g/11b6d4_v_4") returned by the
-hotels search command.
+Pass a Google hotel ID from native search results, or use --source-ref with an
+original reference returned by an independent source. --source selects the
+channel that owns an original ID or URL.
 
 Examples:
   trvl prices "/g/11b6d4_v_4" --checkin 2026-06-15 --checkout 2026-06-18
-  trvl prices "ChIJy7MSZP0LkkYRZw2dDekQP78" --checkin 2026-06-15 --checkout 2026-06-18 --format json`,
-		Args: cobra.ExactArgs(1),
+  trvl prices "ChIJy7MSZP0LkkYRZw2dDekQP78" --checkin 2026-06-15 --checkout 2026-06-18 --format json
+  trvl prices --source-ref '{"source":"ghotels","id":"original-entity-key","namespace":"ghotels"}' --checkin 2027-01-21 --checkout 2027-01-25`,
+		Args: sourceDetailArgs,
 		RunE: runPrices,
 	}
 
@@ -37,6 +39,8 @@ Examples:
 	cmd.Flags().String("checkout", "", "Check-out date (YYYY-MM-DD, required)")
 	cmd.Flags().String("currency", "", "Currency code (e.g. EUR, USD). Empty = API default")
 	cmd.Flags().String("location", "", "City or hotel name hint for fallback when no booking partner prices found")
+	addSourceDetailFlags(cmd)
+	addSourceOccupancyFlags(cmd)
 
 	_ = cmd.MarkFlagRequired("checkin")
 	_ = cmd.MarkFlagRequired("checkout")
@@ -47,7 +51,7 @@ Examples:
 }
 
 func runPrices(cmd *cobra.Command, args []string) error {
-	hotelID := args[0]
+	hotelID := firstDetailArgument(args)
 
 	checkin, _ := cmd.Flags().GetString("checkin")
 	checkout, _ := cmd.Flags().GetString("checkout")
@@ -57,13 +61,27 @@ func runPrices(cmd *cobra.Command, args []string) error {
 
 	ctx, cancel := context.WithTimeout(cmd.Context(), 45*time.Second)
 	defer cancel()
+	ctx, hotelID, handled, err := routeSourceDetail(cmd, ctx, "prices", hotelID, map[string]any{
+		"check_in": checkin, "check_out": checkout, "currency": currency,
+	})
+	if handled || err != nil {
+		return err
+	}
+	adults, _ := cmd.Flags().GetInt("adults")
+	children, _ := cmd.Flags().GetIntSlice("children-ages")
+	rooms, _ := cmd.Flags().GetInt("rooms")
+	if rooms > 1 {
+		return fmt.Errorf("native hotel prices cannot quote multiple rooms; use trvl rooms with --rooms")
+	}
 
 	result, err := hotels.GetHotelPricesWithOpts(ctx, hotels.HotelPriceOpts{
-		HotelID:  hotelID,
-		CheckIn:  checkin,
-		CheckOut: checkout,
-		Currency: currency,
-		Location: location,
+		HotelID:      hotelID,
+		CheckIn:      checkin,
+		CheckOut:     checkout,
+		Currency:     currency,
+		Location:     location,
+		Guests:       adults,
+		ChildrenAges: children,
 	})
 	if err != nil {
 		return fmt.Errorf("hotel prices: %w", err)

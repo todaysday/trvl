@@ -3,6 +3,7 @@ package hotels
 import (
 	"context"
 	"fmt"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 	"sort"
 	"strings"
 
@@ -36,6 +37,9 @@ func GetHotelReviews(ctx context.Context, hotelID string, opts ReviewOptions) (*
 }
 
 func getHotelReviewsWithClient(ctx context.Context, client *batchexec.Client, hotelID string, opts ReviewOptions) (*models.HotelReviewResult, error) {
+	if err := sources.Require(ctx, "google_hotels"); err != nil {
+		return nil, err
+	}
 	var call googleCall // records both requests so a refusal is never replaced (#834)
 
 	// Try batchexecute first.

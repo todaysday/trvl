@@ -247,6 +247,12 @@ func accommodationEvidenceSchema() map[string]interface{} {
 }
 
 func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit ElicitFunc, sampling SamplingFunc, progress ProgressFunc) ([]ContentBlock, interface{}, error) {
+	var scopeErr error
+	ctx, scopeErr = withRequestSources(ctx, args)
+	if scopeErr != nil {
+		return nil, nil, scopeErr
+	}
+
 	normalizedArgs := normalizeAccommodationSearchArgs(args)
 	req, err := buildHotelSearchRequest(normalizedArgs)
 	if err != nil {
@@ -304,7 +310,8 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 					res.candidate = accommodationCandidateFromHotel(hotel)
 					checkedAt := time.Now()
 					searchInventoryRooms := roomTypesFromHotelSearchInventory(hotel, need, checkedAt)
-					if hotel.HotelID == "" {
+					nativeID := hotels.NativeHotelID(hotel)
+					if nativeID == "" || !nativeHotelDetailsSelected(ctx) {
 						if len(searchInventoryRooms) > 0 {
 							roomOffers := accommodationOffersFromRooms(hotel, searchInventoryRooms, need, checkedAt)
 							res.candidate.OfferCount = len(roomOffers)
@@ -326,7 +333,7 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 							res.candidate.DetailErrors = append(res.candidate.DetailErrors, hotelDetailError{
 								Scope:   "hotel",
 								Code:    "missing_hotel_id",
-								Message: "missing hotel_id; cannot verify room-level accommodation offers",
+								Message: "no native detail identifier in selected sources; source detail or inventory verification is required",
 							})
 							res.evidence = append(res.evidence, accommodationCandidateEvidence(need, hotel, res.candidate, "missing_hotel_id", checkedAt))
 						}
@@ -336,7 +343,7 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 
 					roomCtx, cancelRoomLookup := context.WithTimeout(ctx, accommodationRoomLookupTimeout)
 					availability, err := getRoomAvailabilityWithOptsFunc(roomCtx, hotels.RoomSearchOptions{
-						HotelID:      hotel.HotelID,
+						HotelID:      nativeID,
 						CheckIn:      req.CheckIn,
 						CheckOut:     req.CheckOut,
 						Currency:     req.Options.Currency,
@@ -442,9 +449,15 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 }
 
 func handleReverifyAccommodation(ctx context.Context, req hotelSearchRequest, need models.AccommodationNeed, args map[string]any) ([]ContentBlock, interface{}, error) {
+	detailCtx, detailArgs, ref, detailErr := prepareHotelDetail(ctx, args)
+	if detailErr != nil {
+		return nil, nil, detailErr
+	}
+	ctx, args = detailCtx, detailArgs
+
 	hotelID := strings.TrimSpace(argString(args, "hotel_id"))
-	if hotelID == "" {
-		return nil, nil, fmt.Errorf("hotel_id is required when reverify_only is true")
+	if hotelID == "" && ref == nil {
+		return nil, nil, fmt.Errorf("hotel_id or source_ref is required when reverify_only is true")
 	}
 
 	propertyName := strings.TrimSpace(argString(args, "property_name"))
@@ -464,6 +477,9 @@ func handleReverifyAccommodation(ctx context.Context, req hotelSearchRequest, ne
 		PriceBasis:      models.PriceBasisRoomTotal,
 		PriceConfidence: models.PriceConfidenceRoomLevel,
 	}
+	if ref != nil {
+		hotel.SourceRefs = []models.SourceRef{*ref}
+	}
 	if hotel.Currency == "" {
 		hotel.Currency = req.Options.Currency
 	}
@@ -477,17 +493,24 @@ func handleReverifyAccommodation(ctx context.Context, req hotelSearchRequest, ne
 	checkedAt := time.Now()
 	candidate := accommodationCandidateFromHotel(hotel)
 	roomCtx, cancelRoomLookup := context.WithTimeout(ctx, accommodationReverifyRoomLookupTimeout)
-	availability, err := getRoomAvailabilityWithOptsFunc(roomCtx, hotels.RoomSearchOptions{
-		HotelID:      hotelID,
-		CheckIn:      req.CheckIn,
-		CheckOut:     req.CheckOut,
-		Currency:     req.Options.Currency,
-		Guests:       req.Options.Guests,
-		ChildrenAges: req.Options.ChildrenAges,
-		Rooms:        req.Options.Rooms,
-		BookingURL:   reverifyBookingURL,
-		Location:     req.Location,
-	})
+	var availability *hotels.RoomAvailability
+	var err error
+	if ref != nil && ref.Source != "google_hotels" {
+		hotel, availability, err = reverifySourceHotel(roomCtx, hotel, req, need, checkedAt)
+		candidate = accommodationCandidateFromHotel(hotel)
+	} else {
+		availability, err = getRoomAvailabilityWithOptsFunc(roomCtx, hotels.RoomSearchOptions{
+			HotelID:      hotelID,
+			CheckIn:      req.CheckIn,
+			CheckOut:     req.CheckOut,
+			Currency:     req.Options.Currency,
+			Guests:       req.Options.Guests,
+			ChildrenAges: req.Options.ChildrenAges,
+			Rooms:        req.Options.Rooms,
+			BookingURL:   reverifyBookingURL,
+			Location:     req.Location,
+		})
+	}
 	cancelRoomLookup()
 	if err != nil {
 		candidate.DetailErrors = append(candidate.DetailErrors, newHotelDetailError("rooms", "rooms_fetch_failed", err))

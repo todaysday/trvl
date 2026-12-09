@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 	"strings"
 
 	"github.com/MikkoParkkola/trvl/internal/batchexec"
@@ -82,6 +83,9 @@ func GetHotelPrices(ctx context.Context, hotelID string, checkIn, checkOut strin
 // GetHotelPricesWithOpts is like GetHotelPrices but accepts a full
 // HotelPriceOpts struct including an optional Location for fallback.
 func GetHotelPricesWithOpts(ctx context.Context, opts HotelPriceOpts) (*models.HotelPriceResult, error) {
+	if err := sources.Require(ctx, "google_hotels"); err != nil {
+		return nil, err
+	}
 	if opts.Currency == "" {
 		opts.Currency = "USD"
 	}

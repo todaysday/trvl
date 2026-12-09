@@ -206,6 +206,12 @@ func hotelByNameOutputSchema() interface{} {
 var searchHotelsByNameFunc = hotels.SearchHotelsByName
 
 func handleSearchHotelByName(ctx context.Context, args map[string]any, elicit ElicitFunc, sampling SamplingFunc, progress ProgressFunc) ([]ContentBlock, interface{}, error) {
+	var scopeErr error
+	ctx, scopeErr = withRequestSources(ctx, args)
+	if scopeErr != nil {
+		return nil, nil, scopeErr
+	}
+
 	name := argString(args, "name")
 	location := models.ResolveLocationName(argString(args, "location"))
 	checkIn := argString(args, "check_in")

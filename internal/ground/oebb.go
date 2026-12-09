@@ -193,6 +193,7 @@ type oebbShopSection struct {
 
 type oebbShopStop struct {
 	Name      string `json:"name"`
+	ESN       int    `json:"esn"`
 	Departure string `json:"departure,omitempty"`
 	Arrival   string `json:"arrival,omitempty"`
 }
@@ -620,8 +621,8 @@ func oebbShopLegs(c oebbShopConnection, from, to oebbStation) []models.GroundLeg
 		legs = append(legs, models.GroundLeg{
 			Type:      "train",
 			Provider:  strings.TrimSpace(s.Category.DisplayName + " " + s.Category.Number),
-			Departure: models.GroundStop{Station: s.From.Name, Time: dep},
-			Arrival:   models.GroundStop{Station: s.To.Name, Time: arr},
+			Departure: withSwissUIC(models.GroundStop{Station: s.From.Name, Time: dep}, fmt.Sprint(s.From.ESN)),
+			Arrival:   withSwissUIC(models.GroundStop{Station: s.To.Name, Time: arr}, fmt.Sprint(s.To.ESN)),
 			Duration:  dur,
 		})
 	}

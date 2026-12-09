@@ -3,6 +3,7 @@ package hotels
 import (
 	"context"
 	"fmt"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 	"strings"
 
 	"github.com/MikkoParkkola/trvl/internal/batchexec"
@@ -15,6 +16,9 @@ import (
 //
 // Returns a deduplicated, human-readable slice of amenity names.
 func FetchHotelAmenities(ctx context.Context, hotelID string) ([]string, error) {
+	if err := sources.Require(ctx, "google_hotels"); err != nil {
+		return nil, err
+	}
 	return fetchHotelAmenitiesWithClient(ctx, DefaultClient(), hotelID)
 }
 

@@ -55,6 +55,14 @@ func structField(v reflect.Value, i int) reflect.Value {
 // then be checked for shared references and for equal values. Any kind it
 // does not handle fails the test.
 func fillRefs(t testing.TB, v reflect.Value, path string, depth int) {
+	fillRefsPath(t, v, path, depth, make(map[reflect.Type]bool))
+}
+
+// A recursive model still gets a populated edge (a pointer or one-element
+// slice), but its repeated struct is left zero. Every field of that type has
+// already been visited on this path, and the clone must still copy the edge.
+// This bounds recursive types without skipping fields of unrelated siblings.
+func fillRefsPath(t testing.TB, v reflect.Value, path string, depth int, active map[reflect.Type]bool) {
 	t.Helper()
 	if depth > refWalkMaxDepth {
 		t.Fatalf("fillRefs: %s is deeper than %d levels; raise refWalkMaxDepth", path, refWalkMaxDepth)
@@ -62,19 +70,19 @@ func fillRefs(t testing.TB, v reflect.Value, path string, depth int) {
 	switch v.Kind() {
 	case reflect.Pointer:
 		v.Set(reflect.New(v.Type().Elem()))
-		fillRefs(t, v.Elem(), path, depth+1)
+		fillRefsPath(t, v.Elem(), path, depth+1, active)
 	case reflect.Slice:
 		v.Set(reflect.MakeSlice(v.Type(), 1, 1))
-		fillRefs(t, v.Index(0), path+"[0]", depth+1)
+		fillRefsPath(t, v.Index(0), path+"[0]", depth+1, active)
 	case reflect.Array:
 		for i := 0; i < v.Len(); i++ {
-			fillRefs(t, v.Index(i), fmt.Sprintf("%s[%d]", path, i), depth+1)
+			fillRefsPath(t, v.Index(i), fmt.Sprintf("%s[%d]", path, i), depth+1, active)
 		}
 	case reflect.Map:
 		k := reflect.New(v.Type().Key()).Elem()
-		fillRefs(t, k, path+"{key}", depth+1)
+		fillRefsPath(t, k, path+"{key}", depth+1, active)
 		e := reflect.New(v.Type().Elem()).Elem()
-		fillRefs(t, e, path+"{value}", depth+1)
+		fillRefsPath(t, e, path+"{value}", depth+1, active)
 		m := reflect.MakeMap(v.Type())
 		m.SetMapIndex(k, e)
 		v.Set(m)
@@ -83,13 +91,18 @@ func fillRefs(t testing.TB, v reflect.Value, path string, depth int) {
 			v.Set(reflect.ValueOf(time.Date(2027, 7, 15, 9, 0, 0, 0, time.UTC)))
 			return
 		}
+		if active[v.Type()] {
+			return
+		}
+		active[v.Type()] = true
+		defer delete(active, v.Type())
 		for i := 0; i < v.NumField(); i++ {
 			f := v.Type().Field(i)
 			fv := structField(v, i)
 			if !fv.IsValid() {
 				t.Fatalf("fillRefs: %s.%s is unexported and not addressable, so it cannot be checked", path, f.Name)
 			}
-			fillRefs(t, fv, path+"."+f.Name, depth+1)
+			fillRefsPath(t, fv, path+"."+f.Name, depth+1, active)
 		}
 	case reflect.String:
 		v.SetString("x")

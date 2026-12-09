@@ -16,6 +16,7 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/preferences"
 	"github.com/MikkoParkkola/trvl/internal/pricesignal"
 	"github.com/MikkoParkkola/trvl/internal/seaturl"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 	"github.com/MikkoParkkola/trvl/internal/travelctx"
 )
 
@@ -103,6 +104,15 @@ func searchDatesTool() ToolDef {
 // --- Tool handlers ---
 
 func handleSearchFlights(ctx context.Context, args map[string]any, elicit ElicitFunc, sampling SamplingFunc, progress ProgressFunc) ([]ContentBlock, interface{}, error) {
+	selected, err := sourceArgs(args, sources.Flights)
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx, err = withRequestSources(ctx, args)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	// Origin is optional: resolve from explicit arg > saved home airport >
 	// geo-IP. This makes the MCP surface location-aware by default, matching
 	// the CLI. Geo network lookup is gated by the same env kill-switches as
@@ -133,6 +143,8 @@ func handleSearchFlights(ctx context.Context, args map[string]any, elicit Elicit
 	}
 
 	opts := flights.SearchOptions{
+		Sources:           selected,
+		Adults:            argInt(args, "adults", 1),
 		ReturnDate:        argString(args, "return_date"),
 		MaxPrice:          argInt(args, "max_price", 0),
 		MaxDuration:       argInt(args, "max_duration", 0),
@@ -229,10 +241,27 @@ func handleSearchFlights(ctx context.Context, args map[string]any, elicit Elicit
 
 	result, err := dispatchFlightSearchFunc(ctx, args, origin, dest, date, opts)
 	if err != nil {
-		if result != nil {
-			return nil, nil, withProviderFailures(err, result.ProviderStatuses)
+		if result == nil || len(result.ProviderStatuses) == 0 {
+			return nil, nil, err
 		}
-		return nil, nil, err
+		if result.Error == "" {
+			result.Error = err.Error()
+		}
+	}
+	if !result.Success && len(result.ProviderStatuses) > 0 {
+		// Unavailable providers are evidence, not a successful empty market.
+		// Return the original statuses/completeness and skip enrichments that
+		// cannot add useful information to an unverified search.
+		if result.Flights == nil {
+			result.Flights = []models.FlightResult{}
+		}
+		result.Completeness = models.ComputeCompleteness(result.ProviderStatuses)
+		summary := flightSummary(result, origin, dest)
+		if details := models.ProviderFailureLines(result.ProviderStatuses); details != "" {
+			summary += "\n" + details
+		}
+		content, buildErr := buildAnnotatedContentBlocks(summary, result)
+		return content, result, buildErr
 	}
 
 	// Apply the shared budget/time/bag preference policy — single source of

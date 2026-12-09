@@ -57,6 +57,7 @@ var providerCanonical = map[string]string{"digitransit": "vr"}
 // launch names in search plus their aliases, sorted.
 func ValidProviderNames() []string {
 	names := append(MarketedProviderNames(), providerAliases...)
+	names = append(names, "virail")
 	sort.Strings(names)
 	return names
 }

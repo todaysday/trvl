@@ -76,9 +76,10 @@ type providerOutcome struct {
 // cannot serve, or a remembered "no flights"): it runs inline, outside the
 // breaker and the per-provider timer.
 type providerTask struct {
-	name  string
-	local bool
-	run   func(ctx context.Context) providerOutcome
+	name    string
+	local   bool
+	timeout time.Duration
+	run     func(ctx context.Context) providerOutcome
 }
 
 // runProviderTasks executes tasks concurrently with bounded parallelism and
@@ -128,7 +129,11 @@ func runProviderTasks(ctx context.Context, tasks []providerTask, limit int, perT
 			continue
 		}
 		g.Go(func() error {
-			tctx, cancel := context.WithTimeout(ctx, perTaskTimeout)
+			budget := perTaskTimeout
+			if task.timeout > 0 {
+				budget = task.timeout
+			}
+			tctx, cancel := context.WithTimeout(ctx, budget)
 			defer cancel()
 
 			done := make(chan providerOutcome, 1)
@@ -151,11 +156,22 @@ func runProviderTasks(ctx context.Context, tasks []providerTask, limit int, perT
 					},
 					err: tctx.Err(),
 				}
+				if task.timeout > 0 && ctx.Err() == nil {
+					timer := time.NewTimer(bridgeResultGrace)
+					select {
+					case out := <-done:
+						outcomes[i] = out
+					case <-timer.C:
+					}
+					timer.Stop()
+				}
+
 			}
 			// When the answer and the slice's deadline are both ready by the
 			// time the select runs, either may win. Both outcomes are honest
 			// (a real answer, or "outcome unknown"), so the select decides
-			// (#888).
+			// (#888). MCP polling tasks get a bounded completion grace so
+			// partial pages returned on cancellation are retained.
 			recordBreakerOutcome(ctx, task.name, outcomes[i])
 			return nil
 		})

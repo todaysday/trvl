@@ -26,6 +26,7 @@ func runKiwiProvider(ctx context.Context, client *batchexec.Client, origin, dest
 			ID:      "kiwi",
 			Name:    "Kiwi",
 			Status:  "skipped",
+			Reason:  models.ReasonUnsupported,
 			Error:   "options not supported by Kiwi (e.g. round-trip, alliance/airline filters, baggage requirements)",
 			FixHint: "drop unsupported options or call Kiwi directly via provider=kiwi (when supported)",
 		}}
@@ -67,6 +68,7 @@ func runSkiplaggedProvider(ctx context.Context, client *batchexec.Client, origin
 			ID:      "skiplagged",
 			Name:    "Skiplagged",
 			Status:  "skipped",
+			Reason:  models.ReasonUnsupported,
 			Error:   "options not supported by Skiplagged (alliance/airline filters or baggage requirements set)",
 			FixHint: "drop unsupported options or call Skiplagged directly via provider=skiplagged",
 		}}

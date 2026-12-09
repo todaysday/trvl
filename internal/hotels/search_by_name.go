@@ -14,6 +14,7 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/logredact"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/providers"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 // ErrNoNameMatch means the providers answered but no candidate's name matched
@@ -103,7 +104,7 @@ func SearchHotelsByName(ctx context.Context, name, location, checkIn, checkOut, 
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		if location == "" {
+		if location == "" || !sources.Selected(ctx, "trivago") {
 			return
 		}
 		res, err := SearchTrivago(ctx, location, opts)
@@ -120,7 +121,7 @@ func SearchHotelsByName(ctx context.Context, name, location, checkIn, checkOut, 
 	}()
 
 	// External providers (Booking, Airbnb, Hostelworld, …).
-	if eprt := getExternalProviderRuntime(); eprt != nil {
+	if eprt := getExternalProviderRuntime(); eprt != nil && sources.AnyRuntime(sources.From(ctx)) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -665,7 +666,7 @@ func enrichHotelAmenities(ctx context.Context, hotels []models.HotelResult, limi
 	// Collect indices of hotels eligible for enrichment.
 	var indices []int
 	for i := range hotels {
-		if hotels[i].HotelID != "" && len(indices) < limit {
+		if NativeHotelID(hotels[i]) != "" && len(indices) < limit {
 			indices = append(indices, i)
 		}
 	}
@@ -695,7 +696,7 @@ func enrichHotelAmenities(ctx context.Context, hotels []models.HotelResult, limi
 			wg.Add(1)
 			go func(j, i int) {
 				defer wg.Done()
-				amenities, err := fetchHotelAmenitiesFn(ctx, hotels[i].HotelID)
+				amenities, err := fetchHotelAmenitiesFn(ctx, NativeHotelID(hotels[i]))
 				results[j] = result{index: i, amenities: amenities, err: err}
 			}(j, idx)
 		}

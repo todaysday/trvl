@@ -24,20 +24,7 @@ func cloneGroundSearchResult(shared *models.GroundSearchResult) *models.GroundSe
 	if shared.Routes != nil {
 		cp.Routes = make([]models.GroundRoute, len(shared.Routes))
 		for i, route := range shared.Routes {
-			route.Amenities = slices.Clone(route.Amenities)
-			if route.Legs != nil {
-				legs := make([]models.GroundLeg, len(route.Legs))
-				for j, leg := range route.Legs {
-					leg.Amenities = slices.Clone(leg.Amenities)
-					legs[j] = leg
-				}
-				route.Legs = legs
-			}
-			route.SeatsLeft = clonePtr(route.SeatsLeft)
-			route.Sources = slices.Clone(route.Sources)
-			route.Confidence = route.Confidence.Clone()
-			route.SeaState = clonePtr(route.SeaState)
-			cp.Routes[i] = route
+			cp.Routes[i] = route.Clone()
 		}
 	}
 	cp.ProviderStatuses = slices.Clone(shared.ProviderStatuses)

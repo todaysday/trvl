@@ -9,6 +9,7 @@
 package models
 
 import (
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -41,10 +42,31 @@ func ResolveSources[T any](items []T, keyFn func(T) string, fold func(dst *T, sr
 
 // canonTimeKey normalizes a timestamp string for identity comparison.
 func canonTimeKey(s string) string {
-	if t, ok := ParseTemporal(s); ok {
-		return t.UTC().Format("2006-01-02T15:04")
+	s = strings.TrimSpace(s)
+	t, ok := ParseTemporal(s)
+	if !ok {
+		return ""
 	}
-	return strings.ToLower(strings.TrimSpace(s))
+	// Date-only schedules are not individual departures. A wall-clock time
+	// without a zone must not accidentally compare equal to a UTC instant.
+	hasClock := strings.Contains(s, ":") || (isAllDigits(s) && (len(s) == 10 || len(s) == 13 || len(s) == 14))
+	if !hasClock {
+		return ""
+	}
+	format := "2006-01-02T15:04"
+	if t.Second() != 0 || t.Nanosecond() != 0 {
+		format = time.RFC3339Nano
+	}
+	absolute := strings.HasSuffix(strings.ToUpper(s), "Z") ||
+		(isAllDigits(s) && (len(s) == 10 || len(s) == 13))
+	if len(s) > 10 {
+		tail := s[10:]
+		absolute = absolute || strings.ContainsAny(tail, "+-")
+	}
+	if absolute {
+		return t.UTC().Format(format)
+	}
+	return "wall:" + t.Format(format)
 }
 
 func canonPlaceKey(s string) string {
@@ -58,18 +80,61 @@ func FlightIdentityKey(f FlightResult) string {
 	if len(f.Legs) == 0 {
 		return ""
 	}
+	for _, warning := range f.Warnings {
+		if warning == "intermediate_segments_not_supplied" || warning == "provider_summary_without_segments" {
+			return ""
+		}
+	}
+	// A summary's endpoints and flight number cannot stand in for missing
+	// connections. Round-trip direction labels account for both departures.
+	directions := make(map[string]bool)
+	for _, leg := range f.Legs {
+		if leg.Direction != "" {
+			directions[leg.Direction] = true
+		}
+	}
+	minLegs := f.Stops + 1
+	if directions["outbound"] && directions["inbound"] {
+		minLegs++
+	}
+	if len(f.Legs) < minLegs {
+		return ""
+	}
 	parts := make([]string, 0, len(f.Legs))
 	for _, leg := range f.Legs {
+		departure := canonTimeKey(leg.DepartureTime)
+		if departure == "" {
+			return ""
+		}
 		code := strings.ToUpper(strings.TrimSpace(leg.AirlineCode))
-		num := strings.TrimSpace(leg.FlightNumber)
-		if code == "" && num == "" {
-			// No carrier identity on this leg — fall back to route+dep-arr time so we
-			// never collapse genuinely different itineraries (arrival time included
-			// so distinct routings on the same dep-minute don't collapse).
-			parts = append(parts, canonPlaceKey(leg.DepartureAirport.Code)+">"+canonPlaceKey(leg.ArrivalAirport.Code)+"@"+canonTimeKey(leg.DepartureTime)+"-"+canonTimeKey(leg.ArrivalTime))
+		num := strings.ToUpper(strings.TrimSpace(leg.FlightNumber))
+		from, to := canonPlaceKey(leg.DepartureAirport.Code), canonPlaceKey(leg.ArrivalAirport.Code)
+		arrival := canonTimeKey(leg.ArrivalTime)
+		if num == "" {
+			if from == "" || to == "" || arrival == "" {
+				return ""
+			}
+			part := from + ">" + to + "@" + departure + "-" + arrival
+			if code != "" {
+				part = code + ":" + part
+			}
+			parts = append(parts, part)
 			continue
 		}
-		parts = append(parts, code+num+"@"+canonTimeKey(leg.DepartureTime))
+		if code != "" {
+			num = strings.TrimPrefix(num, code)
+		}
+		part := code + num + "@" + departure
+		if from != "" || to != "" {
+			part += ":" + from + ">" + to
+		}
+		if arrival != "" {
+			part += "-" + arrival
+		}
+		if leg.Direction != "" {
+			part += ":" + leg.Direction
+		}
+		parts = append(parts, part)
 	}
 	return strings.Join(parts, "|")
 }
@@ -77,24 +142,50 @@ func FlightIdentityKey(f FlightResult) string {
 // GroundIdentityKey is the deterministic identity of a ground connection:
 // type + endpoints + times + the operator sequence of its legs.
 func GroundIdentityKey(r GroundRoute) string {
-	dep := canonPlaceKey(r.Departure.Station)
-	if dep == "" {
-		dep = canonPlaceKey(r.Departure.City)
-	}
-	arr := canonPlaceKey(r.Arrival.Station)
-	if arr == "" {
-		arr = canonPlaceKey(r.Arrival.City)
-	}
-	if dep == "" || arr == "" {
+	if r.Type == "" || len(r.Legs) == 0 || r.TransfersUnknown {
 		return ""
 	}
-	ops := make([]string, 0, len(r.Legs))
+	parts := []string{strings.ToLower(r.Type)}
 	for _, leg := range r.Legs {
-		ops = append(ops, strings.ToLower(strings.TrimSpace(leg.Provider)))
+		dep, arr := leg.Departure, leg.Arrival
+		// A single stated direct leg may use the route's own endpoints.
+		if len(r.Legs) == 1 && r.Transfers == 0 {
+			if dep.Time == "" {
+				dep = r.Departure
+			}
+			if arr.Time == "" {
+				arr = r.Arrival
+			}
+		}
+		from, to := groundStopKey(dep), groundStopKey(arr)
+		departure, arrival := canonTimeKey(dep.Time), canonTimeKey(arr.Time)
+		operator := canonPlaceKey(leg.Provider)
+		kind := strings.ToLower(leg.Type)
+		if kind == "" && len(r.Legs) == 1 {
+			kind = strings.ToLower(r.Type)
+		}
+		if from == "" || to == "" || departure == "" || arrival == "" || operator == "" || kind == "" {
+			return ""
+		}
+		parts = append(parts, kind+":"+operator+":"+strings.ToUpper(strings.TrimSpace(leg.ServiceNumber))+
+			"|"+from+">"+to+"@"+departure+"-"+arrival)
 	}
-	return strings.ToLower(r.Type) + "|" + dep + ">" + arr +
-		"@" + canonTimeKey(r.Departure.Time) + "-" + canonTimeKey(r.Arrival.Time) +
-		"|" + strings.Join(ops, ",")
+	return strings.Join(parts, "|")
+}
+
+var stationPlatformQualifier = regexp.MustCompile(`(?i)\s+\(bahnsteige? [0-9]+(?:\s*[-–]\s*[0-9]+)?\)$`)
+
+func groundStopKey(stop GroundStop) string {
+	if stop.ID != "" && stop.IDNamespace != "" {
+		return strings.ToLower(stop.IDNamespace) + ":" + stop.ID
+	}
+	if stop.Station == "" {
+		return ""
+	}
+	// A platform range is a presentation detail of the same station. Other
+	// qualifiers (airport, bus terminal, branch) remain part of its identity.
+	station := stationPlatformQualifier.ReplaceAllString(strings.TrimSpace(stop.Station), "")
+	return canonPlaceKey(stop.City) + ":" + canonPlaceKey(station)
 }
 
 // dominantCurrency selects the currency for headline cheapest computation
@@ -151,72 +242,180 @@ func dominantCurrency(sources []PriceSource) string {
 // share the (now deterministically chosen) currency; differently-currency
 // sources are kept in Sources but excluded from the min/savings math.
 func recomputeSourceEconomics(sources []PriceSource) (cheapest float64, currency, cheapestProvider, bookingURL string, savings float64) {
-	if len(sources) == 0 {
+	index, price, saving := bestFlightSource(sources)
+	if index < 0 {
 		return 0, "", "", "", 0
 	}
-	cmpCur := dominantCurrency(sources)
-	// Use case-insensitive compare for the group (per spec); return values
-	// come from the actual min source's fields (as-is).
-	cmpU := strings.ToUpper(strings.TrimSpace(cmpCur))
-	minIdx := -1
-	var maxPrice float64
-	for i, s := range sources {
-		su := strings.ToUpper(strings.TrimSpace(s.Currency))
-		if s.Price <= 0 || su != cmpU {
-			continue
-		}
-		if minIdx == -1 || s.Price < sources[minIdx].Price {
-			minIdx = i
-		}
-		if s.Price > maxPrice {
-			maxPrice = s.Price
-		}
+	s := sources[index]
+	currency = s.Currency
+	if s.ComparablePrice > 0 && s.ComparableCurrency != "" {
+		currency = s.ComparableCurrency
 	}
-	if minIdx == -1 {
-		return 0, sources[0].Currency, "", sources[0].BookingURL, 0
-	}
-	m := sources[minIdx]
-	return m.Price, m.Currency, m.Provider, m.BookingURL, maxPrice - m.Price
+	return price, currency, s.Provider, s.BookingURL, saving
 }
 
 func foldFlightSource(dst *FlightResult, src FlightResult) {
-	now := time.Now()
-	dst.Sources = append(dst.Sources, PriceSource{
-		Provider:    src.Provider,
-		Price:       src.Price,
-		Currency:    src.Currency,
-		BookingURL:  src.BookingURL,
-		RetrievedAt: now,
-		Freshness:   ClassifyFreshness(src.Provider, now, now),
-	})
-	price, cur, prov, url, savings := recomputeSourceEconomics(dst.Sources)
-	if price > 0 {
-		dst.Price = price
-		dst.Currency = cur
-		dst.Provider = prov
-		dst.BookingURL = url
-		// Fare-risk attributes must travel with the cheapest headline price so a
-		// consumer never ranks the cheapest provider while reading another
-		// provider's baggage / self-connect / fare terms (Frankenfare fix).
-		if prov == src.Provider {
-			dst.SelfConnect = src.SelfConnect
-			dst.FareType = src.FareType
-			dst.Warnings = src.Warnings
-			dst.CarryOnIncluded = src.CarryOnIncluded
-			dst.CheckedBagsIncluded = src.CheckedBagsIncluded
-			dst.ComparablePrice = src.ComparablePrice
-			dst.ComparableBreakdown = src.ComparableBreakdown
-			dst.Confidence = src.Confidence
+	dst.Sources = deduplicateSources(append(dst.Sources, flightSources(src)...))
+	dst.SourceRefs = MergeSourceRefs(dst.SourceRefs, src.SourceRefs)
+	for _, source := range dst.Sources {
+		dst.SourceRefs = MergeSourceRefs(dst.SourceRefs, source.SourceRefs)
+	}
+	index, price, savings := bestFlightSource(dst.Sources)
+	if index < 0 {
+		dst.Price, dst.ComparablePrice = 0, 0
+		dst.PriceProvenance = PriceUnavailable
+		dst.CheapestSource, dst.Savings = "", 0
+		return
+	}
+	winner := dst.Sources[index].Clone()
+	dst.Price, dst.Currency, dst.Provider, dst.BookingURL = price, winner.Currency, winner.Provider, winner.BookingURL
+	dst.PriceProvenance = winner.Provenance
+	dst.SelfConnect = winner.SelfConnect != nil && *winner.SelfConnect
+	dst.FareType, dst.Warnings = winner.FareType, winner.Warnings
+	dst.CarryOnIncluded, dst.CheckedBagsIncluded = winner.CarryOnIncluded, winner.CheckedBagsIncluded
+	dst.ComparablePrice, dst.ComparableBreakdown = winner.AllInPrice, winner.AllInBreakdown
+	if winner.ComparablePrice > 0 && winner.ComparableCurrency != "" {
+		dst.Currency = winner.ComparableCurrency
+		if winner.AllInPrice > 0 && winner.Price > 0 {
+			dst.ComparablePrice = winner.AllInPrice * winner.ComparablePrice / winner.Price
 		}
 	}
-	dst.CheapestSource = prov
-	dst.Savings = savings
+	dst.BookDirect = winner.BookDirect != nil && *winner.BookDirect
+	dst.SegmentSources, dst.Confidence = winner.SegmentSources, winner.Confidence
+	if len(winner.FlightLegs) > 0 {
+		dst.Legs = winner.FlightLegs
+	} else {
+		// The canonical physical routing is still useful, but its first fare's
+		// cabin and baggage facts do not describe a different winning quote.
+		for i := range dst.Legs {
+			dst.Legs[i].Cabin, dst.Legs[i].FareBrand = "", ""
+			dst.Legs[i].CheckedBagIncluded, dst.Legs[i].SeatsRemaining = nil, nil
+		}
+	}
+	dst.CheapestSource, dst.Savings = winner.Provider, savings
+}
+
+func flightSources(src FlightResult) []PriceSource {
+	if len(src.Sources) > 0 {
+		return ClonePriceSources(src.Sources)
+	}
+	now := time.Now()
+	s := PriceSource{
+		Provider: src.Provider, Price: src.Price, Currency: src.Currency,
+		BookingURL: src.BookingURL, RetrievedAt: now,
+		Freshness:  ClassifyFreshness(src.Provider, now, now),
+		Provenance: src.PriceProvenance, SourceRefs: MergeSourceRefs(src.SourceRefs),
+		FareType: src.FareType, Warnings: append([]string(nil), src.Warnings...),
+		CarryOnIncluded: cloneValue(src.CarryOnIncluded), CheckedBagsIncluded: cloneValue(src.CheckedBagsIncluded),
+		AllInPrice: src.ComparablePrice, AllInBreakdown: src.ComparableBreakdown,
+		FlightLegs: cloneFlightLegs(src.Legs), Confidence: src.Confidence.Clone(),
+		SegmentSources: ClonePriceSources(src.SegmentSources),
+	}
+	if src.SelfConnect {
+		s.SelfConnect = cloneValue(&src.SelfConnect)
+	}
+	if src.BookDirect {
+		s.BookDirect = cloneValue(&src.BookDirect)
+	}
+	return []PriceSource{s}
+}
+
+// EnsureFlightSourceQuotes captures raw provider quotes before a pipeline
+// converts the headline. Existing nested offers stay intact and caller-owned.
+func EnsureFlightSourceQuotes(f *FlightResult) {
+	if f != nil {
+		f.Sources = flightSources(*f)
+	}
+}
+
+// flightQuotePrice maps a confirmed group total to the existing per-person
+// flight headline. The original amount remains on PriceSource. An unknown
+// group size is never silently treated as one person.
+func flightQuotePrice(s PriceSource) (float64, bool) {
+	if s.Price <= 0 || s.Currency == "" || !sourceAvailableForHeadline(s) {
+		return 0, false
+	}
+	switch s.PriceBasis {
+	case "group_total", "party_total":
+		if s.Passengers == nil || *s.Passengers <= 0 {
+			return 0, false
+		}
+		return s.Price / float64(*s.Passengers), true
+	case "", "per_person", "per_passenger", "person_total", "flight_per_person":
+		return s.Price, true
+	default:
+		return 0, false
+	}
+}
+
+// FlightSourcePrice returns an eligible quote's per-person price in its
+// explicitly converted comparison currency, or in its original currency when
+// no conversion is available. The original source amount is never changed.
+func FlightSourcePrice(source PriceSource) (float64, string, bool) {
+	price, ok := flightQuotePrice(source)
+	if !ok {
+		return 0, "", false
+	}
+	currency := source.Currency
+	if source.ComparablePrice > 0 && source.ComparableCurrency != "" {
+		price *= source.ComparablePrice / source.Price
+		currency = source.ComparableCurrency
+	}
+	return price, currency, true
+}
+
+func bestFlightSource(sources []PriceSource) (index int, perPerson, savings float64) {
+	normalized := make([]PriceSource, len(sources))
+	for i, source := range sources {
+		normalized[i] = source
+		price, currency, ok := FlightSourcePrice(source)
+		if !ok {
+			price = 0
+		} else {
+			normalized[i].Currency = currency
+		}
+		normalized[i].Price, normalized[i].PriceBasis = price, "per_person"
+	}
+	currency := strings.ToUpper(dominantCurrency(normalized))
+	index = -1
+	for i, source := range normalized {
+		if source.Price <= 0 || strings.ToUpper(source.Currency) != currency {
+			continue
+		}
+		if index < 0 || source.Price < normalized[index].Price ||
+			(source.Price == normalized[index].Price && priceSourceIdentity(sources[i]) < priceSourceIdentity(sources[index])) {
+			index = i
+		}
+	}
+	if index < 0 {
+		return -1, 0, 0
+	}
+	perPerson = normalized[index].Price
+	comparison := comparableSources(normalized, normalized[index])
+	maxPrice := perPerson
+	for _, source := range comparison {
+		if strings.EqualFold(source.Currency, currency) && source.Price > maxPrice {
+			maxPrice = source.Price
+		}
+	}
+	return index, perPerson, maxPrice - perPerson
 }
 
 // ResolveFlightSources collapses duplicate itineraries across providers into one
 // FlightResult each, carrying every provider as a PriceSource, cheapest headline.
 func ResolveFlightSources(flights []FlightResult) []FlightResult {
-	return ResolveSources(flights, FlightIdentityKey, foldFlightSource)
+	prepared := make([]FlightResult, len(flights))
+	for i, flight := range flights {
+		prepared[i] = flight.Clone()
+		prepared[i].Sources = flightSources(flight)
+		for _, source := range prepared[i].Sources {
+			prepared[i].SourceRefs = MergeSourceRefs(prepared[i].SourceRefs, source.SourceRefs)
+		}
+		// Even an incomplete itinerary with no merge key needs an honest
+		// headline normalization; its raw group total is never a person fare.
+		foldFlightSource(&prepared[i], prepared[i])
+	}
+	return ResolveSources(prepared, FlightIdentityKey, foldFlightSource)
 }
 
 // ResolveGroundSources collapses the same ground connection returned by
@@ -228,11 +427,12 @@ func ResolveGroundSources(routes []GroundRoute) []GroundRoute {
 	out := make([]GroundRoute, 0, len(routes))
 	groups := map[string]int{}
 	var members [][]GroundRoute
-	for _, r := range routes {
+	for _, original := range routes {
+		r := original.Clone()
 		k := GroundIdentityKey(r)
 		if k == "" {
 			out = append(out, r)
-			members = append(members, nil)
+			members = append(members, []GroundRoute{r})
 			continue
 		}
 		if p, ok := groups[k]; ok {
@@ -244,43 +444,107 @@ func ResolveGroundSources(routes []GroundRoute) []GroundRoute {
 		members = append(members, []GroundRoute{r})
 	}
 	for i, m := range members {
-		if m != nil {
-			out[i] = resolveGroundGroup(m)
-		}
+		out[i] = resolveGroundGroup(m)
 	}
 	return out
 }
 
-// resolveGroundGroup builds one route from every provider's copy of it.
+// resolveGroundGroup retains each provider's nested offers and selects one
+// concrete quote. Losing cabins, seats and estimated schedules remain intact.
 func resolveGroundGroup(m []GroundRoute) GroundRoute {
-	now := time.Now()
-	dst := m[0]
-	dst.Sources = make([]PriceSource, 0, len(m))
+	dst := m[0].Clone()
+	dst.Sources = nil
 	for _, r := range m {
-		dst.Sources = append(dst.Sources, PriceSource{
-			Provider:        r.Provider,
-			Price:           r.Price,
-			MaxPrice:        r.PriceMax,
-			Currency:        r.Currency,
-			BookingURL:      r.BookingURL,
-			RetrievedAt:     now,
-			Freshness:       groundSourceFreshness(r, now),
-			Provenance:      r.PriceProvenance,
-			ComparablePrice: r.ComparablePrice,
-		})
+		dst.Sources = append(dst.Sources, groundSources(r)...)
+		dst.SourceRefs = MergeSourceRefs(dst.SourceRefs, r.SourceRefs)
 	}
-	w, savings := groundHeadline(m)
-	dst.Savings = savings
-	if w < 0 {
-		dst.CheapestSource = ""
+	dst.Sources = deduplicateSources(dst.Sources)
+	quotes := make([]GroundRoute, len(dst.Sources))
+	for i, source := range dst.Sources {
+		dst.SourceRefs = MergeSourceRefs(dst.SourceRefs, source.SourceRefs)
+		price, maxPrice, comparable := source.Price, source.MaxPrice, source.ComparablePrice
+		switch source.PriceBasis {
+		case "group_total", "party_total":
+			if source.Passengers == nil || *source.Passengers <= 0 {
+				price, maxPrice, comparable = 0, 0, 0
+			} else {
+				party := float64(*source.Passengers)
+				price, maxPrice, comparable = price/party, maxPrice/party, comparable/party
+			}
+		case "", "per_person", "per_passenger", "person_total":
+		default:
+			price, maxPrice, comparable = 0, 0, 0
+		}
+		if !sourceAvailableForHeadline(source) {
+			price, maxPrice, comparable = 0, 0, 0
+		}
+		currency := source.Currency
+		if price > 0 && comparable > 0 && source.ComparableCurrency != "" {
+			if source.Price > 0 {
+				maxPrice *= source.ComparablePrice / source.Price
+			}
+			price, currency = comparable, source.ComparableCurrency
+		}
+		quotes[i] = GroundRoute{Provider: source.Provider, Price: price, PriceMax: maxPrice,
+			Currency: currency, PriceProvenance: source.Provenance, ComparablePrice: comparable,
+			BookingURL: source.BookingURL, Amenities: source.Amenities, SeatsLeft: source.SeatsLeft,
+			Confidence: source.Confidence}
+	}
+	winner, _ := groundHeadline(quotes)
+	dst.Savings, dst.CheapestSource = 0, ""
+	if winner < 0 {
+		dst.Price, dst.ComparablePrice, dst.PriceMax = 0, 0, 0
+		dst.PriceProvenance = PriceUnavailable
 		return dst
 	}
-	win := m[w]
+	source := dst.Sources[winner].Clone()
+	win := quotes[winner]
 	dst.Price, dst.Currency, dst.Provider, dst.BookingURL = win.Price, win.Currency, win.Provider, win.BookingURL
-	dst.PriceMax, dst.Amenities, dst.SeatsLeft = win.PriceMax, win.Amenities, win.SeatsLeft
-	dst.Confidence, dst.ComparablePrice, dst.PriceProvenance = win.Confidence, win.ComparablePrice, win.PriceProvenance
+	dst.PriceMax, dst.Amenities, dst.SeatsLeft = win.PriceMax, source.Amenities, source.SeatsLeft
+	dst.Confidence, dst.ComparablePrice, dst.PriceProvenance = source.Confidence, win.ComparablePrice, win.PriceProvenance
+	if len(source.GroundLegs) > 0 {
+		dst.Legs = source.GroundLegs
+	} else {
+		for i := range dst.Legs {
+			dst.Legs[i].Amenities = nil
+		}
+	}
 	dst.CheapestSource = win.Provider
+	// Only comparable fare terms contribute to the claimed savings.
+	var comparable []GroundRoute
+	normalizedSource := source
+	normalizedSource.PriceBasis = "per_person"
+	key := quoteComparisonKey(normalizedSource)
+	for i, other := range dst.Sources {
+		other.PriceBasis = "per_person"
+		if quoteComparisonKey(other) == key {
+			comparable = append(comparable, quotes[i])
+		}
+	}
+	_, dst.Savings = groundHeadline(comparable)
 	return dst
+}
+
+func groundSources(r GroundRoute) []PriceSource {
+	if len(r.Sources) > 0 {
+		return ClonePriceSources(r.Sources)
+	}
+	now := time.Now()
+	return []PriceSource{{
+		Provider: r.Provider, Price: r.Price, MaxPrice: r.PriceMax, Currency: r.Currency,
+		BookingURL: r.BookingURL, RetrievedAt: now, Freshness: groundSourceFreshness(r, now),
+		Provenance: r.PriceProvenance, ComparablePrice: r.ComparablePrice,
+		SourceRefs: MergeSourceRefs(r.SourceRefs), GroundLegs: cloneGroundLegs(r.Legs),
+		Amenities: append([]string(nil), r.Amenities...), SeatsLeft: cloneValue(r.SeatsLeft), Confidence: r.Confidence.Clone(),
+	}}
+}
+
+// EnsureGroundSourceQuotes captures source amounts, currencies and fare terms
+// before the headline is normalized for the search's comparison currency.
+func EnsureGroundSourceQuotes(r *GroundRoute) {
+	if r != nil {
+		r.Sources = groundSources(*r)
+	}
 }
 
 // groundSourceFreshness: only a live fare has a retrieval age worth judging;

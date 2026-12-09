@@ -2,12 +2,14 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/MikkoParkkola/trvl/internal/hotels"
 	"github.com/MikkoParkkola/trvl/internal/models"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 var fetchHotelAmenitiesFunc = hotels.FetchHotelAmenities
@@ -336,6 +338,12 @@ func hotelDetailErrorsSchema() map[string]interface{} {
 }
 
 func handleSearchHotelsWithDetails(ctx context.Context, args map[string]any, elicit ElicitFunc, sampling SamplingFunc, progress ProgressFunc) ([]ContentBlock, interface{}, error) {
+	var scopeErr error
+	ctx, scopeErr = withRequestSources(ctx, args)
+	if scopeErr != nil {
+		return nil, nil, scopeErr
+	}
+
 	req, err := buildHotelSearchRequest(args)
 	if err != nil {
 		return nil, nil, err
@@ -357,7 +365,8 @@ func handleSearchHotelsWithDetails(ctx context.Context, args map[string]any, eli
 		checkedAt := time.Now()
 		detailed := hotelWithDetails{HotelResult: hotel, checkedAt: checkedAt}
 		searchInventoryRooms := roomTypesFromHotelSearchInventory(hotel, need, checkedAt)
-		if hotel.HotelID == "" {
+		nativeID := hotels.NativeHotelID(hotel)
+		if nativeID == "" || !nativeHotelDetailsSelected(ctx) {
 			if includeRooms && len(searchInventoryRooms) > 0 {
 				detailed.RoomTypes = searchInventoryRooms
 				detailed.VerifiedRate = verifiedRateFromRooms(hotel, searchInventoryRooms, checkedAt)
@@ -366,14 +375,14 @@ func handleSearchHotelsWithDetails(ctx context.Context, args map[string]any, eli
 				detailed.DetailErrors = append(detailed.DetailErrors, hotelDetailError{
 					Scope:   "hotel",
 					Code:    "missing_hotel_id",
-					Message: "missing hotel_id; cannot fetch hotel details",
+					Message: "no native detail identifier in selected sources; source detail or inventory verification is required",
 				})
 			}
 			hotelsWithDetails = append(hotelsWithDetails, detailed)
 			continue
 		}
-		if includeAmenities {
-			amenities, err := fetchHotelAmenitiesFunc(ctx, hotel.HotelID)
+		if includeAmenities && sources.Selected(ctx, "google_hotels") {
+			amenities, err := fetchHotelAmenitiesFunc(ctx, nativeID)
 			if err != nil {
 				detailed.DetailErrors = append(detailed.DetailErrors, newHotelDetailError("amenities", "amenities_fetch_failed", err))
 			} else if len(amenities) > 0 {
@@ -382,14 +391,14 @@ func handleSearchHotelsWithDetails(ctx context.Context, args map[string]any, eli
 		}
 		if includeRooms {
 			availability, err := getRoomAvailabilityWithOptsFunc(ctx, hotels.RoomSearchOptions{
-				HotelID:      hotel.HotelID,
+				HotelID:      nativeID,
 				CheckIn:      req.CheckIn,
 				CheckOut:     req.CheckOut,
 				Currency:     req.Options.Currency,
 				Guests:       req.Options.Guests,
 				ChildrenAges: req.Options.ChildrenAges,
 				Rooms:        req.Options.Rooms,
-				BookingURL:   hotel.BookingURL,
+				BookingURL:   nativeRoomBookingURL(hotel),
 				Location:     req.Location,
 			})
 			if err != nil {
@@ -476,7 +485,7 @@ func roomTypeFromSearchRoom(hotel models.HotelResult, room models.Room, need mod
 	priceConfidence := firstNonEmpty(room.PriceConfidence, models.PriceConfidenceRoomLevel)
 	occupancyAdults, occupancyChildren := modelRoomOccupancy(room, need)
 	return hotels.RoomType{
-		Name:               firstNonEmpty(room.Name, "Accommodation option"),
+		SourceRefs: append([]models.SourceRef(nil), room.SourceRefs...), Name: firstNonEmpty(room.Name, "Accommodation option"),
 		Price:              price,
 		NightlyPrice:       nightly,
 		TotalPrice:         total,
@@ -582,14 +591,14 @@ func mergeDetailAndSearchInventoryRooms(detailRooms, searchRooms []hotels.RoomTy
 	out := make([]hotels.RoomType, 0, len(detailRooms)+len(searchRooms))
 	seen := make(map[string]struct{}, len(detailRooms)+len(searchRooms))
 	for _, room := range append(detailRooms, searchRooms...) {
-		key := strings.ToLower(strings.Join([]string{
-			room.Provider,
-			room.Name,
-			room.RatePlanName,
-			room.Currency,
-			fmt.Sprintf("%.2f", comparableRoomPrice(room)),
-			room.MatchConfidence,
-		}, "|"))
+		// Matching display names and amounts do not prove equal offers:
+		// cancellation, board, occupancy, booking links and source IDs matter.
+		encoded, err := json.Marshal(room)
+		if err != nil {
+			out = append(out, room)
+			continue
+		}
+		key := string(encoded)
 		if _, ok := seen[key]; ok {
 			continue
 		}

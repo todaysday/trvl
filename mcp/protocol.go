@@ -297,7 +297,7 @@ type LogNotification struct {
 type LogParams struct {
 	Level  string `json:"level"`  // "debug", "info", "warning", "error"
 	Logger string `json:"logger"` // logger name (e.g., "trvl")
-	Data   string `json:"data"`   // log message
+	Data   any    `json:"data"`   // JSON-serializable log data
 }
 
 // --- Prompts types ---

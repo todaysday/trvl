@@ -20,10 +20,11 @@ func (c *Confidence) Clone() *Confidence {
 
 // Clone returns a deep copy of f.
 func (f FlightResult) Clone() FlightResult {
+	f.SourceRefs = slices.Clone(f.SourceRefs)
 	f.Warnings = slices.Clone(f.Warnings)
-	f.Legs = slices.Clone(f.Legs)
-	f.Sources = slices.Clone(f.Sources)
-	f.SegmentSources = slices.Clone(f.SegmentSources)
+	f.Legs = cloneFlightLegs(f.Legs)
+	f.Sources = ClonePriceSources(f.Sources)
+	f.SegmentSources = ClonePriceSources(f.SegmentSources)
 	if f.CarryOnIncluded != nil {
 		v := *f.CarryOnIncluded
 		f.CarryOnIncluded = &v
@@ -34,6 +35,145 @@ func (f FlightResult) Clone() FlightResult {
 	}
 	f.Confidence = f.Confidence.Clone()
 	return f
+}
+
+// Clone returns an independent offer, including explicitly unknown/false
+// pointer values and every source's original segment and occupancy metadata.
+func (s PriceSource) Clone() PriceSource {
+	s.SourceRefs = slices.Clone(s.SourceRefs)
+	s.MatchesRequest = cloneValue(s.MatchesRequest)
+	s.Adults = cloneValue(s.Adults)
+	s.ChildrenAges = slices.Clone(s.ChildrenAges)
+	s.Rooms = cloneValue(s.Rooms)
+	s.Passengers = cloneValue(s.Passengers)
+	s.PassengerPrices = slices.Clone(s.PassengerPrices)
+	s.TaxesAndFees = cloneValue(s.TaxesAndFees)
+	s.TaxesFeesIncluded = cloneValue(s.TaxesFeesIncluded)
+	s.Refundable = cloneValue(s.Refundable)
+	s.CarryOnIncluded = cloneValue(s.CarryOnIncluded)
+	s.CheckedBagsIncluded = cloneValue(s.CheckedBagsIncluded)
+	s.SelfConnect = cloneValue(s.SelfConnect)
+	s.BookDirect = cloneValue(s.BookDirect)
+	s.SegmentSources = ClonePriceSources(s.SegmentSources)
+	s.Warnings = slices.Clone(s.Warnings)
+	s.FlightLegs = cloneFlightLegs(s.FlightLegs)
+	s.GroundLegs = cloneGroundLegs(s.GroundLegs)
+	s.Amenities = slices.Clone(s.Amenities)
+	s.SeatsLeft = cloneValue(s.SeatsLeft)
+	s.Confidence = s.Confidence.Clone()
+	return s
+}
+
+// ClonePriceSources clones all offer data while preserving a nil slice.
+func ClonePriceSources(sources []PriceSource) []PriceSource {
+	if sources == nil {
+		return nil
+	}
+	out := make([]PriceSource, len(sources))
+	for i, source := range sources {
+		out[i] = source.Clone()
+	}
+	return out
+}
+
+// Clone returns a caller-private room rate.
+func (r Room) Clone() Room {
+	r.SourceRefs = slices.Clone(r.SourceRefs)
+	r.Adults = cloneValue(r.Adults)
+	r.ChildrenAges = slices.Clone(r.ChildrenAges)
+	r.Rooms = cloneValue(r.Rooms)
+	r.TaxesFeesIncluded = cloneValue(r.TaxesFeesIncluded)
+	r.Refundable = cloneValue(r.Refundable)
+	r.Amenities = slices.Clone(r.Amenities)
+	if r.InventoryOptions != nil {
+		options := make([]RoomInventoryQuote, len(r.InventoryOptions))
+		for i, option := range r.InventoryOptions {
+			option.TaxesFeesIncluded = cloneValue(option.TaxesFeesIncluded)
+			option.Refundable = cloneValue(option.Refundable)
+			option.FreeCancellation = cloneValue(option.FreeCancellation)
+			option.BreakfastIncluded = cloneValue(option.BreakfastIncluded)
+			option.OccupancyChildren = slices.Clone(option.OccupancyChildren)
+			option.Warnings = slices.Clone(option.Warnings)
+			options[i] = option
+		}
+		r.InventoryOptions = options
+	}
+	return r
+}
+
+// Clone returns a caller-private hotel and every source-specific quote/fact.
+func (h HotelResult) Clone() HotelResult {
+	h.SourceRefs = slices.Clone(h.SourceRefs)
+	if h.SourceDetails != nil {
+		details := make([]HotelSourceDetails, len(h.SourceDetails))
+		for i, d := range h.SourceDetails {
+			d.Rating = cloneValue(d.Rating)
+			d.RatingScale = cloneValue(d.RatingScale)
+			d.ReviewCount = cloneValue(d.ReviewCount)
+			d.ImageURLs = slices.Clone(d.ImageURLs)
+			d.Amenities = slices.Clone(d.Amenities)
+			d.Details = slices.Clone(d.Details)
+			details[i] = d
+		}
+		h.SourceDetails = details
+	}
+	if h.RoomTypes != nil {
+		rooms := make([]Room, len(h.RoomTypes))
+		for i, r := range h.RoomTypes {
+			rooms[i] = r.Clone()
+		}
+		h.RoomTypes = rooms
+	}
+	h.Sources = ClonePriceSources(h.Sources)
+	h.Amenities = slices.Clone(h.Amenities)
+	h.PriceWarnings = slices.Clone(h.PriceWarnings)
+	h.Confidence = h.Confidence.Clone()
+	return h
+}
+
+// Clone returns a caller-private ground connection and all its offers.
+func (r GroundRoute) Clone() GroundRoute {
+	r.SourceRefs = slices.Clone(r.SourceRefs)
+	r.Amenities = slices.Clone(r.Amenities)
+	r.Legs = cloneGroundLegs(r.Legs)
+	r.Sources = ClonePriceSources(r.Sources)
+	r.SeatsLeft = cloneValue(r.SeatsLeft)
+	r.Confidence = r.Confidence.Clone()
+	r.SeaState = cloneValue(r.SeaState)
+	return r
+}
+
+func cloneGroundLegs(legs []GroundLeg) []GroundLeg {
+	if legs == nil {
+		return nil
+	}
+	out := make([]GroundLeg, len(legs))
+	for i, leg := range legs {
+		leg.Amenities = slices.Clone(leg.Amenities)
+		out[i] = leg
+	}
+	return out
+}
+
+func cloneFlightLegs(legs []FlightLeg) []FlightLeg {
+	if legs == nil {
+		return nil
+	}
+	out := make([]FlightLeg, len(legs))
+	for i, leg := range legs {
+		leg.CheckedBagIncluded = cloneValue(leg.CheckedBagIncluded)
+		leg.SeatsRemaining = cloneValue(leg.SeatsRemaining)
+		out[i] = leg
+	}
+	return out
+}
+
+func cloneValue[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }
 
 // Clone returns a deep copy of s.

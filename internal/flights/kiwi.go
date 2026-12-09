@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 	"io"
 	"log/slog"
 	"net/http"
@@ -116,6 +117,9 @@ type kiwiSegment struct {
 }
 
 func SearchKiwiFlights(ctx context.Context, origin, destination, date, currency string, opts SearchOptions) ([]models.FlightResult, error) {
+	if err := sources.Require(ctx, "kiwi"); err != nil {
+		return nil, err
+	}
 	departureDate, err := kiwiDate(date)
 	if err != nil {
 		return nil, fmt.Errorf("kiwi: format departure date: %w", err)

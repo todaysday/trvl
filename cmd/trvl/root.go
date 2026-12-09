@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/MikkoParkkola/trvl/internal/models"
+	"github.com/MikkoParkkola/trvl/internal/sources"
+	"github.com/MikkoParkkola/trvl/internal/travelmcp"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -14,6 +16,7 @@ var format string
 var noCache bool
 var cliTimeout time.Duration
 var openFlag bool
+var cliSources []string
 
 var rootCmd = &cobra.Command{
 	Use:   "trvl",
@@ -39,7 +42,16 @@ func init() {
 	rootCmd.PersistentFlags().DurationVar(&cliTimeout, "timeout", 120*time.Second, "request timeout (e.g. 30s, 2m)")
 	rootCmd.PersistentFlags().BoolVar(&openFlag, "open", false, "open the first result's booking URL in the default browser")
 	rootCmd.PersistentFlags().BoolVarP(&verboseFlag, "verbose", "v", false, "print provider warnings to stderr (or set TRVL_LOG_LEVEL); not used by the mcp server")
-	rootCmd.PersistentPreRun = func(cmd *cobra.Command, _ []string) { applyCLILogLevel(cmd) }
+	rootCmd.PersistentFlags().StringSliceVar(&cliSources, "sources", nil, "only these source IDs (comma-separated); omitted or all uses every active source")
+	rootCmd.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
+		applyCLILogLevel(cmd)
+		ctx, err := sources.With(cmd.Context(), cliSources)
+		if err != nil {
+			return err
+		}
+		cmd.SetContext(travelmcp.WithRequestCache(ctx))
+		return nil
+	}
 
 	// Star nudge: shown once after a few successful searches (CLI interactive only).
 	rootCmd.PersistentPostRun = func(cmd *cobra.Command, args []string) {
@@ -56,6 +68,7 @@ func init() {
 	rootCmd.AddCommand(datesCmd())
 	rootCmd.AddCommand(hotelsCmd())
 	rootCmd.AddCommand(pricesCmd())
+	rootCmd.AddCommand(detailsCmd())
 	rootCmd.AddCommand(serpapiCmd())
 	rootCmd.AddCommand(forecastCmd())
 	rootCmd.AddCommand(reviewsCmd)

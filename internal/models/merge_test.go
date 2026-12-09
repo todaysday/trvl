@@ -17,8 +17,8 @@ func TestMergeHotelResults_NoDuplicates(t *testing.T) {
 }
 
 func TestMergeHotelResults_MergesSameHotel(t *testing.T) {
-	a := []HotelResult{{Name: "Hilton Barcelona", Price: 150, Currency: "EUR", Sources: []PriceSource{{Provider: "google_hotels", Price: 150, Currency: "EUR"}}}}
-	b := []HotelResult{{Name: "hilton barcelona", Price: 128, Currency: "EUR", Sources: []PriceSource{{Provider: "trivago", Price: 128, Currency: "EUR"}}}}
+	a := []HotelResult{{Name: "Hilton Barcelona", Address: "589 Avinguda Diagonal", Price: 150, Currency: "EUR", Sources: []PriceSource{{Provider: "google_hotels", Price: 150, Currency: "EUR"}}}}
+	b := []HotelResult{{Name: "hilton barcelona", Address: "589 Avinguda Diagonal", Price: 128, Currency: "EUR", Sources: []PriceSource{{Provider: "trivago", Price: 128, Currency: "EUR"}}}}
 
 	result := MergeHotelResults(a, b)
 	if len(result) != 1 {
@@ -266,8 +266,15 @@ func TestMergeHotelResults_MergesMissingFields(t *testing.T) {
 	if h.Address != "123 Main St" {
 		t.Errorf("expected address from second source, got %q", h.Address)
 	}
-	if h.ReviewCount != 500 {
-		t.Errorf("expected review count 500, got %d", h.ReviewCount)
+	if h.ReviewCount != 0 {
+		t.Errorf("review count from a different rating population leaked into headline: %d", h.ReviewCount)
+	}
+	foundCount := false
+	for _, d := range h.SourceDetails {
+		foundCount = foundCount || (d.ReviewCount != nil && *d.ReviewCount == 500)
+	}
+	if !foundCount {
+		t.Error("original review count 500 missing from source details")
 	}
 }
 
@@ -360,6 +367,7 @@ func TestMergeHotelResults_DeduplicatesSources(t *testing.T) {
 	for i := range pages {
 		pages[i] = []HotelResult{{
 			Name:     "Clarion Hotel Helsinki",
+			HotelID:  "/g/clarion",
 			Price:    105,
 			Currency: "EUR",
 			Sources:  []PriceSource{{Provider: "google_hotels", Price: 105, Currency: "EUR"}},
@@ -380,12 +388,14 @@ func TestMergeHotelResults_KeepsDifferentPricesSameProvider(t *testing.T) {
 	// between pages, or different room types).
 	a := []HotelResult{{
 		Name:     "Clarion Hotel Helsinki",
+		HotelID:  "/g/clarion",
 		Price:    105,
 		Currency: "EUR",
 		Sources:  []PriceSource{{Provider: "google_hotels", Price: 105, Currency: "EUR"}},
 	}}
 	b := []HotelResult{{
 		Name:     "Clarion Hotel Helsinki",
+		HotelID:  "/g/clarion",
 		Price:    115,
 		Currency: "EUR",
 		Sources:  []PriceSource{{Provider: "google_hotels", Price: 115, Currency: "EUR"}},
@@ -568,8 +578,8 @@ func TestMergeHotelResults_ShortNameNoLocationDoesNotMerge(t *testing.T) {
 }
 
 func TestMergeHotelResults_LongNameNoLocationDoesMerge(t *testing.T) {
-	// A sufficiently specific name (>=15 chars) should merge even without
-	// address/coordinates, since the name itself disambiguates.
+	// Long names can also belong to unrelated hotels. They need a shared
+	// identifier or independent location evidence before their offers merge.
 	a := []HotelResult{{
 		Name: "Hilton Paris Opera", Price: 200, Currency: "EUR",
 		Sources: []PriceSource{{Provider: "google_hotels", Price: 200, Currency: "EUR"}},
@@ -580,8 +590,8 @@ func TestMergeHotelResults_LongNameNoLocationDoesMerge(t *testing.T) {
 	}}
 
 	result := MergeHotelResults(a, b)
-	if len(result) != 1 {
-		t.Fatalf("expected 1 merged hotel (specific long name), got %d", len(result))
+	if len(result) != 2 {
+		t.Fatalf("expected 2 hotels (name alone does not prove identity), got %d", len(result))
 	}
 }
 

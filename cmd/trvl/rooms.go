@@ -16,17 +16,21 @@ import (
 
 func roomsCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "rooms <hotel_name_or_id>",
+		Use:   "rooms [hotel_name_or_id]",
 		Short: "Look up room-level prices for a hotel",
 		Long: `Get room-type availability and pricing for a specific hotel.
 
-You can pass either a Google hotel ID from search results or a hotel name.
+For native lookup, pass a Google hotel ID from search results or a hotel name.
+For an independent source, pass its original reference with --source-ref, or
+select --source with its original ID or URL. The reply keeps that source's
+detail structure and available room or seller offers.
 
 Examples:
   trvl rooms "/g/11b6d4_v_4" --checkin 2026-06-15 --checkout 2026-06-18
   trvl rooms "Hotel Lutetia Paris" --checkin 2026-06-15 --checkout 2026-06-18 --currency EUR
-  trvl rooms "The Hoxton, Barcelona" --checkin 2026-06-15 --checkout 2026-06-18 --format json`,
-		Args: cobra.ExactArgs(1),
+  trvl rooms "The Hoxton, Barcelona" --checkin 2026-06-15 --checkout 2026-06-18 --format json
+  trvl rooms 12345 --source openbnb --checkin 2027-01-21 --checkout 2027-01-25 --adults 2`,
+		Args: sourceDetailArgs,
 		RunE: runRooms,
 	}
 
@@ -34,6 +38,8 @@ Examples:
 	cmd.Flags().String("checkout", "", "Check-out date (YYYY-MM-DD, required)")
 	cmd.Flags().String("currency", "USD", "Currency code (e.g. EUR, USD)")
 	cmd.Flags().String("location", "", "City or area hint for raw hotel ID lookups (e.g. Paris)")
+	addSourceDetailFlags(cmd)
+	addSourceOccupancyFlags(cmd)
 
 	_ = cmd.MarkFlagRequired("checkin")
 	_ = cmd.MarkFlagRequired("checkout")
@@ -42,7 +48,7 @@ Examples:
 }
 
 func runRooms(cmd *cobra.Command, args []string) error {
-	hotelQuery := args[0]
+	hotelQuery := firstDetailArgument(args)
 
 	checkIn, _ := cmd.Flags().GetString("checkin")
 	checkOut, _ := cmd.Flags().GetString("checkout")
@@ -56,8 +62,17 @@ func runRooms(cmd *cobra.Command, args []string) error {
 
 	ctx, cancel := context.WithTimeout(cmd.Context(), 90*time.Second)
 	defer cancel()
+	ctx, hotelQuery, handled, err := routeSourceDetail(cmd, ctx, "rooms", hotelQuery, map[string]any{
+		"check_in": checkIn, "check_out": checkOut, "currency": currency,
+	})
+	if handled || err != nil {
+		return err
+	}
+	adults, _ := cmd.Flags().GetInt("adults")
+	children, _ := cmd.Flags().GetIntSlice("children-ages")
+	rooms, _ := cmd.Flags().GetInt("rooms")
 
-	result, err := resolveRoomAvailability(ctx, hotelQuery, checkIn, checkOut, currency, location)
+	result, err := resolveRoomAvailabilityForParty(ctx, hotelQuery, checkIn, checkOut, currency, location, adults, children, rooms)
 	if err != nil {
 		// A Google refusal says nothing about the hotel: report it as it is,
 		// with the same text the MCP tool returns (it says when to retry).
@@ -110,17 +125,24 @@ var (
 )
 
 func resolveRoomAvailability(ctx context.Context, hotelQuery, checkIn, checkOut, currency, location string) (*hotels.RoomAvailability, error) {
+	return resolveRoomAvailabilityForParty(ctx, hotelQuery, checkIn, checkOut, currency, location, 0, nil, 0)
+}
+
+func resolveRoomAvailabilityForParty(ctx context.Context, hotelQuery, checkIn, checkOut, currency, location string, adults int, children []int, rooms int) (*hotels.RoomAvailability, error) {
 	if looksLikeGoogleHotelID(hotelQuery) {
 		// Direct ID lookup. Pass any caller-provided location hint so the
 		// search-page fallback can fire when the entity page has deferred data.
 		// If no hint is provided, tryEntityPage will attempt to extract one from
 		// the page itself before falling back.
 		opts := hotels.RoomSearchOptions{
-			HotelID:  hotelQuery,
-			CheckIn:  checkIn,
-			CheckOut: checkOut,
-			Currency: currency,
-			Location: location,
+			HotelID:      hotelQuery,
+			CheckIn:      checkIn,
+			CheckOut:     checkOut,
+			Currency:     currency,
+			Location:     location,
+			Guests:       adults,
+			ChildrenAges: children,
+			Rooms:        rooms,
 		}
 		return getRoomAvailabilityWithOpts(ctx, opts)
 	}
@@ -140,7 +162,8 @@ func resolveRoomAvailability(ctx context.Context, hotelQuery, checkIn, checkOut,
 	}
 	// Only a Google place ID resolves rooms; another provider's id (Booking's,
 	// say) must not be sent as one.
-	if !looksLikeGoogleHotelID(hotel.HotelID) {
+	nativeID := hotels.NativeHotelID(*hotel)
+	if !looksLikeGoogleHotelID(nativeID) {
 		return nil, fmt.Errorf("hotel %q found (%s) but has no Google ID", hotelQuery, hotel.Name)
 	}
 
@@ -157,13 +180,16 @@ func resolveRoomAvailability(ctx context.Context, hotelQuery, checkIn, checkOut,
 		hint = hotelQuery + ", " + location
 	}
 	opts := hotels.RoomSearchOptions{
-		HotelID:      hotel.HotelID,
+		HotelID:      nativeID,
 		CheckIn:      checkIn,
 		CheckOut:     checkOut,
 		Currency:     currency,
 		Location:     hint,
 		LocationKind: hotels.LocationHotelQuery,
 		BookingURL:   hotels.BookingSourceURL(*hotel),
+		Guests:       adults,
+		ChildrenAges: children,
+		Rooms:        rooms,
 	}
 	result, err := getRoomAvailabilityWithOpts(ctx, opts)
 	if err != nil {

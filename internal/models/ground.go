@@ -33,8 +33,9 @@ type GroundSearchResult struct {
 
 // GroundRoute represents a single bus or train connection.
 type GroundRoute struct {
-	Provider string `json:"provider"` // "flixbus", "regiojet"
-	Type     string `json:"type"`     // "bus", "train", "mixed"
+	SourceRefs []SourceRef `json:"source_refs,omitempty"`
+	Provider   string      `json:"provider"` // "flixbus", "regiojet"
+	Type       string      `json:"type"`     // "bus", "train", "mixed"
 	// Direction marks which half of a round-trip this route belongs to:
 	// "outbound" (origin->destination on the departure date) or "inbound"
 	// (destination->origin on the return date). Empty for one-way searches.
@@ -93,19 +94,25 @@ type SeaState struct {
 
 // GroundStop represents a departure or arrival point.
 type GroundStop struct {
-	City    string `json:"city"`
-	Station string `json:"station,omitempty"`
-	Time    string `json:"time"` // ISO 8601
+	// ID is only meaningful within IDNamespace, e.g. a published station
+	// registry. An opaque provider-specific ID must not become cross-provider
+	// identity unless its namespace is also supplied.
+	ID          string `json:"id,omitempty"`
+	IDNamespace string `json:"id_namespace,omitempty"`
+	City        string `json:"city"`
+	Station     string `json:"station,omitempty"`
+	Time        string `json:"time"` // ISO 8601
 }
 
 // GroundLeg represents one segment of a multi-leg ground journey.
 type GroundLeg struct {
-	Type      string     `json:"type"` // "bus", "train"
-	Provider  string     `json:"provider"`
-	Departure GroundStop `json:"departure"`
-	Arrival   GroundStop `json:"arrival"`
-	Duration  int        `json:"duration_minutes"`
-	Amenities []string   `json:"amenities,omitempty"`
+	ServiceNumber string     `json:"service_number,omitempty"`
+	Type          string     `json:"type"` // "bus", "train"
+	Provider      string     `json:"provider"`
+	Departure     GroundStop `json:"departure"`
+	Arrival       GroundStop `json:"arrival"`
+	Duration      int        `json:"duration_minutes"`
+	Amenities     []string   `json:"amenities,omitempty"`
 }
 
 // PriceForRanking returns the normalized comparable price when available,

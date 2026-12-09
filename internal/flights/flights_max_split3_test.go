@@ -156,11 +156,10 @@ func TestDetectSourceCurrencyWithClient_Success(t *testing.T) {
 
 	client := batchexec.NewTestClient(ts.URL)
 	got := detectSourceCurrencyWithClient(t.Context(), client, "HEL", "NRT", "2026-06-15")
-	// The fixture body carries no currency token, so an honest empty result
-	// is correct here -- round 22 removed the fabricated "EUR" fallback that
-	// used to mask this. See TestParsePrice_NoFabricatedDefaultCurrency.
-	if got != "" {
-		t.Errorf("got %q, want empty (fixture has no currency data)", got)
+	// The shared valid-price fixture states EUR explicitly. Missing currency
+	// remains covered by TestParsePrice_NoFabricatedDefaultCurrency.
+	if got != "EUR" {
+		t.Errorf("got %q, want the fixture's stated EUR", got)
 	}
 }
 
@@ -222,11 +221,11 @@ func TestDetectSourceCurrencyWithClient_CacheHit(t *testing.T) {
 
 	client := batchexec.NewTestClient(ts.URL)
 
-	// First call populates cache. The fixture carries no currency token, so
-	// "" is the honest, expected result post-round-22 (no fabricated
-	// fallback) -- this test's purpose is the cache-hit equality below, not
-	// asserting non-empty.
+	// First call populates the cache with the fixture's stated currency.
 	first := DetectSourceCurrencyWithClient(t.Context(), client, "HEL", "NRT")
+	if first != "EUR" {
+		t.Fatalf("first currency = %q, want stated EUR", first)
+	}
 
 	// Second call should hit cache (even with a dead server)
 	ts.Close()

@@ -26,6 +26,19 @@ func normalizeFlightCurrencies(ctx context.Context, flights []models.FlightResul
 	}
 	for i := range flights {
 		f := &flights[i]
+		models.EnsureFlightSourceQuotes(f)
+		for j := range f.Sources {
+			quote := &f.Sources[j]
+			quote.ComparablePrice, quote.ComparableCurrency = 0, ""
+			if quote.Price <= 0 || quote.Currency == "" {
+				continue
+			}
+			if strings.EqualFold(quote.Currency, target) {
+				quote.ComparablePrice, quote.ComparableCurrency = quote.Price, target
+			} else if value, currency := conv(ctx, quote.Price, quote.Currency, target); strings.EqualFold(currency, target) && value > 0 {
+				quote.ComparablePrice, quote.ComparableCurrency = value, target
+			}
+		}
 		if f.Price <= 0 || f.Currency == "" || f.Currency == target {
 			continue
 		}
@@ -47,10 +60,10 @@ func mergeFlightResults(googleFlights, kiwiFlights, skiplaggedFlights []models.F
 	for _, ex := range extra {
 		merged = append(merged, ex...)
 	}
-	merged = filterFlightResults(merged, opts)
 	// Collapse the same physical itinerary returned by multiple providers into
 	// one result carrying every provider as a PriceSource (cheapest headline).
 	merged = models.ResolveFlightSources(merged)
+	merged = filterFlightResults(merged, opts)
 	// Carry-on-baseline comparable price (base fare + unavoidable carry-on fee on
 	// overhead-only LCCs) so ranking is not fooled by bare LCC fares. FF benefits
 	// + checked-bag preference refine this at the MCP layer (user profile).
@@ -86,8 +99,41 @@ func filterFlightResults(flights []models.FlightResult, opts SearchOptions) []mo
 
 	filtered := make([]models.FlightResult, 0, len(flights))
 	for _, f := range flights {
-		if opts.MaxPrice > 0 && f.Price > float64(opts.MaxPrice) {
-			continue
+		if len(f.Sources) > 0 && (opts.RequireCheckedBag || opts.MaxPrice > 0) {
+			// Matching belongs to an individual offer. A cheaper fare without
+			// the requested bag stays in Sources but cannot supply the price.
+			f = f.Clone()
+			matched := false
+			for i := range f.Sources {
+				quote := &f.Sources[i]
+				ok := quote.MatchesRequest == nil || *quote.MatchesRequest
+				if opts.RequireCheckedBag {
+					ok = ok && flightSourceIncludesCheckedBag(*quote)
+				}
+				if opts.MaxPrice > 0 {
+					price, currency, priced := models.FlightSourcePrice(*quote)
+					want := opts.Currency
+					if want == "" {
+						want = f.Currency
+					}
+					ok = ok && priced && (want == "" || strings.EqualFold(currency, want)) && price <= float64(opts.MaxPrice)
+				}
+				quote.MatchesRequest = &ok
+				matched = matched || ok
+			}
+			if !matched {
+				continue
+			}
+			f = models.ResolveFlightSources([]models.FlightResult{f})[0]
+		} else {
+			// Direct native callers without nested offers retain the original
+			// filter behavior, including unknown-price results.
+			if opts.MaxPrice > 0 && f.Price > float64(opts.MaxPrice) {
+				continue
+			}
+			if opts.RequireCheckedBag && (f.CheckedBagsIncluded == nil || *f.CheckedBagsIncluded < 1) {
+				continue
+			}
 		}
 		if opts.MaxDuration > 0 && f.Duration > opts.MaxDuration {
 			continue
@@ -107,14 +153,34 @@ func filterFlightResults(flights []models.FlightResult, opts SearchOptions) []mo
 	if len(opts.Airlines) > 0 {
 		filtered = filterFlightsByAirline(filtered, opts.Airlines)
 	}
-	if opts.RequireCheckedBag {
-		filtered = filterFlightsWithCheckedBag(filtered)
-	}
 	if len(opts.Alliances) > 0 {
 		filtered = filterFlightsByAlliance(filtered, opts.Alliances)
 	}
 
 	return filtered
+}
+
+func flightSourceIncludesCheckedBag(source models.PriceSource) bool {
+	if source.CheckedBagsIncluded != nil {
+		return *source.CheckedBagsIncluded >= 1
+	}
+	if len(source.FlightLegs) > 0 {
+		for _, leg := range source.FlightLegs {
+			if leg.CheckedBagIncluded == nil || !*leg.CheckedBagIncluded {
+				return false
+			}
+		}
+		return true
+	}
+	if len(source.SegmentSources) > 0 {
+		for _, segment := range source.SegmentSources {
+			if !flightSourceIncludesCheckedBag(segment) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 func filterFlightsByAirline(flights []models.FlightResult, airlines []string) []models.FlightResult {

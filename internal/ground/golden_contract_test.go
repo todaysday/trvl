@@ -76,6 +76,7 @@ const goldenGroundSearchResult = `{
       "sources": [
         {
           "booking_url": "https://www.ferryhopper.com/en/booking/results?golden=1",
+          "comparable_currency": "EUR",
           "comparable_price": 48,
           "currency": "EUR",
           "freshness": "live",

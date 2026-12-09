@@ -9,6 +9,7 @@ import (
 
 	"github.com/MikkoParkkola/trvl/internal/ground"
 	"github.com/MikkoParkkola/trvl/internal/models"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 	"github.com/MikkoParkkola/trvl/internal/transfer"
 	"github.com/MikkoParkkola/trvl/internal/trip"
 	"github.com/MikkoParkkola/trvl/internal/weather"
@@ -213,6 +214,15 @@ func airportTransferOutputSchema() interface{} {
 }
 
 func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitFunc, sampling SamplingFunc, progress ProgressFunc) ([]ContentBlock, interface{}, error) {
+	selected, err := sourceArgs(args, sources.Ground)
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx, err = withRequestSources(ctx, args)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	from := models.ResolveLocationName(argString(args, "from"))
 	to := models.ResolveLocationName(argString(args, "to"))
 	date := argString(args, "date")
@@ -222,6 +232,8 @@ func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitF
 	}
 
 	opts := ground.SearchOptions{
+		Sources:               selected,
+		Adults:                argInt(args, "adults", 1),
 		Currency:              argString(args, "currency"),
 		ReturnDate:            argString(args, "return_date"),
 		MaxPrice:              argFloat(args, "max_price", 0),
@@ -244,12 +256,30 @@ func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitF
 
 	result, err := searchGroundByNameFunc(ctx, from, to, date, opts)
 	if err != nil {
-		return nil, nil, toolExecutionError("Ground transport search", err)
+		if result == nil || len(result.ProviderStatuses) == 0 {
+			return nil, nil, toolExecutionError("Ground transport search", err)
+		}
+		if result.Error == "" {
+			result.Error = err.Error()
+		}
 	}
 
 	if !result.Success {
+		result.Completeness = models.ComputeCompleteness(result.ProviderStatuses)
 		if result.Error != "" {
-			return nil, nil, withProviderFailures(toolResultError("Ground transport search", result.Error), result.ProviderStatuses)
+			if len(result.ProviderStatuses) == 0 {
+				return nil, nil, toolResultError("Ground transport search", result.Error)
+			}
+			result.Routes = arrayRoutes(result.Routes)
+			message := fmt.Sprintf("Ground transport search could not be verified: %s", result.Error)
+			if details := models.ProviderFailureLines(result.ProviderStatuses); details != "" {
+				message += "\n" + details
+			}
+			if note := result.Completeness.IncompleteNote(); note != "" {
+				message += "\n\n" + note
+			}
+			content, buildErr := buildAnnotatedContentBlocks(message, result)
+			return content, result, buildErr
 		}
 		// Evidence guard: only claim a definitive "no routes" when every relevant
 		// provider was actually reached. If some timed out / rate-limited / failed,
@@ -640,9 +670,11 @@ type groundLegOut struct {
 
 // groundStopOut is models.GroundStop with an omittable city.
 type groundStopOut struct {
-	City    string `json:"city,omitempty"`
-	Station string `json:"station,omitempty"`
-	Time    string `json:"time"`
+	ID          string `json:"id,omitempty"`
+	IDNamespace string `json:"id_namespace,omitempty"`
+	City        string `json:"city,omitempty"`
+	Station     string `json:"station,omitempty"`
+	Time        string `json:"time"`
 }
 
 type groundConfidenceOut struct {
@@ -653,7 +685,7 @@ type groundConfidenceOut struct {
 }
 
 func compactGroundRoute(r models.GroundRoute) groundRouteOut {
-	if len(r.Sources) <= 1 {
+	if len(r.Sources) <= 1 && len(r.SourceRefs) == 0 && (len(r.Sources) == 0 || len(r.Sources[0].SourceRefs) == 0 && r.Sources[0].Currency == r.Currency && r.Sources[0].Price == r.Price && r.Sources[0].PriceBasis == "") {
 		r.Sources = nil
 	}
 	out := groundRouteOut{GroundRoute: r}

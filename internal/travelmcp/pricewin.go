@@ -1,0 +1,401 @@
+package travelmcp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/MikkoParkkola/trvl/internal/mcpbridge"
+	"github.com/MikkoParkkola/trvl/internal/models"
+)
+
+const priceWinPageSize = 50
+
+func pausePoll(ctx context.Context) error {
+	t := time.NewTimer(time.Second)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+func settled(m map[string]any) bool {
+	return text(m, "status") == "completed" || text(m, "status") == "failed" || text(m, "status") == "error"
+}
+
+// A terminal failure can carry usable partial rows. Defer that error until
+// the mapper has preserved those rows, then report partial completeness.
+func priceWinPayload(r mcpbridge.Result) (map[string]any, error) {
+	m, err := payload(r)
+	if m != nil && (text(m, "status") == "failed" || text(m, "status") == "error") {
+		return m, nil
+	}
+	return m, err
+}
+
+func sourceFailures(m map[string]any) bool {
+	for key, value := range m {
+		if strings.HasSuffix(strings.ToLower(key), "status") {
+			s := strings.ToLower(stringValue(value))
+			if s == "error" || s == "failed" || s == "timeout" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func searchPriceWinHotels(ctx context.Context, c *mcpbridge.Client, req HotelRequest) ([]models.HotelResult, error) {
+	start, err := time.Parse("2006-01-02", req.CheckIn)
+	if err != nil {
+		return nil, errors.New("invalid check-in date")
+	}
+	end, err := time.Parse("2006-01-02", req.CheckOut)
+	if err != nil || !end.After(start) {
+		return nil, errors.New("invalid check-out date")
+	}
+	nights := int(end.Sub(start).Hours() / 24)
+	args := map[string]any{"city": req.Location, "checkIn": req.CheckIn, "checkOut": req.CheckOut, "adults": req.Adults, "rooms": req.Rooms,
+		"children": len(req.ChildrenAges), "priceCurrency": req.Currency, "language": "en"}
+	if len(req.ChildrenAges) > 0 {
+		args["childAges"] = req.ChildrenAges
+	}
+	// PriceWin's budget is for the whole party and stay, not a nightly price.
+	if req.MinPrice > 0 {
+		args["priceMin"] = req.MinPrice * float64(nights*req.Rooms)
+	}
+	if req.MaxPrice > 0 {
+		args["priceMax"] = req.MaxPrice * float64(nights*req.Rooms)
+	}
+	r, err := c.Call(ctx, "search_hotels_live", args)
+	if err != nil {
+		return nil, err
+	}
+	m, err := priceWinPayload(r)
+	if err != nil {
+		return nil, err
+	}
+	session := text(m, "sessionId")
+	var results []models.HotelResult
+	var parseErr error
+	for {
+		if _, ok := m["hotels"]; ok {
+			items, e := mapPriceWinHotels(m, req)
+			if text(m, "status") == "failed" || text(m, "status") == "error" {
+				// A failure snapshot can omit rows already received. Keep both
+				// batches; the existing hotel pipeline owns deduplication.
+				results = append(results, items...)
+			} else {
+				results = items
+			}
+			parseErr = e
+		}
+		if settled(m) {
+			break
+		}
+		if session == "" {
+			return results, errors.New("PriceWin returned neither completed results nor a session ID")
+		}
+		if err := pausePoll(ctx); err != nil {
+			return results, err
+		}
+		r, err = c.Call(ctx, "poll_search_results", map[string]any{"sessionId": session, "nights": nights, "offset": 0, "limit": priceWinPageSize})
+		if err != nil {
+			return results, err
+		}
+		m, err = priceWinPayload(r)
+		if err != nil {
+			return results, err
+		}
+	}
+	if m == nil {
+		return results, models.ErrParseFailed
+	}
+	failed := sourceFailures(m)
+	if text(m, "status") == "failed" || text(m, "status") == "error" {
+		return results, errors.New("some PriceWin upstream sources failed; results are partial")
+	}
+	more, _ := m["hasMore"].(bool)
+	for page := 1; more && page < 20; page++ {
+		if session == "" {
+			return results, errors.New("PriceWin pagination requires its session ID")
+		}
+		r, err = c.Call(ctx, "poll_search_results", map[string]any{"sessionId": session, "nights": nights, "offset": page * priceWinPageSize, "limit": priceWinPageSize})
+		if err != nil {
+			return results, err
+		}
+		next, e := priceWinPayload(r)
+		if e != nil {
+			return results, e
+		}
+		// Direct listings may be repeated on every page. Keep them once.
+		delete(next, "opentravelResults")
+		delete(next, "opentravelIndicativeResults")
+		items, e := mapPriceWinHotels(next, req)
+		if e != nil {
+			parseErr = e
+		}
+		results = append(results, items...)
+		failed = failed || sourceFailures(next)
+		if text(next, "status") == "failed" || text(next, "status") == "error" || !settled(next) {
+			return results, errors.New("PriceWin pagination returned an incomplete page")
+		}
+		more, _ = next["hasMore"].(bool)
+	}
+	if more {
+		return results, errors.New("PriceWin pagination limit reached; results are partial")
+	}
+	if failed {
+		return results, errors.New("some PriceWin upstream sources failed; results are partial")
+	}
+	return results, parseErr
+}
+
+func mapPriceWinHotels(m map[string]any, req HotelRequest) ([]models.HotelResult, error) {
+	rows, err := requireArray(m, "hotels")
+	if err != nil {
+		return nil, err
+	}
+	var hotels []models.HotelResult
+	for _, value := range rows {
+		row := object(value)
+		if text(row, "name") == "" {
+			continue
+		}
+		h := models.HotelResult{Name: text(row, "name"), HotelID: text(row, "id"), Address: text(row, "location"), ImageURL: link(row["imageUrl"]),
+			Stars: int(number(row["stars"])), Rating: number(row["rating"]), RatingScale: number(row["ratingScale"]), ReviewCount: int(number(row["reviewCount"])), HeadlineProvider: "pricewin"}
+		if h.HotelID != "" {
+			h.SourceRefs = []models.SourceRef{{Source: "pricewin", Namespace: "pricewin", ID: h.HotelID, Kind: "aggregate"}}
+		}
+		prices := object(row["prices"])
+		keys := make([]string, 0, len(prices))
+		for k := range prices {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, seller := range keys {
+			p := object(prices[seller])
+			amount := number(p["price"])
+			currency := text(p, "currency")
+			if amount <= 0 || currency == "" {
+				continue
+			}
+			q := quote("pricewin", seller, text(p, "id"), link(p["url"]), amount, currency, "room_total")
+			datedQuote(&q, req)
+			q.CheckIn, q.CheckOut = text(m, "checkIn"), text(m, "checkOut")
+			q.RateID = text(p, "rateId")
+			q.TaxesFeesIncluded = boolean(p["taxesFeesIncluded"])
+			q.Refundable = boolean(p["refundable"])
+			q.CancellationPolicy = text(p, "cancellationPolicy")
+			// A PriceWin row/offer ID is not a seller's physical-property ID.
+			// Keep the original seller URL for detail routing and namespace any
+			// opaque offer ID within PriceWin to avoid false cross-source merges.
+			q.SourceRefs = []models.SourceRef{sourceRef("pricewin", seller, "", q.BookingURL)}
+			if offerID := text(p, "id"); offerID != "" {
+				q.SourceRefs = append(q.SourceRefs, models.SourceRef{Source: "pricewin", Namespace: "pricewin_" + seller, ID: offerID, URL: q.BookingURL, Kind: "quote"})
+			}
+			h.Sources = append(h.Sources, q)
+			h.SourceRefs = append(h.SourceRefs, q.SourceRefs...)
+			// The headline stays in the source's original currency and basis.
+			if h.Price == 0 || h.Currency == currency && amount < h.Price {
+				h.Price = amount
+				h.Currency = currency
+				h.BookingURL = q.BookingURL
+				h.PriceBasis = q.PriceBasis
+			}
+		}
+		images := []string{}
+		if h.ImageURL != "" {
+			images = append(images, h.ImageURL)
+		}
+		h.SourceDetails = []models.HotelSourceDetails{facts("pricewin", row, h.Rating, h.RatingScale, h.ReviewCount, images, nil)}
+		if len(h.Sources) == 0 {
+			h.PriceProvenance = models.PriceUnavailable
+			h.PriceWarnings = []string{"source_has_no_usable_quote"}
+		}
+		hotels = append(hotels, h)
+	}
+	for _, key := range []string{"opentravelResults", "opentravelIndicativeResults"} {
+		for _, value := range array(m[key]) {
+			row := object(value)
+			id := text(row, "propertyId")
+			if id == "" || text(row, "name") == "" {
+				continue
+			}
+			q := quote("pricewin", "OpenTravel", id, "", number(row["totalForStay"]), text(row, "currency"), "room_total")
+			datedQuote(&q, req)
+			q.CheckIn, q.CheckOut = text(m, "checkIn"), text(m, "checkOut")
+			q.SourceRefs = []models.SourceRef{sourceRef("pricewin", "opentravel", id, "")}
+			if text(row, "priceType") == "indicative" || key == "opentravelIndicativeResults" {
+				q.Provenance = models.PriceEstimated
+				q.Warnings = []string{"indicative_not_verified_availability"}
+			}
+			hotels = append(hotels, models.HotelResult{Name: text(row, "name"), HotelID: id, Address: text(row, "address"), ImageURL: link(row["mainImageUrl"]),
+				Price: q.Price, Currency: q.Currency, PriceBasis: q.PriceBasis, HeadlineProvider: "pricewin", PriceProvenance: q.Provenance, Sources: []models.PriceSource{q}, SourceRefs: q.SourceRefs, PriceWarnings: q.Warnings})
+		}
+	}
+	if len(rows) > 0 && len(hotels) == 0 {
+		return nil, models.ErrParseFailed
+	}
+	return hotels, nil
+}
+
+func searchPriceWinFlights(ctx context.Context, c *mcpbridge.Client, req FlightRequest) ([]models.FlightResult, error) {
+	if req.ReturnDate != "" {
+		return nil, fmt.Errorf("%w: PriceWin prices two separate one-way directions; use the existing round-trip composer", ErrUnsupported)
+	}
+	args := map[string]any{"origin": req.Origin, "destination": req.Destination, "departureDate": req.Date, "adults": req.Adults, "cabin": req.CabinClass, "language": "en"}
+	r, err := c.Call(ctx, "search_flights_live", args)
+	if err != nil {
+		return nil, err
+	}
+	m, err := priceWinPayload(r)
+	if err != nil {
+		return nil, err
+	}
+	session := text(m, "sessionId")
+	var flights []models.FlightResult
+	var parseErr error
+	for {
+		if _, ok := m["outboundFlights"]; ok {
+			items, e := mapPriceWinFlights(m, req)
+			if text(m, "status") == "failed" || text(m, "status") == "error" {
+				// Preserve earlier offers even when the terminal failure has
+				// an empty or incomplete snapshot.
+				flights = append(flights, items...)
+			} else {
+				flights = items
+			}
+			parseErr = e
+		}
+		if settled(m) {
+			break
+		}
+		if session == "" {
+			return flights, errors.New("PriceWin flight search has no session ID")
+		}
+		if err := pausePoll(ctx); err != nil {
+			return flights, err
+		}
+		r, err = c.Call(ctx, "poll_flight_results", map[string]any{"sessionId": session, "offset": 0, "limit": priceWinPageSize})
+		if err != nil {
+			return flights, err
+		}
+		m, err = priceWinPayload(r)
+		if err != nil {
+			return flights, err
+		}
+	}
+	failed := sourceFailures(m)
+	if text(m, "status") == "failed" || text(m, "status") == "error" {
+		return flights, errors.New("some PriceWin flight sources failed")
+	}
+	total := int(number(m["totalOutbound"]))
+	for offset := priceWinPageSize; offset < total && offset < 1000; offset += priceWinPageSize {
+		r, err = c.Call(ctx, "poll_flight_results", map[string]any{"sessionId": session, "offset": offset, "limit": priceWinPageSize})
+		if err != nil {
+			return flights, err
+		}
+		next, e := priceWinPayload(r)
+		if e != nil {
+			return flights, e
+		}
+		items, e := mapPriceWinFlights(next, req)
+		if e != nil {
+			parseErr = e
+		}
+		flights = append(flights, items...)
+		failed = failed || sourceFailures(next)
+		if text(next, "status") == "failed" || text(next, "status") == "error" || !settled(next) {
+			return flights, errors.New("PriceWin flight pagination returned an incomplete page")
+		}
+	}
+	if total > 1000 {
+		return flights, errors.New("PriceWin flight pagination limit reached")
+	}
+	if failed {
+		return flights, errors.New("some PriceWin flight sources failed")
+	}
+	return flights, parseErr
+}
+
+func dateTime(date, clock string) string {
+	if strings.Contains(clock, "T") {
+		return clock
+	}
+	if date == "" || clock == "" {
+		return ""
+	}
+	return date + "T" + clock
+}
+
+func mapPriceWinFlights(m map[string]any, req FlightRequest) ([]models.FlightResult, error) {
+	rows, err := requireArray(m, "outboundFlights")
+	if err != nil {
+		return nil, err
+	}
+	var flights []models.FlightResult
+	for _, value := range rows {
+		row := object(value)
+		f := models.FlightResult{Provider: "pricewin", Duration: int(number(row["duration"])), Stops: int(number(row["stops"])), BookingURL: link(row["bookingUrl"])}
+		for _, v := range array(row["legs"]) {
+			leg := object(v)
+			f.Legs = append(f.Legs, models.FlightLeg{DepartureAirport: models.AirportInfo{Code: text(leg, "departureAirport")}, ArrivalAirport: models.AirportInfo{Code: text(leg, "arrivalAirport")},
+				DepartureTime: dateTime(text(leg, "departureDate"), text(leg, "departureTime")), ArrivalTime: dateTime(text(leg, "arrivalDate"), text(leg, "arrivalTime")),
+				FlightNumber: text(leg, "flightNumber"), Airline: text(leg, "airline"), Duration: int(number(leg["duration"]))})
+		}
+		if len(f.Legs) == 0 {
+			dep, arr := object(row["departure"]), object(row["arrival"])
+			f.Legs = []models.FlightLeg{{DepartureAirport: models.AirportInfo{Code: text(dep, "airport"), Name: text(dep, "city")}, ArrivalAirport: models.AirportInfo{Code: text(arr, "airport"), Name: text(arr, "city")},
+				DepartureTime: dateTime(text(dep, "date"), text(dep, "time")), ArrivalTime: dateTime(text(arr, "date"), text(arr, "time")), Airline: text(row, "airline"), AirlineCode: text(row, "airlineCode"), FlightNumber: text(row, "flightNumber"), Duration: f.Duration}}
+			if f.Stops > 0 {
+				f.Warnings = append(f.Warnings, "intermediate_segments_not_supplied")
+			}
+		}
+		if f.Legs[0].DepartureAirport.Code == "" || f.Legs[len(f.Legs)-1].ArrivalAirport.Code == "" {
+			continue
+		}
+		offers := array(row["offers"])
+		if len(offers) == 0 {
+			offers = []any{row}
+		}
+		for _, v := range offers {
+			o := object(v)
+			q := quote("pricewin", first(text(o, "agent"), text(row, "agent")), first(text(o, "id"), text(row, "id")), link(o["bookingUrl"]), number(o["price"]), text(o, "currency"), "group_total")
+			q.Passengers = ptr(req.Adults)
+			q.Cabin = first(text(row, "cabin"), req.CabinClass)
+			q.FlightLegs = append([]models.FlightLeg(nil), f.Legs...)
+			q.CarryOnIncluded = boolean(o["carryOnIncluded"])
+			q.CheckedBagsIncluded = optionalInt(o["checkedBagsIncluded"])
+			q.Warnings = append([]string(nil), f.Warnings...)
+			q.RateID = text(o, "rateId")
+			if q.Price <= 0 || q.Currency == "" {
+				continue
+			}
+			perPerson := number(o["pricePerTraveler"])
+			if perPerson <= 0 {
+				perPerson = q.Price / float64(req.Adults)
+			}
+			f.Sources = append(f.Sources, q)
+			f.SourceRefs = append(f.SourceRefs, q.SourceRefs...)
+			if f.Price == 0 || f.Currency == q.Currency && perPerson < f.Price {
+				f.Price = perPerson
+				f.Currency = q.Currency
+				f.BookingURL = q.BookingURL
+				f.CarryOnIncluded = q.CarryOnIncluded
+				f.CheckedBagsIncluded = q.CheckedBagsIncluded
+			}
+		}
+		if f.Price == 0 {
+			f.PriceProvenance = models.PriceUnavailable
+		}
+		flights = append(flights, f)
+	}
+	return flights, checkArrayParse(len(rows), len(flights))
+}

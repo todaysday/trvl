@@ -280,7 +280,9 @@ func (s *Server) SendLog(level, message string) {
 	_ = s.SendNotification("notifications/message", LogParams{
 		Level:  level,
 		Logger: "trvl",
-		Data:   message,
+		// FastMCP 2.x proxies forward the structured msg/extra envelope.
+		// It is also valid MCP logging data for clients that accept any JSON.
+		Data: map[string]any{"msg": message},
 	})
 }
 

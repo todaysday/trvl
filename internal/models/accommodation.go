@@ -116,8 +116,8 @@ type AccommodationOffer struct {
 type RoomInventoryQuote struct {
 	Provider string `json:"provider,omitempty"`
 	// Source is the trvl provider that fetched this quote; Provider is the
-	// seller. Internal only, like Room.Source.
-	Source             string    `json:"-"`
+	// seller. It remains attached to each rate when room inventory is merged.
+	Source             string    `json:"source,omitempty"`
 	ProviderRoomName   string    `json:"provider_room_name,omitempty"`
 	ProviderRateName   string    `json:"provider_rate_name,omitempty"`
 	ProviderURL        string    `json:"provider_url,omitempty"`

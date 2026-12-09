@@ -148,8 +148,8 @@ func TestMergeFlightResults_Dedup(t *testing.T) {
 
 func TestMergeFlightResults_WithFilters(t *testing.T) {
 	all := []models.FlightResult{
-		{Price: 100, Duration: 120, Legs: []models.FlightLeg{{DepartureTime: "2026-07-01T10:00"}}},
-		{Price: 600, Duration: 120, Legs: []models.FlightLeg{{DepartureTime: "2026-07-01T10:00"}}},
+		{Price: 100, Currency: "EUR", Duration: 120, Legs: []models.FlightLeg{{DepartureTime: "2026-07-01T10:00"}}},
+		{Price: 600, Currency: "EUR", Duration: 120, Legs: []models.FlightLeg{{DepartureTime: "2026-07-01T10:00"}}},
 	}
 	got := mergeFlightResults(all, nil, nil, SearchOptions{MaxPrice: 500})
 	if len(got) != 1 {

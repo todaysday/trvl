@@ -12,6 +12,7 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/logredact"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/providers"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -40,7 +41,7 @@ var fetchHotelPageFullFn = fetchHotelPageFull
 var hotelGroup singleflight.Group
 
 const (
-	sharedHotelSearchTimeout = 60 * time.Second
+	sharedHotelSearchTimeout = 120 * time.Second
 )
 
 // hotelAuxProviderTimeout is a variable so timeout behavior can be exercised
@@ -84,8 +85,9 @@ func DefaultClient() *batchexec.Client {
 
 // HotelSearchOptions configures a hotel search.
 type HotelSearchOptions struct {
-	CheckIn      string // YYYY-MM-DD
-	CheckOut     string // YYYY-MM-DD
+	Sources      []string // nil/all = active providers; a specific selection never fans out elsewhere
+	CheckIn      string   // YYYY-MM-DD
+	CheckOut     string   // YYYY-MM-DD
 	Guests       int
 	ChildrenAges []int
 	Rooms        int
@@ -192,6 +194,11 @@ func SearchHotelsWithClient(ctx context.Context, client *batchexec.Client, locat
 func searchHotelsCore(ctx context.Context, client *batchexec.Client, location string, opts HotelSearchOptions, call *googleCall) (*models.HotelSearchResult, error) {
 	googleLocation := normalizeHotelCity(location)
 	pageLimit := hotelPageLimit(opts.MaxPages)
+	// Independent MCPs do not depend on Google's pages. Start their polling
+	// immediately so native discovery cannot consume their 90-second budget.
+	bridgeTasks := scopedAuxTasks(bridgeHotelTasks(location, opts), opts.Scope)
+	bridgeDone := make(chan []hotelAuxOutcome, 1)
+	go func() { bridgeDone <- collectHotelAuxTasks(ctx, hotelAuxProviderTimeout, bridgeTasks) }()
 
 	// Determine which sort orders to use. When MaxPages is 1 (compound
 	// commands that only need the cheapest result), skip sort diversity.
@@ -233,6 +240,9 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 		providerStatusesMu.Unlock()
 	}
 
+	if !sources.Allows(opts.Sources, "google_hotels") {
+		sortOrders = nil
+	}
 	for sortIdx, googleSort := range sortOrders {
 		// Bail if context is already cancelled (tool timeout hit).
 		if ctx.Err() != nil {
@@ -294,6 +304,8 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 	}
 	googleRows := countHotelBatchResults(rawBatches)
 	switch {
+	case !sources.Allows(opts.Sources, "google_hotels"):
+		// Not requested: no Google outcome belongs in this search.
 	case googlePrimaryErr != nil && googleRows == 0:
 		// Google's primary-sort fetch was blocked/failed and returned nothing
 		// (a primary failure breaks the sort loop before any batch is kept, so
@@ -486,7 +498,7 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 	// External providers (user-configured via configure_provider MCP tool).
 	// This includes any provider the user has set up: Booking.com, Airbnb,
 	// Hostelworld, VRBO, etc. — all configured through the provider system.
-	if eprt := getExternalProviderRuntime(); eprt != nil {
+	if eprt := getExternalProviderRuntime(); eprt != nil && sources.AnyRuntime(opts.Sources) {
 		auxTasks = append(auxTasks, hotelAuxTask{id: "external", name: "Configured hotel providers", run: func(providerCtx context.Context) hotelAuxOutcome {
 			lat, lon, err := ResolveLocation(providerCtx, location)
 			if err != nil {
@@ -537,8 +549,11 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 		}})
 	}
 
+	auxTasks = selectedHotelAuxTasks(auxTasks, opts.Sources)
 	auxTasks = scopedAuxTasks(auxTasks, opts.Scope)
 	auxOutcomes := collectHotelAuxTasks(ctx, hotelAuxProviderTimeout, auxTasks)
+	auxTasks = append(auxTasks, bridgeTasks...)
+	auxOutcomes = append(auxOutcomes, (<-bridgeDone)...)
 	var externalResults []models.HotelResult
 	for index, outcome := range auxOutcomes {
 		applyHotelAuxBreakerOutcome(auxTasks[index], outcome)
@@ -644,7 +659,7 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 	}
 
 	// Enrich top hotels with full amenity data from detail pages.
-	if opts.EnrichAmenities {
+	if opts.EnrichAmenities && sources.Allows(opts.Sources, "google_hotels") {
 		hotels = enrichHotelAmenities(ctx, hotels, opts.EnrichLimit)
 	}
 
@@ -652,7 +667,10 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 	// drill-down (Google/Booking/SerpAPI/Agoda). Runs before confidence
 	// annotation so the verified room price is scored.
 	if opts.EnrichRooms {
-		hotels = enrichHotelRooms(ctx, hotels, opts)
+		hotels = enrichBridgeHotelResults(ctx, hotels, location, opts)
+		if sources.Allows(opts.Sources, "google_hotels") || sources.Allows(opts.Sources, "booking") || sources.Allows(opts.Sources, "agoda") {
+			hotels = enrichHotelRooms(ctx, hotels, opts)
+		}
 		// Enrichment appends verified room prices as new sources after the
 		// initial finalize+sort, so re-run both: the verified room price wins
 		// the headline (verified leads) and re-ranks ahead of cheaper teasers.
@@ -675,7 +693,7 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 	// Ensure every hotel has an openable booking URL without overwriting
 	// provider-specific URLs that were already attached during source merges.
 	for i := range hotels {
-		if hotels[i].BookingURL == "" {
+		if hotels[i].BookingURL == "" && (len(hotels[i].SourceRefs) == 0 || NativeHotelID(hotels[i]) != "" || hotels[i].HeadlineProvider == "google_hotels") {
 			hotels[i].BookingURL = buildHotelBookingURL(googleLocation, opts.CheckIn, opts.CheckOut)
 		}
 	}
@@ -693,7 +711,7 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 	annotateHotelConfidence(hotels, time.Now())
 
 	result := &models.HotelSearchResult{
-		Success:          true,
+		Success:          hotelSourcesAnswered(providerStatuses, len(hotels)),
 		Count:            len(hotels),
 		TotalAvailable:   totalAvailable,
 		MaxDistanceKm:    appliedCapKm,
@@ -717,27 +735,7 @@ func cloneHotelSearchResult(shared *models.HotelSearchResult) *models.HotelSearc
 	if shared.Hotels != nil {
 		cp.Hotels = make([]models.HotelResult, len(shared.Hotels))
 		for i, hotel := range shared.Hotels {
-			hotelCopy := hotel
-			if hotel.Amenities != nil {
-				hotelCopy.Amenities = append([]string(nil), hotel.Amenities...)
-			}
-			if hotel.RoomTypes != nil {
-				hotelCopy.RoomTypes = make([]models.Room, len(hotel.RoomTypes))
-				for j, room := range hotel.RoomTypes {
-					roomCopy := room
-					if room.Amenities != nil {
-						roomCopy.Amenities = append([]string(nil), room.Amenities...)
-					}
-					hotelCopy.RoomTypes[j] = roomCopy
-				}
-			}
-			if hotel.Sources != nil {
-				hotelCopy.Sources = append([]models.PriceSource(nil), hotel.Sources...)
-			}
-			if hotel.PriceWarnings != nil {
-				hotelCopy.PriceWarnings = append([]string(nil), hotel.PriceWarnings...)
-			}
-			cp.Hotels[i] = hotelCopy
+			cp.Hotels[i] = hotel.Clone()
 		}
 	}
 	if shared.ProviderStatuses != nil {

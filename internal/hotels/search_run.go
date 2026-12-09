@@ -8,6 +8,7 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/batchexec"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/searchctx"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 // hotelSearchRun is what one shared search run hands every caller: the result
@@ -20,6 +21,11 @@ type hotelSearchRun struct {
 // searchHotelsCall is SearchHotelsWithClient that also returns the run's
 // Google events, for the single-hotel lookups that decide a Google outcome.
 func searchHotelsCall(ctx context.Context, client *batchexec.Client, location string, opts HotelSearchOptions) (*models.HotelSearchResult, googleCall, error) {
+	var sourceErr error
+	ctx, opts.Sources, sourceErr = sources.Bind(ctx, opts.Sources, sources.Hotels)
+	if sourceErr != nil {
+		return nil, googleCall{}, sourceErr
+	}
 	// Every provider gets the English city name; only the Google fetch swaps
 	// in the local form Google resolves (see googleLocation in searchHotelsCore).
 	location = englishHotelCity(location)

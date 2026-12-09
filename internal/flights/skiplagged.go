@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 	"io"
 	"log/slog"
 	"net/http"
@@ -492,6 +493,9 @@ func extractSkiplaggedContent(rpc skiplaggedRPCResponse) (json.RawMessage, error
 // When skiplaggedEnabled is false (test mode), returns an empty
 // result rather than nil so callers can rely on a non-nil pointer.
 func SearchSkiplagged(ctx context.Context, origin, destination, departureDate string, opts SearchOptions) (*models.FlightSearchResult, error) {
+	if err := sources.Require(ctx, "skiplagged"); err != nil {
+		return nil, err
+	}
 	if !skiplaggedEnabled {
 		return &models.FlightSearchResult{Success: true, TripType: "one-way", Flights: nil}, nil
 	}

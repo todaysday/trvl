@@ -43,7 +43,7 @@ func makeFlightResponseBody(t *testing.T) []byte {
 	offer := make([]any, 7)
 	offer[6] = []any{0.0, 1.0} // carry-on included, 1 checked bag
 
-	flight := []any{flightInfo, []any{[]any{nil, 350.0}}, nil, nil, offer}
+	flight := []any{flightInfo, []any{[]any{nil, 350.0}, "EUR"}, nil, nil, offer}
 
 	inner := make([]any, 4)
 	inner[2] = []any{[]any{flight}}

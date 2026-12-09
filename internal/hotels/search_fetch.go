@@ -15,6 +15,7 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/batchexec"
 	"github.com/MikkoParkkola/trvl/internal/logredact"
 	"github.com/MikkoParkkola/trvl/internal/models"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 // hotelCityAliases maps common English city names to the form Google Hotels
@@ -73,6 +74,8 @@ func hotelSearchKey(location string, opts HotelSearchOptions) string {
 	amenities := normalizedHotelSearchAmenities(opts.Amenities)
 	sort.Strings(amenities)
 	key := struct {
+		SourceConfig      string
+		Sources           []string `json:"sources,omitempty"`
 		Location          string   `json:"location"`
 		CheckIn           string   `json:"check_in"`
 		CheckOut          string   `json:"check_out"`
@@ -90,31 +93,35 @@ func hotelSearchKey(location string, opts HotelSearchOptions) string {
 		Amenities         []string `json:"amenities,omitempty"`
 		CenterLat         float64  `json:"center_lat"`
 		CenterLon         float64  `json:"center_lon"`
-		EnrichAmenities   bool     `json:"enrich_amenities"`
-		EnrichLimit       int      `json:"enrich_limit"`
-		MaxPages          int      `json:"max_pages"`
-		FreeCancellation  bool     `json:"free_cancellation"`
-		Refundable        bool     `json:"refundable"`
-		PropertyType      string   `json:"property_type"`
-		Brand             string   `json:"brand"`
-		EcoCertified      bool     `json:"eco_certified"`
-		MinBedrooms       int      `json:"min_bedrooms"`
-		MinBathrooms      int      `json:"min_bathrooms"`
-		MinBeds           int      `json:"min_beds"`
-		RoomType          string   `json:"room_type"`
-		Superhost         bool     `json:"superhost"`
-		InstantBook       bool     `json:"instant_book"`
-		MaxDistanceM      int      `json:"max_distance_m"`
-		Sustainable       bool     `json:"sustainable"`
-		MealPlan          bool     `json:"meal_plan"`
-		IncludeSoldOut    bool     `json:"include_sold_out"`
-		MustHaveKitchen   bool     `json:"must_have_kitchen"`
-		MustHaveWifi      bool     `json:"must_have_wifi"`
-		MustHaveWorkspace bool     `json:"must_have_workspace"`
+		EnrichRooms       bool
+		EnrichRoomsLimit  int
+		EnrichAmenities   bool   `json:"enrich_amenities"`
+		EnrichLimit       int    `json:"enrich_limit"`
+		MaxPages          int    `json:"max_pages"`
+		FreeCancellation  bool   `json:"free_cancellation"`
+		Refundable        bool   `json:"refundable"`
+		PropertyType      string `json:"property_type"`
+		Brand             string `json:"brand"`
+		EcoCertified      bool   `json:"eco_certified"`
+		MinBedrooms       int    `json:"min_bedrooms"`
+		MinBathrooms      int    `json:"min_bathrooms"`
+		MinBeds           int    `json:"min_beds"`
+		RoomType          string `json:"room_type"`
+		Superhost         bool   `json:"superhost"`
+		InstantBook       bool   `json:"instant_book"`
+		MaxDistanceM      int    `json:"max_distance_m"`
+		Sustainable       bool   `json:"sustainable"`
+		MealPlan          bool   `json:"meal_plan"`
+		IncludeSoldOut    bool   `json:"include_sold_out"`
+		MustHaveKitchen   bool   `json:"must_have_kitchen"`
+		MustHaveWifi      bool   `json:"must_have_wifi"`
+		MustHaveWorkspace bool   `json:"must_have_workspace"`
 		// An area search and a property search for the same text run
 		// different providers, so they must never share a result.
 		Scope HotelSearchScope `json:"scope"`
 	}{
+		SourceConfig:      sources.ConfigurationKey(),
+		Sources:           opts.Sources,
 		Scope:             opts.Scope,
 		Location:          location,
 		CheckIn:           opts.CheckIn,
@@ -133,6 +140,8 @@ func hotelSearchKey(location string, opts HotelSearchOptions) string {
 		Amenities:         amenities,
 		CenterLat:         opts.CenterLat,
 		CenterLon:         opts.CenterLon,
+		EnrichRooms:       opts.EnrichRooms,
+		EnrichRoomsLimit:  opts.EnrichRoomsLimit,
 		EnrichAmenities:   opts.EnrichAmenities,
 		EnrichLimit:       opts.EnrichLimit,
 		MaxPages:          hotelPageLimit(opts.MaxPages),

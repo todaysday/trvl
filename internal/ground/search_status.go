@@ -20,6 +20,7 @@ type providerResult struct {
 	routes []models.GroundRoute
 	err    error
 	name   string
+	status *models.ProviderStatus // external adapters retain partial/configuration status
 }
 
 // groundBreaker protects the provider fan-out: a provider that fails (network
@@ -77,6 +78,14 @@ func collectGroundResults(results <-chan providerResult) ([]models.GroundRoute, 
 		statuses = append(statuses, st)
 	}
 	for r := range results {
+		if r.status != nil {
+			routes = append(routes, r.routes...)
+			statuses = append(statuses, *r.status)
+			if len(r.routes) == 0 && r.status.Error != "" {
+				failures = append(failures, fmt.Sprintf("%s: %s", r.name, r.status.Error))
+			}
+			continue
+		}
 		row := models.ProviderStatus{ID: r.name, Name: r.name}
 		var notice *models.ProviderNotice
 		switch {

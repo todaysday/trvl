@@ -3,6 +3,7 @@ package flights
 import (
 	"context"
 	"fmt"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 
 	"github.com/MikkoParkkola/trvl/internal/models"
 )
@@ -34,6 +35,9 @@ var lccRegistry = map[string]struct {
 // when opts.ReturnDate is set. The provider name must be one of the keys in
 // lccRegistry; an unrecognised name is rejected with a clear error.
 func SearchLowCostCarrier(ctx context.Context, provider, origin, destination, date string, opts SearchOptions) (*models.FlightSearchResult, error) {
+	if err := sources.Require(ctx, provider); err != nil {
+		return nil, err
+	}
 	entry, ok := lccRegistry[provider]
 	if !ok {
 		return nil, fmt.Errorf("unrecognised low-cost carrier provider %q", provider)

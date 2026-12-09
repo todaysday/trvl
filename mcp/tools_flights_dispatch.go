@@ -8,6 +8,7 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/flights"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/profile"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 // applyFlightProfileHints layers profile-derived defaults onto opts, but only
@@ -55,6 +56,12 @@ func applyFlightProfileHints(opts flights.SearchOptions, args map[string]any, hi
 // credential and errors if absent). New providers must explicitly
 // register here so the dispatcher remains the single switchboard.
 func dispatchFlightSearch(ctx context.Context, args map[string]any, origin, dest, date string, opts flights.SearchOptions) (*models.FlightSearchResult, error) {
+	var err error
+	ctx, opts.Sources, err = sources.Bind(ctx, opts.Sources, sources.Flights)
+	if err != nil {
+		return nil, err
+	}
+
 	provider := strings.ToLower(strings.TrimSpace(argString(args, "provider")))
 	// origin/dest are validated, possibly comma-separated multi-airport lists.
 	// Split them so a search spanning >1 airport on either side fans out via

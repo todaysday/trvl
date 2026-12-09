@@ -15,6 +15,7 @@ type hotelAuxTask struct {
 	id        string
 	name      string
 	breakerID string
+	timeout   time.Duration // optional MCP budget; native tasks retain the collector default
 	run       func(context.Context) hotelAuxOutcome
 }
 
@@ -57,13 +58,19 @@ func collectHotelAuxTasks(ctx context.Context, timeout time.Duration, tasks []ho
 		return nil
 	}
 
-	auxCtx, cancel := context.WithTimeout(ctx, timeout)
+	budget := timeout
+	for _, task := range tasks {
+		if task.timeout > 0 && task.timeout+bridgeResultGrace+100*time.Millisecond > budget {
+			budget = task.timeout + bridgeResultGrace + 100*time.Millisecond
+		}
+	}
+	auxCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 
 	outcomeCh := make(chan indexedHotelAuxOutcome, len(tasks))
 	for index, task := range tasks {
 		go func() {
-			outcomeCh <- indexedHotelAuxOutcome{index: index, outcome: task.run(auxCtx)}
+			outcomeCh <- indexedHotelAuxOutcome{index: index, outcome: runHotelAuxWithin(auxCtx, timeout, task)}
 		}()
 	}
 

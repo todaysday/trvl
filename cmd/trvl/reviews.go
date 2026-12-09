@@ -19,34 +19,59 @@ var (
 )
 
 var reviewsCmd = &cobra.Command{
-	Use:   "reviews <hotel_id>",
+	Use:   "reviews [source_id]",
 	Short: "Get hotel guest reviews",
-	Long:  "Fetch guest reviews for a specific hotel from Google Hotels.\nUse a hotel ID from search results (e.g., /g/11b6d4_v_4).",
-	Args:  cobra.ExactArgs(1),
-	RunE:  runReviews,
+	Long: `Fetch reviews through the source that owns the property reference.
+Use a Google hotel ID for native reviews, or pass --source-ref from a search
+result. With --source openbnb, use the original listing ID or URL and --offset
+for review pagination. Sources without a review tool report that limitation.
+
+Examples:
+  trvl reviews /g/11b6d4_v_4 --limit 10
+  trvl reviews 12345 --source openbnb --limit 10 --offset 20`,
+	Args: sourceDetailArgs,
+	RunE: runReviews,
 }
 
 func init() {
 	reviewsCmd.Flags().IntVar(&reviewLimit, "limit", 10, "Maximum number of reviews to return")
 	reviewsCmd.Flags().StringVar(&reviewSort, "sort", "newest", "Sort order: newest, highest, lowest")
 	reviewsCmd.Flags().StringVar(&reviewFormat, "format", "table", "Output format: table, json")
+	addSourceDetailFlags(reviewsCmd)
+	addSourceReviewFlags(reviewsCmd)
 }
 
 func runReviews(cmd *cobra.Command, args []string) error {
-	hotelID := args[0]
+	hotelID := firstDetailArgument(args)
 
 	ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
 	defer cancel()
+	limit, _ := cmd.Flags().GetInt("limit")
+	sort, _ := cmd.Flags().GetString("sort")
+	outputFormat, _ := cmd.Flags().GetString("format")
+	params := map[string]any{"limit": limit}
+	for flag, key := range map[string]string{"cursor": "cursor", "sorting-preference": "sortingPreference", "query": "query", "tag-name": "tagName"} {
+		if value, _ := cmd.Flags().GetString(flag); value != "" {
+			params[key] = value
+		}
+	}
+	if offset, _ := cmd.Flags().GetInt("offset"); offset > 0 {
+		params["offset"] = offset
+	}
+	ctx, hotelID, handled, err := routeSourceDetail(cmd, ctx, "reviews", hotelID, params)
+	if handled || err != nil {
+		return err
+	}
 
 	result, err := hotels.GetHotelReviews(ctx, hotelID, hotels.ReviewOptions{
-		Limit: reviewLimit,
-		Sort:  reviewSort,
+		Limit: limit,
+		Sort:  sort,
 	})
 	if err != nil {
 		return fmt.Errorf("fetch reviews: %w", err)
 	}
 
-	if reviewFormat == "json" {
+	if outputFormat == "json" {
 		return models.FormatJSON(os.Stdout, result)
 	}
 

@@ -54,8 +54,8 @@ func roomTypeToModelRoom(rt RoomType) models.Room {
 		priceBasis = models.PriceBasisTaxInclusiveTotal
 	}
 
-	return models.Room{
-		Name:               rt.Name,
+	return (models.Room{
+		SourceRefs: append([]models.SourceRef(nil), rt.SourceRefs...), Name: rt.Name,
 		Price:              rt.Price,
 		NightlyPrice:       rt.NightlyPrice,
 		TotalPrice:         rt.TotalPrice,
@@ -80,7 +80,8 @@ func roomTypeToModelRoom(rt RoomType) models.Room {
 		BreakfastIncluded:  rt.BreakfastIncluded != nil && *rt.BreakfastIncluded,
 		Board:              rt.Board,
 		Description:        rt.Description,
-	}
+		InventoryOptions:   rt.InventoryOptions,
+	}).Clone()
 }
 
 // hotelHasVerifiedRoom reports whether a hotel already carries a verified
@@ -106,7 +107,7 @@ func enrichHotelRooms(ctx context.Context, hotels []models.HotelResult, opts Hot
 
 	var indices []int
 	for i := range hotels {
-		if hotels[i].HotelID != "" && !hotelHasVerifiedRoom(hotels[i]) && len(indices) < limit {
+		if NativeHotelID(hotels[i]) != "" && !hotelHasVerifiedRoom(hotels[i]) && len(indices) < limit {
 			indices = append(indices, i)
 		}
 	}
@@ -116,9 +117,9 @@ func enrichHotelRooms(ctx context.Context, hotels []models.HotelResult, opts Hot
 
 	const concurrency = 3
 	type result struct {
-		index      int
-		rooms      []models.Room
-		candidates []models.Room // rooms plus each seller's quote, for the headline
+		index   int
+		rooms   []models.Room
+		sources []models.PriceSource
 	}
 
 	fetch := fetchRoomAvailability
@@ -145,7 +146,7 @@ func enrichHotelRooms(ctx context.Context, hotels []models.HotelResult, opts Hot
 			HotelRateManager.RecordRequest("google")
 
 			av, err := fetch(ctx, RoomSearchOptions{
-				HotelID:      hotels[i].HotelID,
+				HotelID:      NativeHotelID(hotels[i]),
 				CheckIn:      opts.CheckIn,
 				CheckOut:     opts.CheckOut,
 				Currency:     opts.Currency,
@@ -159,15 +160,25 @@ func enrichHotelRooms(ctx context.Context, hotels []models.HotelResult, opts Hot
 			}
 
 			rooms := make([]models.Room, 0, len(av.Rooms))
-			candidates := make([]models.Room, 0, len(av.Rooms))
+			var sources []models.PriceSource
 			for _, rt := range av.Rooms {
-				rooms = append(rooms, roomTypeToModelRoom(rt))
-				candidates = append(candidates, roomTypeToModelRoom(rt))
+				room := roomTypeToModelRoom(rt)
+				setEnrichedRoomStay(&room, av, opts)
+				rooms = append(rooms, room)
+				sources = append(sources, priceSourceForRoom(room))
 				for _, q := range rt.InventoryOptions {
-					candidates = append(candidates, quoteCandidate(q))
+					candidate := quoteCandidate(q)
+					setEnrichedRoomStay(&candidate, av, opts)
+					source := priceSourceForRoom(candidate)
+					if !q.CheckedAt.IsZero() {
+						source.RetrievedAt = q.CheckedAt
+					}
+					source.Freshness = q.Freshness
+					source.Warnings = append(source.Warnings, q.Warnings...)
+					sources = append(sources, source)
 				}
 			}
-			results <- result{index: i, rooms: rooms, candidates: candidates}
+			results <- result{index: i, rooms: rooms, sources: sources}
 		}(idx)
 	}
 
@@ -176,18 +187,42 @@ func enrichHotelRooms(ctx context.Context, hotels []models.HotelResult, opts Hot
 		close(results)
 	}()
 
-	conv := trustConverter(ctx) // results are read one at a time below
 	for r := range results {
-		hotels[r.index].RoomTypes = r.rooms
-		// Feed the strongest drilled room into the price sources so the
-		// verified room price can win the headline when the caller re-runs
-		// FinalizeHotelPriceTrust (the "verified leads" rule).
-		if src, ok := bestRoomSource(r.candidates, opts.Currency, conv); ok {
-			hotels[r.index].Sources = append(hotels[r.index].Sources, src)
-		}
+		hotels[r.index].RoomTypes = models.MergeHotelRooms(hotels[r.index].RoomTypes, r.rooms)
+		// Every seller's rate stays attributable. FinalizeHotelPriceTrust
+		// selects the headline later; losing rates remain useful inventory.
+		hotels[r.index].Sources = append(hotels[r.index].Sources, r.sources...)
 	}
 
 	return hotels
+}
+
+func setEnrichedRoomStay(room *models.Room, av *RoomAvailability, opts HotelSearchOptions) {
+	room.CheckIn, room.CheckOut = av.CheckIn, av.CheckOut
+	if room.CheckIn == "" {
+		room.CheckIn = opts.CheckIn
+	}
+	if room.CheckOut == "" {
+		room.CheckOut = opts.CheckOut
+	}
+	room.RequestedCheckIn, room.RequestedCheckOut = opts.CheckIn, opts.CheckOut
+	if room.Adults == nil {
+		adults := opts.Guests
+		if adults <= 0 {
+			adults = 2
+		}
+		room.Adults = &adults
+	}
+	if room.Rooms == nil {
+		count := opts.Rooms
+		if count <= 0 {
+			count = 1
+		}
+		room.Rooms = &count
+	}
+	if room.ChildrenAges == nil {
+		room.ChildrenAges = append([]int(nil), opts.ChildrenAges...)
+	}
 }
 
 // bestRoomSource builds a PriceSource from the strongest drilled room (highest
@@ -275,16 +310,44 @@ func priceSourceForRoom(best models.Room) models.PriceSource {
 	if sameProvider(seller, provider) {
 		seller = "" // the fetcher sold it itself ("Google Hotels" for google_hotels)
 	}
-	return models.PriceSource{
+	price, basis := roomHeadlinePrice(best), best.PriceBasis
+	var matchesRequest *bool
+	var warnings []string
+	if price > 0 {
+		// Native room Price/NightlyPrice is per night, even when the source
+		// also supplied a verified stay total. Tax inclusion is independent.
+		basis = models.PriceBasisRoomNightly
+	} else if best.TotalPrice > 0 {
+		price = best.TotalPrice
+		basis = models.PriceBasisRoomTotal
+		// Keep the original total, but a nightly headline cannot treat that
+		// amount as a night's rate without a separately supplied nightly price.
+		no := false
+		matchesRequest = &no
+		warnings = []string{"nightly_rate_not_supplied"}
+	}
+	source := models.PriceSource{
 		Provider:        provider,
+		SourceRefs:      best.SourceRefs,
 		Seller:          seller,
-		Price:           roomHeadlinePrice(best),
+		Price:           price,
 		Currency:        best.Currency,
 		BookingURL:      best.ProviderURL,
-		PriceBasis:      best.PriceBasis,
+		PriceBasis:      basis,
 		PriceConfidence: best.PriceConfidence,
 		RetrievedAt:     time.Now(),
+		RateID:          best.RateID,
+		CheckIn:         best.CheckIn, CheckOut: best.CheckOut,
+		RequestedCheckIn: best.RequestedCheckIn, RequestedCheckOut: best.RequestedCheckOut,
+		Adults: best.Adults, ChildrenAges: best.ChildrenAges, Rooms: best.Rooms,
+		TaxesFeesIncluded: best.TaxesFeesIncluded, Refundable: best.Refundable,
+		CancellationPolicy: best.CancellationPolicy, Board: best.Board,
+		MatchesRequest: matchesRequest, Warnings: warnings,
 	}
+	if best.TaxesAndFees > 0 {
+		source.TaxesAndFees = &best.TaxesAndFees
+	}
+	return source.Clone()
 }
 
 // quoteCandidate turns one seller's inventory quote into a headline candidate.
@@ -293,7 +356,7 @@ func priceSourceForRoom(best models.Room) models.PriceSource {
 // to its own seller and fetcher. Price stays 0: a quote with only a stay total
 // has no nightly rate to headline.
 func quoteCandidate(q models.RoomInventoryQuote) models.Room {
-	return models.Room{
+	room := models.Room{
 		Name:            q.ProviderRoomName,
 		NightlyPrice:    q.NightlyPrice,
 		TotalPrice:      q.TotalPrice,
@@ -303,7 +366,20 @@ func quoteCandidate(q models.RoomInventoryQuote) models.Room {
 		Source:          q.Source,
 		PriceBasis:      q.PriceBasis,
 		PriceConfidence: q.PriceConfidence,
+		RateID:          q.RateID, RatePlanName: q.ProviderRateName, MatchConfidence: q.MatchConfidence,
+		TaxesAndFees: q.TaxesAndFees, TaxesFeesIncluded: q.TaxesFeesIncluded,
+		Refundable: q.Refundable, CancellationPolicy: q.CancellationPolicy,
+		FreeCancellation: q.FreeCancellation != nil && *q.FreeCancellation,
+		Board:            q.Board, BreakfastIncluded: q.BreakfastIncluded != nil && *q.BreakfastIncluded,
+		ChildrenAges: q.OccupancyChildren,
 	}
+	if q.OccupancyAdults > 0 {
+		room.Adults = &q.OccupancyAdults
+	}
+	if q.Rooms > 0 {
+		room.Rooms = &q.Rooms
+	}
+	return room.Clone()
 }
 
 // quoteCanHeadline reports whether a quote carries a nightly amount the

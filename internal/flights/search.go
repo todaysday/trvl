@@ -20,6 +20,7 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/flights/afklm"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/searchctx"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -28,7 +29,7 @@ import (
 // TTL-based reuse between sequential calls.
 var flightGroup singleflight.Group
 
-const sharedFlightSearchTimeout = 30 * time.Second
+const sharedFlightSearchTimeout = 120 * time.Second
 
 // DefaultClient returns a shared batchexec.Client for the flights package.
 // The client is created once and reused across all requests, enabling
@@ -39,6 +40,7 @@ func DefaultClient() *batchexec.Client {
 
 // SearchOptions configures a flight search.
 type SearchOptions struct {
+	Sources    []string          // nil/all = active sources; participates in cache and nested search scope
 	ReturnDate string            // Return date for round-trip (YYYY-MM-DD); empty = one-way
 	CabinClass models.CabinClass // Cabin class (default: Economy)
 	MaxStops   models.MaxStops   // Maximum stops filter
@@ -166,7 +168,7 @@ func SearchFlights(ctx context.Context, origin, destination, date string, opts S
 // AFKLM-suppressed and an AFKLM-included request cannot collide on one cache
 // entry and serve each other's results.
 func flightSearchKey(origin, destination, date string, opts SearchOptions) string {
-	return fmt.Sprintf("flight|%s|%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%s|%s|%v|%v|%v|%s|%s|%s|%v",
+	return "sources=" + sources.Key(opts.Sources) + "|mcp=" + sources.ConfigurationKey() + "|" + fmt.Sprintf("flight|%s|%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%s|%s|%v|%v|%v|%s|%s|%s|%v",
 		origin, destination, date, opts.ReturnDate,
 		opts.CabinClass, opts.MaxStops, opts.SortBy, opts.Adults,
 		opts.MaxPrice, opts.MaxDuration, opts.CarryOnBags, opts.CheckedBags,
@@ -394,8 +396,14 @@ func doFlightSearchSingleflight(ctx context.Context, key string, fn func(context
 
 // searchFlightsCore performs the actual flight search without singleflight wrapping.
 func searchFlightsCore(ctx context.Context, client *batchexec.Client, origin, destination, date string, opts SearchOptions) (*models.FlightSearchResult, error) {
-	googleResult, googleErr := searchGoogleFlightsWithClient(ctx, client, origin, destination, date, opts)
-	googleSucceeded := googleErr == nil
+	bridgeDone := startBridgeFlightTasks(ctx, origin, destination, date, opts)
+	var googleResult *models.FlightSearchResult
+	var googleErr error
+	googleSelected := sources.Allows(opts.Sources, "google_flights")
+	if googleSelected {
+		googleResult, googleErr = searchGoogleFlightsWithClient(ctx, client, origin, destination, date, opts)
+	}
+	googleSucceeded := googleSelected && googleErr == nil
 	currency := flightSearchCurrency(googleResult)
 
 	var googleFlights []models.FlightResult
@@ -404,7 +412,9 @@ func searchFlightsCore(ctx context.Context, client *batchexec.Client, origin, de
 	}
 
 	googleStatus := models.ProviderStatus{ID: "google_flights", Name: "Google Flights"}
-	if googleSucceeded {
+	if !googleSelected {
+		googleStatus.Status, googleStatus.Reason = models.StatusSkipped, "not_selected"
+	} else if googleSucceeded {
 		googleStatus.Status = okOrNoHit(len(googleFlights))
 		googleStatus.Results = len(googleFlights)
 	} else {
@@ -443,7 +453,9 @@ func searchFlightsCore(ctx context.Context, client *batchexec.Client, origin, de
 			return runNorwegianProvider(ctx, client, origin, destination, date, currency, opts)
 		}),
 	}
+	tasks = selectFlightTasks(tasks, opts.Sources)
 	outcomes := runProviderTasks(ctx, tasks, providerConcurrencyLimit, perProviderTimeout)
+	outcomes = append(outcomes, (<-bridgeDone)...)
 	kiwiOut := outcomes[0]
 	skiplaggedOut := outcomes[1]
 	ryanairOut := outcomes[2]
@@ -507,7 +519,19 @@ func searchFlightsCore(ctx context.Context, client *batchexec.Client, origin, de
 	normalizeFlightCurrencies(ctx, vuelingFlights, target, destinations.ConvertCurrency)
 	normalizeFlightCurrencies(ctx, norwegianFlights, target, destinations.ConvertCurrency)
 
-	mergedFlights := mergeFlightResults(googleFlights, kiwiFlights, skiplaggedFlights, opts, ryanairFlights, wizzairFlights, transaviaFlights, easyjetFlights, vuelingFlights, norwegianFlights)
+	var bridgeFlights []models.FlightResult
+	bridgeSucceeded := false
+	var bridgeErrors []error
+	for _, outcome := range outcomes[8:] {
+		statuses = append(statuses, outcome.status)
+		normalizeFlightCurrencies(ctx, outcome.flights, target, destinations.ConvertCurrency)
+		bridgeFlights = append(bridgeFlights, outcome.flights...)
+		bridgeSucceeded = bridgeSucceeded || outcome.succeeded || len(outcome.flights) > 0
+		if outcome.err != nil {
+			bridgeErrors = append(bridgeErrors, outcome.err)
+		}
+	}
+	mergedFlights := mergeFlightResults(googleFlights, kiwiFlights, skiplaggedFlights, opts, ryanairFlights, wizzairFlights, transaviaFlights, easyjetFlights, vuelingFlights, norwegianFlights, bridgeFlights)
 
 	// Cross-shop re-pricing (MIK-4956 Phase C): re-price each segment of a
 	// Kiwi-discovered self-connect itinerary on Google Flights and append a
@@ -523,7 +547,7 @@ func searchFlightsCore(ctx context.Context, client *batchexec.Client, origin, de
 		}
 	}
 
-	if googleSucceeded || kiwiSucceeded || skiplaggedSucceeded || ryanairSucceeded || wizzairSucceeded || transaviaSucceeded || easyjetSucceeded || vuelingSucceeded || norwegianSucceeded {
+	if googleSucceeded || kiwiSucceeded || skiplaggedSucceeded || ryanairSucceeded || wizzairSucceeded || transaviaSucceeded || easyjetSucceeded || vuelingSucceeded || norwegianSucceeded || bridgeSucceeded {
 		annotateFlightConfidence(mergedFlights, time.Now())
 		result := &models.FlightSearchResult{
 			Success:          true,
@@ -540,7 +564,7 @@ func searchFlightsCore(ctx context.Context, client *batchexec.Client, origin, de
 		return result, nil
 	}
 
-	errs := []error{}
+	errs := append([]error(nil), bridgeErrors...)
 	if googleErr != nil {
 		errs = append(errs, googleErr)
 	}
@@ -573,13 +597,15 @@ func searchFlightsCore(ctx context.Context, client *batchexec.Client, origin, de
 		return &models.FlightSearchResult{
 			Error:            err.Error(),
 			ProviderStatuses: statuses,
+			Completeness:     models.ComputeCompleteness(statuses),
 		}, err
 	}
 
 	return &models.FlightSearchResult{
-		Error:            "unreachable flight search state",
+		Error:            "no selected flight source is available",
 		ProviderStatuses: statuses,
-	}, fmt.Errorf("unreachable flight search state")
+		Completeness:     models.ComputeCompleteness(statuses),
+	}, fmt.Errorf("no selected flight source is available")
 }
 
 // annotateFlightConfidence attaches an honest bookability Confidence to every
@@ -683,6 +709,9 @@ func googleUpstreamStatusError(status int) error {
 }
 
 func searchGoogleFlightsWithClient(ctx context.Context, client *batchexec.Client, origin, destination, date string, opts SearchOptions) (*models.FlightSearchResult, error) {
+	if err := sources.Require(ctx, "google_flights"); err != nil {
+		return nil, err
+	}
 	filters := buildFilters(origin, destination, date, opts)
 
 	encoded, err := batchexec.EncodeFlightFilters(filters)

@@ -12,6 +12,7 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/logredact"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/preflightttl"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 // SearchHotels queries all hotel-category providers and returns combined results
@@ -58,6 +59,9 @@ func (rt *Runtime) SearchHotels(ctx context.Context, location string, lat, lon f
 	var trippedStatuses []models.ProviderStatus
 	now := time.Now()
 	for _, cfg := range providers {
+		if !sources.Selected(ctx, "external") && !sources.Selected(ctx, cfg.ID) {
+			continue
+		}
 		// Snapshot the circuit-breaker fields under the registry lock. These
 		// fields (ErrorCount/LastError/LastErrorAt/LastSuccess) are mutated by
 		// MarkSuccess/MarkError on the shared *ProviderConfig while a

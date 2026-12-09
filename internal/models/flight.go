@@ -13,16 +13,22 @@ type AirportInfo struct {
 
 // FlightLeg represents a single segment of a flight itinerary.
 type FlightLeg struct {
-	DepartureAirport AirportInfo `json:"departure_airport"`
-	ArrivalAirport   AirportInfo `json:"arrival_airport"`
-	DepartureTime    string      `json:"departure_time"`
-	ArrivalTime      string      `json:"arrival_time"`
-	Duration         int         `json:"duration"` // minutes
-	Airline          string      `json:"airline"`
-	AirlineCode      string      `json:"airline_code"`
-	FlightNumber     string      `json:"flight_number"`
-	Aircraft         string      `json:"aircraft,omitempty"`        // e.g. "Airbus A350"
-	LayoverMinutes   int         `json:"layover_minutes,omitempty"` // time between arrival of previous leg and this departure (0 for first leg)
+	DepartureAirport   AirportInfo `json:"departure_airport"`
+	ArrivalAirport     AirportInfo `json:"arrival_airport"`
+	DepartureTime      string      `json:"departure_time"`
+	ArrivalTime        string      `json:"arrival_time"`
+	Duration           int         `json:"duration"` // minutes
+	Airline            string      `json:"airline"`
+	AirlineCode        string      `json:"airline_code"`
+	FlightNumber       string      `json:"flight_number"`
+	Aircraft           string      `json:"aircraft,omitempty"` // e.g. "Airbus A350"
+	Cabin              string      `json:"cabin,omitempty"`
+	FareBrand          string      `json:"fare_brand,omitempty"`
+	CheckedBagIncluded *bool       `json:"checked_bag_included,omitempty"`
+	SeatsRemaining     *int        `json:"seats_remaining,omitempty"`
+	DepartureTerminal  string      `json:"departure_terminal,omitempty"`
+	ArrivalTerminal    string      `json:"arrival_terminal,omitempty"`
+	LayoverMinutes     int         `json:"layover_minutes,omitempty"` // time between arrival of previous leg and this departure (0 for first leg)
 	// Direction marks which half of a round-trip this leg belongs to:
 	// "outbound" (origin->destination) or "inbound" (the return leg). Empty for
 	// a one-way search, so single-direction results are byte-unchanged. Set by
@@ -43,8 +49,9 @@ const (
 
 // FlightResult represents a single flight option with price and routing.
 type FlightResult struct {
-	Price    float64 `json:"price"`
-	Currency string  `json:"currency"`
+	SourceRefs []SourceRef `json:"source_refs,omitempty"`
+	Price      float64     `json:"price"`
+	Currency   string      `json:"currency"`
 	// PriceProvenance is "unavailable" when the source listed the itinerary
 	// without a fare (Price 0), so it never reads as a free flight.
 	PriceProvenance PriceProvenance `json:"price_provenance,omitempty"`

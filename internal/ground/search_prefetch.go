@@ -13,6 +13,8 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/cache"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/searchctx"
+	"github.com/MikkoParkkola/trvl/internal/sources"
+	"github.com/MikkoParkkola/trvl/internal/travelmcp"
 )
 
 // --- Negative-result cache + speculative prefetch (innovation #4) ---------
@@ -61,7 +63,7 @@ func groundNegKey(from, to, date string, opts SearchOptions, providerKey string)
 	if opts.MaxPrice > 0 || opts.Type != "" {
 		return "", false
 	}
-	scope := "ground|" + providerKey + "|x=" + groundExcludeKey(opts) + "|b=" + strconv.FormatBool(browserFallbacksEnabled(opts))
+	scope := "ground|sources=" + sources.Key(opts.Sources) + "|mcp=" + sources.ConfigurationKey() + "|adults=" + strconv.Itoa(max(1, opts.Adults)) + "|currency=" + strings.ToUpper(opts.Currency) + "|" + providerKey + "|x=" + groundExcludeKey(opts) + "|b=" + strconv.FormatBool(browserFallbacksEnabled(opts))
 	return cache.NegativeKey(scope, from, to, date) + "|" + strings.TrimSpace(date), true
 }
 
@@ -93,12 +95,15 @@ func negCacheHitResult(opts SearchOptions) *models.GroundSearchResult {
 	names, err := ValidateProviderNames(opts.Providers)
 	if err != nil || len(names) == 0 {
 		names = launchProviderIDs()
+		if !travelmcp.Enabled("virail") && len(opts.Sources) == 0 {
+			names = slices.DeleteFunc(names, func(n string) bool { return n == "virail" })
+		}
 		if !HasDistribusionKey() {
 			names = slices.DeleteFunc(names, func(n string) bool { return n == "distribusion" })
 		}
 	}
 	excluded, _ := ValidateProviderNames(opts.ExcludeProviders)
-	names = slices.DeleteFunc(slices.Clone(names), func(n string) bool { return slices.Contains(excluded, n) })
+	names = slices.DeleteFunc(slices.Clone(names), func(n string) bool { return slices.Contains(excluded, n) || !sources.Allows(opts.Sources, n) })
 	sort.Strings(names)
 	for _, p := range names {
 		res.ProviderStatuses = append(res.ProviderStatuses, models.ProviderStatus{

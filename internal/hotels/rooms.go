@@ -9,19 +9,21 @@ import (
 
 	"github.com/MikkoParkkola/trvl/internal/logredact"
 	"github.com/MikkoParkkola/trvl/internal/models"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 // RoomType represents a specific room category at a hotel.
 type RoomType struct {
-	Name              string  `json:"name"`
-	Price             float64 `json:"price"`
-	NightlyPrice      float64 `json:"nightly_price,omitempty"`
-	TotalPrice        float64 `json:"total_price,omitempty"`
-	TaxesAndFees      float64 `json:"taxes_and_fees,omitempty"`
-	TaxesFeesIncluded *bool   `json:"taxes_fees_included,omitempty"`
-	Currency          string  `json:"currency"`
-	Provider          string  `json:"provider,omitempty"`
-	ProviderURL       string  `json:"provider_url,omitempty"`
+	SourceRefs        []models.SourceRef `json:"source_refs,omitempty"`
+	Name              string             `json:"name"`
+	Price             float64            `json:"price"`
+	NightlyPrice      float64            `json:"nightly_price,omitempty"`
+	TotalPrice        float64            `json:"total_price,omitempty"`
+	TaxesAndFees      float64            `json:"taxes_and_fees,omitempty"`
+	TaxesFeesIncluded *bool              `json:"taxes_fees_included,omitempty"`
+	Currency          string             `json:"currency"`
+	Provider          string             `json:"provider,omitempty"`
+	ProviderURL       string             `json:"provider_url,omitempty"`
 	// Source is the trvl provider that fetched this room; Provider is the
 	// seller it reported. Internal only.
 	Source          string `json:"-"`
@@ -114,7 +116,12 @@ func GetRoomAvailabilityWithOpts(ctx context.Context, opts RoomSearchOptions) (*
 	// Also capture any location hint extracted from the entity page so the
 	// search-page fallback can use it when no Location was provided by the caller
 	// (e.g. raw hotel ID lookups from the CLI or MCP without a name hint).
-	rooms, hotelName, entityLocation, entityErr := tryEntityPage(ctx, opts)
+	var rooms []RoomType
+	var hotelName, entityLocation string
+	var entityErr error
+	if sources.Selected(ctx, "google_hotels") {
+		rooms, hotelName, entityLocation, entityErr = tryEntityPage(ctx, opts)
+	}
 	if opts.Location == "" && entityLocation != "" {
 		// The entity page names the hotel's city: a place, whatever kind of
 		// hint the caller declared for its (empty) Location.
@@ -126,7 +133,7 @@ func GetRoomAvailabilityWithOpts(ctx context.Context, opts RoomSearchOptions) (*
 	// regardless of whether the Google entity page returns room data.
 	var bookingRooms []RoomType
 	var bookingNotice string
-	if opts.BookingURL != "" {
+	if opts.BookingURL != "" && sources.Selected(ctx, "booking") {
 		br, brErr := FetchBookingRooms(ctx, opts.BookingURL, opts.CheckIn, opts.CheckOut, opts.Currency)
 		if brErr != nil {
 			// The destination pin refused this URL: the caller asked for a
@@ -165,7 +172,7 @@ func GetRoomAvailabilityWithOpts(ctx context.Context, opts RoomSearchOptions) (*
 	var entityCall googleCall
 	entityCall.note(0, entityErr)
 	google.merge(entityCall, len(rooms) > 0)
-	if len(rooms) == 0 {
+	if len(rooms) == 0 && sources.Selected(ctx, "google_hotels") {
 		rpcRooms, rpcName, rpcErr := tryBatchExecutePrices(ctx, opts)
 		var rpcCall googleCall
 		rpcCall.note(0, rpcErr)
@@ -182,7 +189,7 @@ func GetRoomAvailabilityWithOpts(ctx context.Context, opts RoomSearchOptions) (*
 	// Fallback: search for the hotel on the search page by location extracted
 	// from the hotel ID's geocoded area. The search page still has inline
 	// AF_initDataCallback data. Without a location it asks nobody.
-	if len(rooms) == 0 && opts.Location != "" {
+	if len(rooms) == 0 && opts.Location != "" && sources.Selected(ctx, "google_hotels") {
 		var name string
 		rooms, name = trySearchPageFallback(ctx, opts, &google)
 		if name != "" {
@@ -199,7 +206,7 @@ func GetRoomAvailabilityWithOpts(ctx context.Context, opts RoomSearchOptions) (*
 	// only when the free Google paths have not already produced a verified room,
 	// and merge so any existing lead-ins stay while the bookability sort leads
 	// with the real room rate.
-	if googleRoomDetailConfigured() && (len(rooms) == 0 || !hasVerifiedRoom(rooms)) {
+	if sources.Selected(ctx, "google_hotels") && googleRoomDetailConfigured() && (len(rooms) == 0 || !hasVerifiedRoom(rooms)) {
 		detailRooms, detailName, detailCall := tryGoogleRoomDetail(ctx, opts)
 		// Relay rates are Google's data.
 		google.merge(detailCall, len(detailRooms) > 0)
@@ -231,7 +238,7 @@ func GetRoomAvailabilityWithOpts(ctx context.Context, opts RoomSearchOptions) (*
 	// nightly-only "similar" price that downgrades to caution) into a
 	// booking-ready offer, without burning a search when Google already
 	// returned a verified room.
-	if !bookingVerified && (len(rooms) == 0 || !hasVerifiedRoom(rooms)) {
+	if len(sources.From(ctx)) == 0 && !bookingVerified && (len(rooms) == 0 || !hasVerifiedRoom(rooms)) {
 		serpRooms, serpName, serpNotice := trySerpAPIRoomFallback(ctx, opts)
 		if len(serpRooms) > 0 {
 			if len(rooms) == 0 {
@@ -258,7 +265,7 @@ func GetRoomAvailabilityWithOpts(ctx context.Context, opts RoomSearchOptions) (*
 	// path. Merge so any Google lead-ins stay; bookability sort below leads with
 	// whichever provider actually has a bookable price. The rooms check runs
 	// again here so a verified SerpAPI room merged above also spares Agoda.
-	if !bookingVerified && (len(rooms) == 0 || !hasVerifiedRoom(rooms)) {
+	if sources.Selected(ctx, "agoda") && !bookingVerified && (len(rooms) == 0 || !hasVerifiedRoom(rooms)) {
 		if agodaRooms, agodaNotice := agodaRoomLevelFn(ctx, opts); len(agodaRooms) > 0 {
 			if len(rooms) == 0 {
 				rooms = agodaRooms

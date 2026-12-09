@@ -79,6 +79,7 @@ type groundRouteKey struct {
 	departureTime string
 	arrivalTime   string
 	priceCents    int64
+	offer         string
 }
 
 func filterGroundRoutes(routes []models.GroundRoute, opts SearchOptions) []models.GroundRoute {
@@ -115,11 +116,24 @@ func filterGroundRoutes(routes []models.GroundRoute, opts SearchOptions) []model
 }
 
 func groundRouteDedupKey(route models.GroundRoute) groundRouteKey {
+	// Capturing raw native quotes stamps each acquisition separately. That
+	// observation time must not prevent exact duplicate offers from collapsing.
+	signature := route.Clone()
+	clearGroundQuoteObservationTimes(signature.Sources)
+	offer, _ := json.Marshal(signature)
 	return groundRouteKey{
 		provider:      route.Provider,
 		departureTime: route.Departure.Time,
 		arrivalTime:   route.Arrival.Time,
 		priceCents:    roundedPriceCents(route.Price),
+		offer:         string(offer),
+	}
+}
+
+func clearGroundQuoteObservationTimes(quotes []models.PriceSource) {
+	for i := range quotes {
+		quotes[i].RetrievedAt = time.Time{}
+		clearGroundQuoteObservationTimes(quotes[i].SegmentSources)
 	}
 }
 
@@ -348,6 +362,19 @@ func normalizeGroundCurrencies(ctx context.Context, routes []models.GroundRoute,
 	}
 	for i := range routes {
 		r := &routes[i]
+		models.EnsureGroundSourceQuotes(r)
+		for j := range r.Sources {
+			quote := &r.Sources[j]
+			quote.ComparablePrice, quote.ComparableCurrency = 0, ""
+			if quote.Price <= 0 || quote.Currency == "" {
+				continue
+			}
+			if strings.EqualFold(quote.Currency, tU) {
+				quote.ComparablePrice, quote.ComparableCurrency = quote.Price, tU
+			} else if value, ok := conv(ctx, quote.Price, quote.Currency, tU); ok && value > 0 {
+				quote.ComparablePrice, quote.ComparableCurrency = value, tU
+			}
+		}
 		if r.Price <= 0 {
 			continue
 		}

@@ -13,6 +13,7 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/pricefeed"
 	"github.com/MikkoParkkola/trvl/internal/pricesignal"
 	"github.com/MikkoParkkola/trvl/internal/profile"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 var searchHotelsFunc = hotels.SearchHotels
@@ -85,6 +86,10 @@ func hotelPricesTool() ToolDef {
 // --- Tool handlers ---
 
 func buildHotelSearchRequest(args map[string]any) (hotelSearchRequest, error) {
+	selected, err := sourceArgs(args, sources.Hotels)
+	if err != nil {
+		return hotelSearchRequest{}, err
+	}
 	location := models.ResolveLocationName(argString(args, "location"))
 	checkIn := argString(args, "check_in")
 	checkOut := argString(args, "check_out")
@@ -130,6 +135,7 @@ func buildHotelSearchRequest(args map[string]any) (hotelSearchRequest, error) {
 	}
 
 	opts := hotels.HotelSearchOptions{
+		Sources:            selected,
 		CheckIn:            checkIn,
 		StayTerm:           hotels.StayAuto, // a month or more also lists monthly rentals (#802)
 		CheckOut:           checkOut,
@@ -219,8 +225,19 @@ func buildHotelSearchRequest(args map[string]any) (hotelSearchRequest, error) {
 func runHotelSearch(ctx context.Context, req hotelSearchRequest) (*models.HotelSearchResult, error) {
 	result, err := searchHotelsFunc(ctx, req.Location, req.Options)
 	if err != nil {
-		return nil, err
+		if result == nil || len(result.ProviderStatuses) == 0 {
+			return nil, err
+		}
+		// Provider availability is a search outcome. Keep its structured
+		// evidence even when no source could verify the requested inventory.
+		if result.Error == "" {
+			result.Error = err.Error()
+		}
 	}
+	if result.Hotels == nil {
+		result.Hotels = []models.HotelResult{}
+	}
+	result.Completeness = models.ComputeCompleteness(result.ProviderStatuses)
 
 	// Post-filter with preference-based filters (dormitories, en-suite, districts).
 	if req.Prefs != nil {
@@ -238,6 +255,12 @@ func runHotelSearch(ctx context.Context, req hotelSearchRequest) (*models.HotelS
 }
 
 func handleSearchHotels(ctx context.Context, args map[string]any, elicit ElicitFunc, sampling SamplingFunc, progress ProgressFunc) ([]ContentBlock, interface{}, error) {
+	var scopeErr error
+	ctx, scopeErr = withRequestSources(ctx, args)
+	if scopeErr != nil {
+		return nil, nil, scopeErr
+	}
+
 	req, err := buildHotelSearchRequest(args)
 	if err != nil {
 		return nil, nil, err
@@ -303,6 +326,15 @@ func highestRatedHotel(list []models.HotelResult) *models.HotelResult {
 }
 
 func handleHotelPrices(ctx context.Context, args map[string]any, elicit ElicitFunc, sampling SamplingFunc, progress ProgressFunc) ([]ContentBlock, interface{}, error) {
+	detailCtx, detailArgs, ref, detailErr := prepareHotelDetail(ctx, args)
+	if detailErr != nil {
+		return nil, nil, detailErr
+	}
+	ctx, args = detailCtx, detailArgs
+	if ref != nil && ref.Source != "google_hotels" {
+		return sourceHotelDetails(ctx, args, *ref, "prices")
+	}
+
 	hotelID := argString(args, "hotel_id")
 	checkIn := argString(args, "check_in")
 	checkOut := argString(args, "check_out")
@@ -494,6 +526,15 @@ func hotelReviewsTool() ToolDef {
 }
 
 func handleHotelReviews(ctx context.Context, args map[string]any, elicit ElicitFunc, sampling SamplingFunc, progress ProgressFunc) ([]ContentBlock, interface{}, error) {
+	detailCtx, detailArgs, ref, detailErr := prepareHotelDetail(ctx, args)
+	if detailErr != nil {
+		return nil, nil, detailErr
+	}
+	ctx, args = detailCtx, detailArgs
+	if ref != nil && ref.Source != "google_hotels" {
+		return sourceHotelDetails(ctx, args, *ref, "reviews")
+	}
+
 	hotelID := argString(args, "hotel_id")
 	if hotelID == "" {
 		return nil, nil, fmt.Errorf("hotel_id is required")
@@ -576,6 +617,15 @@ func hotelRoomsTool() ToolDef {
 }
 
 func handleHotelRooms(ctx context.Context, args map[string]any, elicit ElicitFunc, sampling SamplingFunc, progress ProgressFunc) ([]ContentBlock, interface{}, error) {
+	detailCtx, detailArgs, ref, detailErr := prepareHotelDetail(ctx, args)
+	if detailErr != nil {
+		return nil, nil, detailErr
+	}
+	ctx, args = detailCtx, detailArgs
+	if ref != nil && ref.Source != "google_hotels" {
+		return sourceHotelDetails(ctx, args, *ref, "rooms")
+	}
+
 	hotelID := argString(args, "hotel_id")
 	hotelName := argString(args, "hotel_name")
 	checkIn := argString(args, "check_in")
@@ -616,10 +666,10 @@ func handleHotelRooms(ctx context.Context, args map[string]any, elicit ElicitFun
 		}
 		// Only a Google place ID resolves rooms; another provider's id
 		// (Booking's, say) must not be sent as one.
-		if !models.IsGoogleHotelID(hotel.HotelID) {
+		if !models.IsGoogleHotelID(hotels.NativeHotelID(*hotel)) {
 			return nil, nil, fmt.Errorf("hotel %q found (%s) but has no Google ID", hotelName, hotel.Name)
 		}
-		resolvedID = hotel.HotelID
+		resolvedID = hotels.NativeHotelID(*hotel)
 		resolvedName = hotel.Name
 		// Use the booking source's page if the caller didn't provide one.
 		if bookingURL == "" {

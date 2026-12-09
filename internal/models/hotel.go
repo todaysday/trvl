@@ -34,7 +34,8 @@ func IsAdultsOnly(name, description string) bool {
 // the most trusted quote (price confidence, then basis) becomes the headline
 // HotelResult.Price, named by HotelResult.HeadlineProvider.
 type PriceSource struct {
-	Provider string `json:"provider"` // "google_hotels", "trivago", "airbnb", "booking"
+	Provider   string      `json:"provider"` // "google_hotels", "trivago", "airbnb", "booking"
+	SourceRefs []SourceRef `json:"source_refs,omitempty"`
 	// Seller is the party offering this quote when it differs from the trvl
 	// provider that fetched it, e.g. "Hotels.com" in Google's partner list.
 	Seller   string  `json:"seller,omitempty"`
@@ -43,17 +44,62 @@ type PriceSource struct {
 	Currency string  `json:"currency"`
 	// Provenance classifies Price for ground sources (live|estimated|unavailable).
 	Provenance PriceProvenance `json:"price_provenance,omitempty"`
-	// ComparablePrice is Price converted to the search's comparison currency
-	// (ground sources); 0 when it could not be converted.
-	ComparablePrice float64 `json:"comparable_price,omitempty"`
-	RoomCount       int     `json:"room_count,omitempty"` // distinct room types (when available)
-	BookingURL      string  `json:"booking_url,omitempty"`
-	PriceBasis      string  `json:"price_basis,omitempty"`      // lead_in|room_nightly|room_total|tax_inclusive_total
-	PriceConfidence string  `json:"price_confidence,omitempty"` // unverified|room_level|verified
+	// ComparablePrice is Price converted into ComparableCurrency, retaining
+	// the original PriceBasis (including group totals). It is the currency
+	// axis for transport quotes; 0 means conversion was unavailable. This is
+	// distinct from AllInPrice, a per-person flight fee axis in raw Currency.
+	ComparablePrice    float64 `json:"comparable_price,omitempty"`
+	ComparableCurrency string  `json:"comparable_currency,omitempty"`
+	// MatchesRequest is a derived filter verdict. Explicit false keeps an
+	// original quote visible but excludes it from the headline and savings.
+	// Nil means the request has not evaluated this offer (legacy behavior).
+	MatchesRequest  *bool  `json:"matches_request,omitempty"`
+	RoomCount       int    `json:"room_count,omitempty"` // distinct room types (when available)
+	BookingURL      string `json:"booking_url,omitempty"`
+	PriceBasis      string `json:"price_basis,omitempty"`      // lead_in|room_nightly|room_total|tax_inclusive_total
+	PriceConfidence string `json:"price_confidence,omitempty"` // unverified|room_level|verified
 	// RetrievedAt is when trvl obtained this price; Freshness classifies it
 	// (live|recent|stale) so renderers can avoid superlatives on stale prices.
 	RetrievedAt time.Time `json:"retrieved_at,omitempty"`
 	Freshness   string    `json:"freshness,omitempty"`
+	// Offer fields belong to this quote, never to every quote for the same
+	// property or itinerary. Pointers distinguish an explicit zero/false from
+	// a fact the source did not provide. Price and Currency remain unchanged
+	// provider amounts; AllInPrice is the flight's per-person fee-adjusted
+	// amount, not the currency-normalization axis of ComparablePrice.
+	RateID              string           `json:"rate_id,omitempty"`
+	CheckIn             string           `json:"check_in,omitempty"`
+	CheckOut            string           `json:"check_out,omitempty"`
+	RequestedCheckIn    string           `json:"requested_check_in,omitempty"`
+	RequestedCheckOut   string           `json:"requested_check_out,omitempty"`
+	Adults              *int             `json:"adults,omitempty"`
+	ChildrenAges        []int            `json:"children_ages,omitempty"`
+	Rooms               *int             `json:"rooms,omitempty"`
+	Passengers          *int             `json:"passengers,omitempty"`
+	PassengerPrices     []PassengerPrice `json:"passenger_prices,omitempty"`
+	Cabin               string           `json:"cabin,omitempty"`
+	TaxesAndFees        *float64         `json:"taxes_and_fees,omitempty"`
+	TaxesFeesIncluded   *bool            `json:"taxes_fees_included,omitempty"`
+	Refundable          *bool            `json:"refundable,omitempty"`
+	CancellationPolicy  string           `json:"cancellation_policy,omitempty"`
+	Board               string           `json:"board,omitempty"`
+	CarryOnIncluded     *bool            `json:"carry_on_included,omitempty"`
+	CheckedBagsIncluded *int             `json:"checked_bags_included,omitempty"`
+	SelfConnect         *bool            `json:"self_connect,omitempty"`
+	FareType            FareType         `json:"fare_type,omitempty"`
+	BookDirect          *bool            `json:"book_direct,omitempty"`
+	SegmentSources      []PriceSource    `json:"segment_sources,omitempty"`
+	Class               string           `json:"class,omitempty"`
+	Seat                string           `json:"seat,omitempty"`
+	Availability        string           `json:"availability,omitempty"`
+	Warnings            []string         `json:"warnings,omitempty"`
+	FlightLegs          []FlightLeg      `json:"flight_legs,omitempty"`
+	GroundLegs          []GroundLeg      `json:"ground_legs,omitempty"`
+	AllInPrice          float64          `json:"all_in_price,omitempty"`
+	AllInBreakdown      string           `json:"all_in_breakdown,omitempty"`
+	Amenities           []string         `json:"amenities,omitempty"`
+	SeatsLeft           *int             `json:"seats_left,omitempty"`
+	Confidence          *Confidence      `json:"confidence,omitempty"`
 }
 
 // Room represents a single bookable room type at a property.
@@ -70,35 +116,46 @@ type Room struct {
 	Currency          string  `json:"currency,omitempty"`
 	Provider          string  `json:"provider,omitempty"`
 	ProviderURL       string  `json:"provider_url,omitempty"`
-	// Source is the trvl provider that fetched this room ("google_hotels",
-	// "agoda", ...); Provider is the seller it reported. Internal only.
-	Source             string   `json:"-"`
-	RateID             string   `json:"rate_id,omitempty"`
-	RatePlanName       string   `json:"rate_plan_name,omitempty"`
-	MatchConfidence    string   `json:"match_confidence,omitempty"`
-	PriceBasis         string   `json:"price_basis,omitempty"`
-	PriceConfidence    string   `json:"price_confidence,omitempty"`
-	SizeM2             float64  `json:"size_m2,omitempty"`           // room size in square meters
-	MaxGuests          int      `json:"max_guests,omitempty"`        // maximum occupancy
-	BedType            string   `json:"bed_type,omitempty"`          // e.g. "1 double bed", "2 single beds"
-	Amenities          []string `json:"amenities,omitempty"`         // room-level amenities (balcony, minibar, bathtub, etc.)
-	FreeCancellation   bool     `json:"free_cancellation,omitempty"` // free cancellation available
-	Refundable         *bool    `json:"refundable,omitempty"`
-	CancellationPolicy string   `json:"cancellation_policy,omitempty"`
-	BreakfastIncluded  bool     `json:"breakfast_included,omitempty"` // breakfast included in price
-	Board              string   `json:"board,omitempty"`
-	Description        string   `json:"description,omitempty"` // room description text
+	// Source is the channel that fetched this room; Provider is its seller.
+	Source             string               `json:"source,omitempty"`
+	SourceRefs         []SourceRef          `json:"source_refs,omitempty"`
+	CheckIn            string               `json:"check_in,omitempty"`
+	CheckOut           string               `json:"check_out,omitempty"`
+	RequestedCheckIn   string               `json:"requested_check_in,omitempty"`
+	RequestedCheckOut  string               `json:"requested_check_out,omitempty"`
+	Adults             *int                 `json:"adults,omitempty"`
+	ChildrenAges       []int                `json:"children_ages,omitempty"`
+	Rooms              *int                 `json:"rooms,omitempty"`
+	RateID             string               `json:"rate_id,omitempty"`
+	RatePlanName       string               `json:"rate_plan_name,omitempty"`
+	MatchConfidence    string               `json:"match_confidence,omitempty"`
+	PriceBasis         string               `json:"price_basis,omitempty"`
+	PriceConfidence    string               `json:"price_confidence,omitempty"`
+	SizeM2             float64              `json:"size_m2,omitempty"`           // room size in square meters
+	MaxGuests          int                  `json:"max_guests,omitempty"`        // maximum occupancy
+	BedType            string               `json:"bed_type,omitempty"`          // e.g. "1 double bed", "2 single beds"
+	Amenities          []string             `json:"amenities,omitempty"`         // room-level amenities (balcony, minibar, bathtub, etc.)
+	FreeCancellation   bool                 `json:"free_cancellation,omitempty"` // free cancellation available
+	Refundable         *bool                `json:"refundable,omitempty"`
+	CancellationPolicy string               `json:"cancellation_policy,omitempty"`
+	BreakfastIncluded  bool                 `json:"breakfast_included,omitempty"` // breakfast included in price
+	Board              string               `json:"board,omitempty"`
+	Description        string               `json:"description,omitempty"` // room description text
+	InventoryOptions   []RoomInventoryQuote `json:"inventory_options,omitempty"`
 }
 
 // HotelResult represents a single hotel from a search.
 type HotelResult struct {
-	Name        string  `json:"name"`
-	HotelID     string  `json:"hotel_id"`
-	Rating      float64 `json:"rating"`
-	ReviewCount int     `json:"review_count"`
-	Stars       int     `json:"stars"`
-	Price       float64 `json:"price"` // Headline price: the most trusted source quote (see HeadlineProvider)
-	Currency    string  `json:"currency"`
+	Name          string               `json:"name"`
+	HotelID       string               `json:"hotel_id"`
+	SourceRefs    []SourceRef          `json:"source_refs,omitempty"`
+	SourceDetails []HotelSourceDetails `json:"source_details,omitempty"`
+	Rating        float64              `json:"rating"`
+	RatingScale   float64              `json:"rating_scale,omitempty"`
+	ReviewCount   int                  `json:"review_count"`
+	Stars         int                  `json:"stars"`
+	Price         float64              `json:"price"` // Headline price: the most trusted source quote (see HeadlineProvider)
+	Currency      string               `json:"currency"`
 	// ComparablePrice is the headline price converted to a common target currency
 	// for cross-currency ranking and Min/MaxPrice filtering (and PriceForRanking).
 	// 0 means the price could not be converted (incomparable across currencies).

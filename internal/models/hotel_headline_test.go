@@ -4,7 +4,8 @@ import "testing"
 
 // TestFinalizeRecordsHeadlineProvider is St Christopher's, live: the trust
 // rule crowns Agoda's room-nightly quote over Google's cheaper lead-in teaser,
-// so the headline credits Agoda while cheapest_source still names Google.
+// so the headline credits Agoda. Their different price bases do not support
+// a cheapest-source or savings claim, even when an FX rate is available.
 func TestFinalizeRecordsHeadlineProvider(t *testing.T) {
 	h := HotelResult{Sources: []PriceSource{
 		{Provider: "google_hotels", Price: 909, Currency: "CZK", PriceBasis: PriceBasisLeadIn},
@@ -14,8 +15,8 @@ func TestFinalizeRecordsHeadlineProvider(t *testing.T) {
 	if h.Price != 66.83 || h.Currency != "EUR" || h.HeadlineProvider != "agoda" {
 		t.Fatalf("headline = %v %s from %q, want 66.83 EUR from agoda", h.Price, h.Currency, h.HeadlineProvider)
 	}
-	if h.CheapestSource != "google_hotels" {
-		t.Errorf("cheapest_source = %q, want google_hotels (909 CZK converts lower)", h.CheapestSource)
+	if h.CheapestSource != "" || h.Savings != 0 {
+		t.Errorf("incomparable lead-in/nightly quotes produced cheapest=%q savings=%v", h.CheapestSource, h.Savings)
 	}
 	if h.PriceProvenance == PriceUnavailable {
 		t.Error("a priced hotel is labelled unavailable")

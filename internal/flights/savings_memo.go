@@ -7,6 +7,7 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/batchexec"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/searchctx"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 // SearchFlightsWithClient is like SearchFlights but accepts a pre-built client,
@@ -16,6 +17,11 @@ import (
 // once per pass and each caller gets its own deep copy. A test override or
 // hook replaces the search itself, so it is never memoized.
 func SearchFlightsWithClient(ctx context.Context, client *batchexec.Client, origin, destination, date string, opts SearchOptions) (*models.FlightSearchResult, error) {
+	var sourceErr error
+	ctx, opts.Sources, sourceErr = sources.Bind(ctx, opts.Sources, sources.Flights)
+	if sourceErr != nil {
+		return nil, sourceErr
+	}
 	if !searchctx.InSavingsPass(ctx) || opts.SearchOverride != nil || opts.afklmNewProvider != nil || opts.afklmTestFlights != nil {
 		return searchFlightsWithClient(ctx, client, origin, destination, date, opts)
 	}
@@ -28,6 +34,7 @@ func SearchFlightsWithClient(ctx context.Context, client *batchexec.Client, orig
 // withCallerFlags carries the per-call flags a shared search reads from the
 // caller's context onto the pass context it runs under.
 func withCallerFlags(caller, passCtx context.Context) context.Context {
+	passCtx = sources.CopyTo(passCtx, caller)
 	if skiplaggedOneWayDisabled(caller) {
 		passCtx = disableSkiplaggedOneWay(passCtx)
 	}

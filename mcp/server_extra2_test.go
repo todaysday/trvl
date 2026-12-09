@@ -497,8 +497,12 @@ func TestSendLog(t *testing.T) {
 	if params["level"] != "info" {
 		t.Errorf("level = %v, want info", params["level"])
 	}
-	if params["data"] != "test message" {
-		t.Errorf("data = %v, want test message", params["data"])
+	data, ok := params["data"].(map[string]interface{})
+	if !ok {
+		t.Fatal("data should be an object for FastMCP proxy compatibility")
+	}
+	if data["msg"] != "test message" {
+		t.Errorf("data.msg = %v, want test message", data["msg"])
 	}
 	if params["logger"] != "trvl" {
 		t.Errorf("logger = %v, want trvl", params["logger"])
