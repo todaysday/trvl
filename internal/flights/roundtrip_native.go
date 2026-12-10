@@ -59,6 +59,9 @@ func searchNativeRoundTrip(ctx context.Context, client *batchexec.Client, origin
 		Status:  okOrNoHit(len(native)),
 		Results: len(native),
 	}
+	if result != nil && len(result.ProviderStatuses) > 0 && result.ProviderStatuses[0].Status == models.StatusPartial {
+		status.Status, status.Error = models.StatusPartial, result.ProviderStatuses[0].Error
+	}
 	if len(native) == 0 {
 		status.FixHint = "no native round-trip fare returned; composed pairs used instead"
 	}
@@ -228,7 +231,8 @@ func searchKiwiNativeRoundTrip(ctx context.Context, client *batchexec.Client, or
 		currency = "EUR"
 	}
 
-	flights, err := SearchKiwiFlights(ctx, origin, destination, date, currency, rtOpts)
+	var limited bool
+	flights, err := searchKiwiFlights(ctx, origin, destination, date, currency, rtOpts, &limited)
 	if err != nil {
 		return nil, []models.ProviderStatus{{
 			ID:     "native_roundtrip:kiwi",
@@ -247,6 +251,9 @@ func searchKiwiNativeRoundTrip(ctx context.Context, client *batchexec.Client, or
 		Name:    "Kiwi (native round-trip)",
 		Status:  okOrNoHit(len(native)),
 		Results: len(native),
+	}
+	if limited {
+		markLimitedFlights(&status, "Kiwi returned only part of the result set")
 	}
 	if len(native) == 0 {
 		status.FixHint = "no native round-trip fare returned; composed pairs used instead"
@@ -558,6 +565,8 @@ func enrichNativeReturnLegs(native, inbound []models.FlightResult, n int) ([]mod
 	return out, status
 }
 
+const suggestedReturnPrefix = "return leg shown is a real return option"
+
 // attachReturnLeg returns a copy of an outbound-only native round-trip fare with
 // the real inbound itinerary's legs appended (tagged "inbound"), the now-false
 // booking-time warning removed, and an honest warning recording the indicative
@@ -580,7 +589,7 @@ func attachReturnLeg(f, ret models.FlightResult) models.FlightResult {
 	if ret.Price > 0 && ret.Currency != "" {
 		price = fmt.Sprintf(", ~%.0f %s one-way", ret.Price, ret.Currency)
 	}
-	warn := fmt.Sprintf("return leg shown is a real return option via %s%s; the native fare's confirmed return is selected at booking and may differ", provider, price)
+	warn := fmt.Sprintf(suggestedReturnPrefix+" via %s%s; the native fare's confirmed return is selected at booking and may differ", provider, price)
 
 	warnings := make([]string, 0, len(f.Warnings)+1)
 	warnings = append(warnings, warn)

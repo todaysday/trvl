@@ -503,7 +503,7 @@ func buildEurostarRoutes(gqlResp eurostarGQLResponse, fromStation, toStation Eur
 	var routes []models.GroundRoute
 	for _, search := range gqlResp.Data.CheapestFaresSearch {
 		for _, fare := range search.CheapestFares {
-			if fare.Price <= 0 {
+			if _, err := models.ParseDate(fare.Date); err != nil || fare.Price <= 0 {
 				continue
 			}
 
@@ -525,6 +525,7 @@ func buildEurostarRoutes(gqlResp eurostarGQLResponse, fromStation, toStation Eur
 					}
 					routes = append(routes, models.GroundRoute{
 						Provider: provider,
+						FareDate: fare.Date, TransfersUnknown: true,
 						Type:     "train",
 						Price:    fare.Price,
 						Currency: strings.ToUpper(currency),
@@ -550,6 +551,7 @@ func buildEurostarRoutes(gqlResp eurostarGQLResponse, fromStation, toStation Eur
 				}
 				routes = append(routes, models.GroundRoute{
 					Provider: provider,
+					FareDate: fare.Date, TransfersUnknown: true,
 					Type:     "train",
 					Price:    fare.Price,
 					Currency: strings.ToUpper(currency),

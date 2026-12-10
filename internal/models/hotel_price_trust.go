@@ -69,11 +69,12 @@ func FinalizeHotelResultPriceTrust(h *HotelResult, preferredCurrency string, now
 	}
 	if len(h.Sources) == 0 && h.Price > 0 {
 		h.Sources = []PriceSource{{
-			Provider:        "unknown",
-			Price:           h.Price,
-			Currency:        h.Currency,
-			BookingURL:      h.BookingURL,
-			PriceBasis:      PriceBasisLeadIn,
+			Provider:     "unknown",
+			Price:        h.Price,
+			Currency:     h.Currency,
+			BookingURL:   h.BookingURL,
+			NightlyPrice: h.NightlyPrice, TotalPrice: h.TotalPrice, PriceScope: h.PriceScope, PriceDerived: h.PriceDerived,
+			PriceBasis:      h.PriceBasis,
 			PriceConfidence: PriceConfidenceUnverified,
 		}}
 	}
@@ -102,7 +103,11 @@ func FinalizeHotelResultPriceTrust(h *HotelResult, preferredCurrency string, now
 		// Sources stay provider quotes in the provider's currency; only the
 		// headline is converted. A failed conversion keeps the quote's own
 		// currency and says so rather than relabelling the number.
-		h.Price = selected.Price
+		h.Price = selected.Price * float64(max(1, selected.hotelQuantity))
+		h.PriceScope, h.PriceDerived = selected.PriceScope, selected.PriceDerived
+		if selected.hotelQuantity > 0 && (selected.PriceScope == "per_room" || selected.PriceScope == "per_person") {
+			h.PriceScope = "entire_party"
+		}
 		h.Currency = selected.Currency
 		// The headline credits the quote the trust rule picked; cheapest_source
 		// below may name a cheaper, less trusted one.
@@ -119,10 +124,16 @@ func FinalizeHotelResultPriceTrust(h *HotelResult, preferredCurrency string, now
 				h.PriceWarnings = appendUniqueString(h.PriceWarnings, PriceWarningCurrencyNotConverted)
 			}
 		}
+		// Apply the same selected quantity and currency rate to each unit.
+		factor := h.Price / selected.Price
+		h.NightlyPrice, h.TotalPrice = selected.NightlyPrice*factor, selected.TotalPrice*factor
 		// Savings are displayed in the headline's currency ("saves EUR 20"),
 		// but merge computed them in whichever currency had the most quotes.
 		// Restate them in the headline currency, or drop them if they cannot be.
 		h.Savings, h.CheapestSource = savingsIn(comparableSources(h.Sources, selected), h.Currency, convert)
+		if selected.hotelQuantity > 0 && selected.NightlyPrice <= 0 && selected.PriceBasis != PriceBasisMonthly {
+			h.Savings, h.CheapestSource = 0, ""
+		}
 		if selected.BookingURL != "" {
 			h.BookingURL = selected.BookingURL
 		}
@@ -136,7 +147,8 @@ func FinalizeHotelResultPriceTrust(h *HotelResult, preferredCurrency string, now
 		h.HeadlineProvider = ""
 		h.PriceProvenance = PriceUnavailable
 		// No number stays behind to sort first or take the cheapest line.
-		h.Price, h.ComparablePrice = 0, 0
+		h.Price, h.ComparablePrice, h.NightlyPrice, h.TotalPrice = 0, 0, 0, 0
+		h.PriceScope, h.PriceDerived = "", ""
 		h.Savings, h.CheapestSource = 0, ""
 	}
 	if h.PropertyType == "" {
@@ -203,6 +215,7 @@ func finalizePriceSources(sources []PriceSource, now time.Time) []PriceSource {
 			s.RetrievedAt = now
 		}
 		s.Freshness = ClassifyFreshness(s.Provider, s.RetrievedAt, now)
+		s.completeHotelPrice("", "")
 		out[i] = s
 	}
 	return out
@@ -274,7 +287,7 @@ func topTrustTier(sources []PriceSource) []PriceSource {
 		if s.Price <= 0 || strings.TrimSpace(s.Currency) == "" || !sourceAvailableForHeadline(s) || !sourceMatchesRequestedStay(s) {
 			continue
 		}
-		conf, basis := priceConfidenceRank(s.PriceConfidence), priceBasisRank(s.PriceBasis)
+		conf, basis := priceConfidenceRank(s.PriceConfidence), hotelQuoteBasisRank(s)
 		switch {
 		case conf > bestConf || (conf == bestConf && basis > bestBasis):
 			tier = []PriceSource{s}
@@ -296,7 +309,7 @@ func cheapestConverted(sources []PriceSource, currency string, convert func(amou
 	selectedAmount := 0.0
 	found := false
 	for _, s := range sources {
-		amount, ok := convertPrice(convert, s.Price, s.Currency, currency)
+		amount, ok := convertPrice(convert, hotelQuotePrice(s), s.Currency, currency)
 		if !ok {
 			continue
 		}
@@ -318,7 +331,7 @@ func savingsIn(sources []PriceSource, currency string, convert func(amount float
 		if s.Price <= 0 {
 			continue
 		}
-		amount, ok := convertPrice(convert, s.Price, s.Currency, currency)
+		amount, ok := convertPrice(convert, hotelQuotePrice(s), s.Currency, currency)
 		if !ok {
 			continue
 		}
@@ -370,13 +383,13 @@ func bestSourceInCurrency(sources []PriceSource, currency string) (PriceSource, 
 			continue
 		}
 		confRank := priceConfidenceRank(s.PriceConfidence)
-		basisR := priceBasisRank(s.PriceBasis)
+		basisR := hotelQuoteBasisRank(s)
 		prov := strings.ToLower(strings.TrimSpace(s.Provider))
 		if !found ||
 			confRank > selectedConfRank ||
 			(confRank == selectedConfRank && basisR > selectedBasisRank) ||
-			(confRank == selectedConfRank && basisR == selectedBasisRank && s.Price < selected.Price) ||
-			(confRank == selectedConfRank && basisR == selectedBasisRank && s.Price == selected.Price && (prov < strings.ToLower(strings.TrimSpace(selected.Provider)) || selected.Provider == "")) {
+			(confRank == selectedConfRank && basisR == selectedBasisRank && hotelQuotePrice(s) < hotelQuotePrice(selected)) ||
+			(confRank == selectedConfRank && basisR == selectedBasisRank && hotelQuotePrice(s) == hotelQuotePrice(selected) && (prov < strings.ToLower(strings.TrimSpace(selected.Provider)) || selected.Provider == "")) {
 			selected = s
 			selectedConfRank = confRank
 			selectedBasisRank = basisR

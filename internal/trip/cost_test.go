@@ -139,7 +139,7 @@ func TestCheapestHotel(t *testing.T) {
 		{Price: 80, Currency: "EUR", Name: "Hotel B"},
 		{Price: 200, Currency: "EUR", Name: "Hotel C"},
 	}
-	best := cheapestHotel(htls)
+	best := cheapestHotel(htls, 3)
 	if best.Price != 80 {
 		t.Errorf("cheapestHotel = %v, want 80", best.Price)
 	}
@@ -153,7 +153,7 @@ func TestCheapestHotel_SkipsZero(t *testing.T) {
 		{Price: 0, Currency: "EUR"},
 		{Price: 100, Currency: "EUR", Name: "Hotel A"},
 	}
-	best := cheapestHotel(htls)
+	best := cheapestHotel(htls, 3)
 	if best.Price != 100 {
 		t.Errorf("cheapestHotel = %v, want 100", best.Price)
 	}
@@ -176,7 +176,7 @@ func TestCheapestHotel_SkipsLeadInPricesForFinalTotals(t *testing.T) {
 			PriceConfidence: models.PriceConfidenceRoomLevel,
 		},
 	}
-	best := cheapestHotel(htls)
+	best := cheapestHotel(htls, 3)
 	if best.Name != "Room-Level" {
 		t.Fatalf("cheapestHotel selected %q, want Room-Level", best.Name)
 	}
@@ -231,7 +231,7 @@ func TestCheapestHotel_SingleElement(t *testing.T) {
 	htls := []models.HotelResult{
 		{Price: 80, Currency: "EUR", Name: "Solo Hotel"},
 	}
-	best := cheapestHotel(htls)
+	best := cheapestHotel(htls, 3)
 	if best.Price != 80 {
 		t.Errorf("cheapestHotel = %v, want 80", best.Price)
 	}
@@ -245,7 +245,7 @@ func TestCheapestHotel_AllZero(t *testing.T) {
 		{Price: 0, Currency: "EUR", Name: "Free A"},
 		{Price: 0, Currency: "EUR", Name: "Free B"},
 	}
-	best := cheapestHotel(htls)
+	best := cheapestHotel(htls, 3)
 	if best.Price != 0 {
 		t.Errorf("cheapestHotel = %v, want 0", best.Price)
 	}
@@ -709,7 +709,7 @@ func TestCheapestHotel_UsesPriceForRankingAcrossCurrencies(t *testing.T) {
 			PriceConfidence: models.PriceConfidenceRoomLevel,
 		},
 	}
-	best := cheapestHotel(htls)
+	best := cheapestHotel(htls, 3)
 	if best.Name != "CheapInComparable JPY" {
 		t.Errorf("cheapestHotel picked %q, want the JPY one (PriceForRanking 90 < 100)", best.Name)
 	}

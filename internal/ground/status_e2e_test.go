@@ -157,7 +157,12 @@ func TestSearchByNameCore_EurostarLaunchesGatedByOwnName(t *testing.T) {
 			swapGroundBreaker(t)
 			groundBreaker.RecordFailure("eurostar")
 			groundBreaker.RecordFailure("eurostar snap")
-			res := runCore(t, context.Background(), "London", "Paris", c.asked)
+			// Keep the tested date inside Snap's booking window.
+			opts := SearchOptions{Providers: []string{c.asked}, Currency: "EUR", NoCache: true, NoHacks: true}
+			res, err := searchByNameCore(context.Background(), "London", "Paris", time.Now().AddDate(0, 0, 2).Format(time.DateOnly), opts, "snap-launch", false)
+			if err != nil {
+				t.Fatal(err)
+			}
 			rows := statusByID(res.ProviderStatuses)
 			if st := rows[c.asked]; st.Status != models.StatusCircuitBroken {
 				t.Errorf("asked-for %q row = %+v, want circuit_broken; rows = %+v", c.asked, st, res.ProviderStatuses)

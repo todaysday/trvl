@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MikkoParkkola/trvl/internal/ground"
 	"github.com/MikkoParkkola/trvl/internal/hotels"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/sources"
@@ -62,7 +63,7 @@ func withRequestSources(ctx context.Context, args map[string]any) (context.Conte
 				}
 			}
 			if len(selected) == 0 {
-				return travelmcp.WithRequestCache(ctx), nil
+				return ground.WithLocationCache(ctx), nil
 			}
 		}
 		ctx, err = sources.With(ctx, selected)
@@ -70,13 +71,51 @@ func withRequestSources(ctx context.Context, args map[string]any) (context.Conte
 			return ctx, err
 		}
 	}
-	return travelmcp.WithRequestCache(ctx), nil
+	return ground.WithLocationCache(ctx), nil
+}
+
+// Disambiguate Google's two products before installing a cross-domain scope.
+func domainSourceArgs(target string, args map[string]any) (map[string]any, error) {
+	if _, ok := args["sources"]; !ok {
+		return args, nil
+	}
+	var category sources.Category
+	switch target {
+	case "search_flights", "plan_flight_bundle", "search_dates", "find_interactive",
+		"suggest_dates", "optimize_multi_city", "optimize_nested_rt", "optimize_trip_dates", "optimize_booking", "search_hidden_city":
+		category = sources.Flights
+	case "list_filters", "list_sources", "list_amenities":
+		category = sources.Category(strings.ToLower(strings.TrimSpace(argString(args, "category"))))
+		if category == "" && target == "list_amenities" {
+			category = sources.Hotels
+		}
+	default:
+		return args, nil
+	}
+	ids, err := sourceArgs(args, category)
+	if err != nil {
+		return nil, err
+	}
+	args = maps.Clone(args)
+	args["sources"] = ids
+	return args, nil
 }
 
 // The smart router already dispatches to wrapped handlers. Only carry the
 // request scope here, without taking its semaphore for a second time.
-func sourceScopeHandler(inner ToolHandler) ToolHandler {
+func (s *Server) sourceScopeHandler(inner ToolHandler) ToolHandler {
 	return func(ctx context.Context, args map[string]any, elicit ElicitFunc, sampling SamplingFunc, progress ProgressFunc) ([]ContentBlock, interface{}, error) {
+		if _, ok := args["sources"]; ok {
+			target, _ := s.resolveTravelTarget(argString(args, "intent"), argString(args, "action"), argString(args, "query"))
+			scoped := smartToolParams(args)
+			scoped["sources"] = args["sources"]
+			normalized, err := domainSourceArgs(target, scoped)
+			if err != nil {
+				return nil, nil, err
+			}
+			args = maps.Clone(args)
+			args["sources"] = normalized["sources"]
+		}
 		ctx, err := withRequestSources(ctx, args)
 		if err != nil {
 			return nil, nil, err
@@ -87,7 +126,38 @@ func sourceScopeHandler(inner ToolHandler) ToolHandler {
 	}
 }
 
+// A currency specified by an MCP client or a local display preference must
+// not change the quote we request. Never reinterpret a supplier's response,
+// a stored booking, an exchange-rate input, or an existing watch as USD.
+func requestsProviderPrices(name string) bool {
+	switch name {
+	case "search_hotels", "search_hotels_with_details", "search_accommodations", "search_hotel_by_name",
+		"hotel_prices", "hotel_rooms", "search_flights", "plan_flight_bundle", "search_dates",
+		"search_ground", "search_cars", "search_airport_transfers", "search_route", "plan_multimodal",
+		"plan_journey", "plan_trip", "calculate_trip_cost", "optimize_trip_dates", "optimize_booking",
+		"detect_travel_hacks", "detect_accommodation_hacks", "search_hidden_city", "optimize_nested_rt",
+		"assess_trip", "coalesce_trip", "find_interactive", "search_natural", "plan_natural",
+		"suggest_dates", "optimize_multi_city", "find_trip_window", "weekend_getaway":
+		return true
+	}
+	return false
+}
+
+func searchRequestArgs(name string, args map[string]any) map[string]any {
+	if !requestsProviderPrices(name) {
+		return args
+	}
+	out := make(map[string]any, len(args)+1)
+	maps.Copy(out, args)
+	out["currency"] = sources.RequestUSD
+	return out
+}
+
 func withSourcesSchema(tool ToolDef) ToolDef {
+	if requestsProviderPrices(tool.Name) {
+		tool.InputSchema.Properties = maps.Clone(tool.InputSchema.Properties)
+		delete(tool.InputSchema.Properties, "currency")
+	}
 	supported := []string{
 		"travel", "plan_natural", "plan_journey", "search_flights", "plan_flight_bundle", "find_interactive", "search_dates",
 		"search_accommodations", "search_hotels", "search_hotels_with_details", "search_hotel_by_name", "hotel_prices", "hotel_reviews", "hotel_rooms",

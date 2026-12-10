@@ -32,8 +32,8 @@ func flightSummary(result *models.FlightSearchResult, origin, dest string) strin
 
 	// Find cheapest (the same picks a budget-cut reply keeps).
 	cheapestAt, nonstopAt := flightSummaryPicks(result.Flights)
-	cheapest := result.Flights[cheapestAt]
-	if cheapest.Price > 0 {
+	if cheapestAt >= 0 {
+		cheapest := result.Flights[cheapestAt]
 		stopStr := "nonstop"
 		if cheapest.Stops == 1 {
 			stopStr = "1 stop"
@@ -178,15 +178,16 @@ func flightSuggestions(result *models.FlightSearchResult, origin, dest, date str
 }
 
 // flightSummaryPicks returns the indices of the flights flightSummary names:
-// the cheapest priced flight (index 0 when none is priced) and the cheapest
-// nonstop (-1 when there is none). list must not be empty.
+// the cheapest priced flight and nonstop. A missing or incomparable
+// selection has index -1.
 func flightSummaryPicks(list []models.FlightResult) (cheapest, nonstop int) {
+	cheapest = flights.LowestFareIndex(list, "")
 	nonstop = -1
+	if cheapest < 0 {
+		return -1, -1
+	}
 	for i, f := range list {
-		if i > 0 && f.Price > 0 && f.Price < list[cheapest].Price {
-			cheapest = i
-		}
-		if f.Stops == 0 && (nonstop < 0 || f.Price < list[nonstop].Price) {
+		if f.Stops == 0 && f.Price > 0 && strings.EqualFold(f.Currency, list[cheapest].Currency) && (nonstop < 0 || f.Price < list[nonstop].Price) {
 			nonstop = i
 		}
 	}

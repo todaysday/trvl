@@ -5,6 +5,8 @@ type GroundSearchResult struct {
 	Success bool          `json:"success"`
 	Count   int           `json:"count"`
 	Routes  []GroundRoute `json:"routes"`
+	// Daily fare suggestions never participate in requested-date counts or ranking.
+	AlternativeDates []GroundDateFare `json:"alternative_dates,omitempty"`
 	// HackSaving, when non-nil, is the single best money-saving option the
 	// travel-hacks savings engine auto-composed from this naive search (e.g. a
 	// multimodal or cross-border-rail option cheaper than the naive cheapest
@@ -31,8 +33,20 @@ type GroundSearchResult struct {
 	Error        string       `json:"error,omitempty"`
 }
 
+// GroundDateFare is a calendar minimum, not a ticket for a specific train.
+type GroundDateFare struct {
+	Provider   string  `json:"provider"`
+	Date       string  `json:"date"`
+	Direction  string  `json:"direction,omitempty"`
+	Price      float64 `json:"price"`
+	Currency   string  `json:"currency"`
+	BookingURL string  `json:"booking_url,omitempty"`
+}
+
 // GroundRoute represents a single bus or train connection.
 type GroundRoute struct {
+	// FareDate marks a calendar minimum, even when a timetable is available.
+	FareDate   string      `json:"fare_date,omitempty"`
 	SourceRefs []SourceRef `json:"source_refs,omitempty"`
 	Provider   string      `json:"provider"` // "flixbus", "regiojet"
 	Type       string      `json:"type"`     // "bus", "train", "mixed"

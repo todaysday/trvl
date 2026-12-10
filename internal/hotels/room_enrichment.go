@@ -56,7 +56,8 @@ func roomTypeToModelRoom(rt RoomType) models.Room {
 
 	return (models.Room{
 		SourceRefs: append([]models.SourceRef(nil), rt.SourceRefs...), Name: rt.Name,
-		Price:              rt.Price,
+		Price:      rt.Price,
+		PriceScope: rt.PriceScope, PriceDerived: rt.PriceDerived,
 		NightlyPrice:       rt.NightlyPrice,
 		TotalPrice:         rt.TotalPrice,
 		TaxesAndFees:       rt.TaxesAndFees,
@@ -97,6 +98,10 @@ func hotelHasVerifiedRoom(h models.HotelResult) bool {
 // provider is throttled rather than provoking a persistent 429 block. Hotels
 // that already carry a verified room price are left untouched.
 func enrichHotelRooms(ctx context.Context, hotels []models.HotelResult, opts HotelSearchOptions) []models.HotelResult {
+	return enrichHotelRoomsAt(ctx, hotels, opts, "")
+}
+
+func enrichHotelRoomsAt(ctx context.Context, hotels []models.HotelResult, opts HotelSearchOptions, location string) []models.HotelResult {
 	limit := opts.EnrichRoomsLimit
 	if limit <= 0 {
 		limit = 5
@@ -146,6 +151,7 @@ func enrichHotelRooms(ctx context.Context, hotels []models.HotelResult, opts Hot
 			HotelRateManager.RecordRequest("google")
 
 			av, err := fetch(ctx, RoomSearchOptions{
+				Location:     location,
 				HotelID:      NativeHotelID(hotels[i]),
 				CheckIn:      opts.CheckIn,
 				CheckOut:     opts.CheckOut,
@@ -207,10 +213,7 @@ func setEnrichedRoomStay(room *models.Room, av *RoomAvailability, opts HotelSear
 	}
 	room.RequestedCheckIn, room.RequestedCheckOut = opts.CheckIn, opts.CheckOut
 	if room.Adults == nil {
-		adults := opts.Guests
-		if adults <= 0 {
-			adults = 2
-		}
+		adults := hotelAdults(opts)
 		room.Adults = &adults
 	}
 	if room.Rooms == nil {
@@ -327,9 +330,11 @@ func priceSourceForRoom(best models.Room) models.PriceSource {
 		warnings = []string{"nightly_rate_not_supplied"}
 	}
 	source := models.PriceSource{
-		Provider:        provider,
-		SourceRefs:      best.SourceRefs,
-		Seller:          seller,
+		Provider:     provider,
+		SourceRefs:   best.SourceRefs,
+		Seller:       seller,
+		NightlyPrice: best.NightlyPrice, TotalPrice: best.TotalPrice,
+		PriceScope: best.PriceScope, PriceDerived: best.PriceDerived,
 		Price:           price,
 		Currency:        best.Currency,
 		BookingURL:      best.ProviderURL,
@@ -357,7 +362,8 @@ func priceSourceForRoom(best models.Room) models.PriceSource {
 // has no nightly rate to headline.
 func quoteCandidate(q models.RoomInventoryQuote) models.Room {
 	room := models.Room{
-		Name:            q.ProviderRoomName,
+		Name:       q.ProviderRoomName,
+		PriceScope: q.PriceScope, PriceDerived: q.PriceDerived,
 		NightlyPrice:    q.NightlyPrice,
 		TotalPrice:      q.TotalPrice,
 		Currency:        q.Currency,

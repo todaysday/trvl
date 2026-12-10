@@ -169,6 +169,8 @@ type trivagoAccomResult struct {
 }
 
 type trivagoAccommodation struct {
+	Arrival           string                   `json:"arrival"`
+	Departure         string                   `json:"departure"`
 	AccommodationID   string                   `json:"accommodation_id"`
 	AccommodationName string                   `json:"accommodation_name"`
 	Address           string                   `json:"address"`
@@ -484,8 +486,8 @@ func SearchTrivago(ctx context.Context, location string, opts HotelSearchOptions
 		"query":     location,
 		"arrival":   opts.CheckIn,
 		"departure": opts.CheckOut,
-		"adults":    opts.Guests,
-		"rooms":     1,
+		"adults":    hotelAdults(opts),
+		"rooms":     max(1, opts.Rooms),
 		"currency":  strings.ToUpper(currency),
 	}
 	if len(opts.ChildrenAges) > 0 {
@@ -506,6 +508,17 @@ func SearchTrivago(ctx context.Context, location string, opts HotelSearchOptions
 		return nil, fmt.Errorf("trivago accommodation parse: %w", err)
 	}
 
+	for i := range hotels {
+		for j := range hotels[i].Sources {
+			src := &hotels[i].Sources[j]
+			if src.CheckIn != "" || src.CheckOut != "" {
+				src.RequestedCheckIn, src.RequestedCheckOut = opts.CheckIn, opts.CheckOut
+			}
+			adults, rooms := hotelAdults(opts), max(1, opts.Rooms)
+			src.Adults, src.Rooms = &adults, &rooms
+			src.ChildrenAges = append([]int(nil), opts.ChildrenAges...)
+		}
+	}
 	slog.Debug("trivago results", "count", len(hotels))
 	return hotels, nil
 }

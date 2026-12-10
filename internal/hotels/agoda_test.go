@@ -317,8 +317,8 @@ func TestBuildAgodaSearchBody(t *testing.T) {
 	if int(sc["los"].(float64)) != 3 {
 		t.Errorf("los = %v, want 3", sc["los"])
 	}
-	if int(sc["adults"].(float64)) != 3 {
-		t.Errorf("adults = %v, want 3", sc["adults"])
+	if int(sc["adults"].(float64)) != 1 {
+		t.Errorf("adults = %v, want 1 for a party of three including two children", sc["adults"])
 	}
 	if int(sc["rooms"].(float64)) != 2 {
 		t.Errorf("rooms = %v, want 2", sc["rooms"])

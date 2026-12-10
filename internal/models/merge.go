@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -24,7 +25,7 @@ func HasExternalProviderSource(h HotelResult) bool {
 
 // MergeHotelResults deduplicates hotels from multiple sources. When the same
 // hotel appears from different providers, sources are merged into a single
-// HotelResult with the lowest price as the primary and all provider prices
+// HotelResult with the most trusted quote as primary and all provider prices
 // preserved in Sources.
 //
 // Matching uses case-insensitive name normalization. When names match but
@@ -39,6 +40,16 @@ func MergeHotelResults(sources ...[]HotelResult) []HotelResult {
 			h := original.Clone()
 			h.SourceRefs = hotelSourceRefs(h)
 			h.SourceDetails = hotelSourceDetails(h)
+			// A seller can appear through multiple acquisition channels. A
+			// merged headline is not enough to attribute an unlabelled room.
+			if len(h.RoomTypes) > 0 {
+				channel := hotelFactProvider(HotelResult{Sources: h.Sources})
+				for i := range h.RoomTypes {
+					if h.RoomTypes[i].Source == "" {
+						h.RoomTypes[i].Source = channel
+					}
+				}
+			}
 			h.RoomTypes = mergeHotelRoomTypes(nil, h.RoomTypes)
 			h.Sources = buildSources(h)
 			match := -1
@@ -123,32 +134,34 @@ func MergeHotelRooms(existing, incoming []Room) []Room {
 }
 
 func mergeHotelRoomTypes(existing, incoming []Room) []Room {
-	if len(incoming) == 0 {
-		return existing
+	if len(existing)+len(incoming) == 0 {
+		return nil
 	}
 	out := make([]Room, 0, len(existing)+len(incoming))
-	seen := make(map[string]struct{}, len(existing)+len(incoming))
-	for _, room := range existing {
-		key := hotelRoomTypeKey(room)
-		if _, ok := seen[key]; ok {
-			continue
+	seen := make(map[string]int, cap(out))
+	for _, rooms := range [][]Room{existing, incoming} {
+		for _, room := range rooms {
+			key := hotelRoomTypeKey(room)
+			if i, ok := seen[key]; ok && key != "" {
+				out[i].InventoryOptions = append(out[i].InventoryOptions, room.InventoryOptions...)
+				continue
+			}
+			seen[key] = len(out)
+			out = append(out, cloneRoom(room))
 		}
-		seen[key] = struct{}{}
-		out = append(out, cloneRoom(room))
 	}
-	for _, room := range incoming {
-		key := hotelRoomTypeKey(room)
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		out = append(out, cloneRoom(room))
+	for i := range out {
+		out[i].InventoryOptions = MergeRoomInventoryQuotes(out[i].InventoryOptions)
 	}
 	return out
 }
 
 func hotelRoomTypeKey(room Room) string {
-	room = room.Clone()
+	// A later sighting may add options for this exact base rate.
+	room.InventoryOptions = nil
+	room.ChildrenAges = slices.Clone(room.ChildrenAges)
+	slices.Sort(room.ChildrenAges)
+	room.Currency = strings.ToUpper(strings.TrimSpace(room.Currency))
 	room.SourceRefs = sortedSourceRefs(room.SourceRefs)
 	// Every supplied term participates: same price is not proof of the same
 	// room/rate, and Source is distinct from the seller in Provider.
@@ -310,8 +323,8 @@ func IsPostcode(s string) bool {
 // price. A row without a headline price keeps the sources it has: they still
 // say where the hotel was found.
 func buildSources(h HotelResult) []PriceSource {
-	if len(h.Sources) > 0 {
-		out := ClonePriceSources(h.Sources)
+	out := ClonePriceSources(h.Sources)
+	if len(out) > 0 {
 		if len(out) == 1 && out[0].Price == h.Price && strings.EqualFold(out[0].Currency, h.Currency) {
 			if out[0].BookingURL == "" {
 				out[0].BookingURL = h.BookingURL
@@ -319,22 +332,35 @@ func buildSources(h HotelResult) []PriceSource {
 			if out[0].PriceBasis == "" {
 				out[0].PriceBasis = h.PriceBasis
 			}
+			if out[0].NightlyPrice == 0 && out[0].TotalPrice == 0 && (out[0].PriceScope == "" || out[0].PriceScope == h.PriceScope) {
+				out[0].NightlyPrice, out[0].TotalPrice = h.NightlyPrice, h.TotalPrice
+				out[0].PriceScope, out[0].PriceDerived = h.PriceScope, h.PriceDerived
+			}
 			if out[0].PriceConfidence == "" {
 				out[0].PriceConfidence = h.PriceConfidence
 			}
-			out[0].SourceRefs = MergeSourceRefs(out[0].SourceRefs, h.SourceRefs)
 		}
-		return deduplicateSources(out)
+		// Property-level refs belong on the property. Never attach all other
+		// sellers' refs to a lone quote when a merged row is searched again.
+		for i := range out {
+			for _, ref := range h.SourceRefs {
+				if ref.Source == out[i].Provider && ref.ID != "" && ref.Kind == "" && ref.Namespace != "search_name" {
+					out[i].SourceRefs = MergeSourceRefs(out[i].SourceRefs, []SourceRef{ref})
+				}
+			}
+		}
+	} else if h.Price > 0 {
+		out = []PriceSource{{
+			Provider: h.HeadlineProvider, Price: h.Price, Currency: h.Currency,
+			NightlyPrice: h.NightlyPrice, TotalPrice: h.TotalPrice, PriceScope: h.PriceScope, PriceDerived: h.PriceDerived,
+			BookingURL: h.BookingURL, PriceBasis: h.PriceBasis,
+			PriceConfidence: h.PriceConfidence, RetrievedAt: h.RetrievedAt,
+			Freshness: h.Freshness, SourceRefs: MergeSourceRefs(h.SourceRefs),
+		}}
 	}
-	if h.Price == 0 {
-		return nil
-	}
-	return []PriceSource{{
-		Provider: "unknown", Price: h.Price, Currency: h.Currency,
-		BookingURL: h.BookingURL, PriceBasis: h.PriceBasis,
-		PriceConfidence: h.PriceConfidence, RetrievedAt: h.RetrievedAt,
-		Freshness: h.Freshness, SourceRefs: MergeSourceRefs(h.SourceRefs),
-	}}
+	// Normalize the same defaults before comparing raw and previously
+	// finalized rows. A missing retrieval time stays missing until finalize.
+	return deduplicateSources(finalizePriceSources(out, time.Time{}))
 }
 
 // brandSuffixes are hotel chain brand suffixes that different providers

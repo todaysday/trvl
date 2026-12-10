@@ -55,10 +55,16 @@ func sortRoomsByBookability(rooms []RoomType) {
 		if ri != rj {
 			return ri < rj
 		}
-		pi, pj := roomEffectivePrice(rooms[i]), roomEffectivePrice(rooms[j])
+		pi, pj := rooms[i].NightlyPrice, rooms[j].NightlyPrice
+		if pi <= 0 && pj <= 0 {
+			pi, pj = roomEffectivePrice(rooms[i]), roomEffectivePrice(rooms[j])
+		}
 		// A usable price (>0) always leads a missing one within the same tier.
 		if (pi > 0) != (pj > 0) {
 			return pi > 0
+		}
+		if rooms[i].Currency != rooms[j].Currency {
+			return rooms[i].Currency < rooms[j].Currency
 		}
 		return pi < pj
 	})
@@ -164,10 +170,12 @@ func hotelRoomsToRoomTypes(rooms []models.Room, defaultCurrency string) []RoomTy
 			currency = defaultCurrency
 		}
 		rt := RoomType{
-			Name:               r.Name,
-			Price:              r.Price,
-			NightlyPrice:       r.NightlyPrice,
-			TotalPrice:         r.TotalPrice,
+			Name:         r.Name,
+			Price:        r.Price,
+			NightlyPrice: r.NightlyPrice,
+			TotalPrice:   r.TotalPrice,
+			PriceBasis:   r.PriceBasis, PriceConfidence: r.PriceConfidence, PriceDerived: r.PriceDerived, PriceScope: r.PriceScope,
+			InventoryOptions: r.Clone().InventoryOptions, SourceRefs: append([]models.SourceRef(nil), r.SourceRefs...),
 			TaxesAndFees:       r.TaxesAndFees,
 			TaxesFeesIncluded:  r.TaxesFeesIncluded,
 			Currency:           currency,
@@ -358,12 +366,11 @@ func trySearchPageFallback(ctx context.Context, opts RoomSearchOptions, google *
 
 	// Try multiple location candidates extracted from the hint (e.g.
 	// "Hotel Lutetia, Paris" yields ["Paris", "Hotel Lutetia Paris"]).
-	client := DefaultClient()
 	var result *models.HotelSearchResult
 	var resultCall googleCall
 	for _, cand := range locationCandidates(opts.Location, opts.LocationKind) {
 		searchOpts.Scope = cand.scope
-		r, call, err := searchHotelsCall(ctx, client, cand.query, searchOpts)
+		r, call, err := googleFallbackSearch(ctx, cand.query, searchOpts)
 		if err == nil && len(r.Hotels) > 0 {
 			result, resultCall = r, call
 			break
@@ -420,10 +427,16 @@ func searchPageRooms(hotel *models.HotelResult, defaultCurrency string) []RoomTy
 		if currency == "" {
 			currency = defaultCurrency
 		}
+		nightly := hotel.NightlyPrice
+		if nightly == 0 && (hotel.PriceBasis == "" || hotel.PriceBasis == models.PriceBasisRoomNightly) {
+			nightly = hotel.Price
+		}
 		rooms = append(rooms, RoomType{
-			Name:            "Standard Room",
-			Price:           hotel.Price,
-			NightlyPrice:    hotel.Price,
+			Name:         "Standard Room",
+			Price:        hotel.Price,
+			NightlyPrice: nightly, TotalPrice: hotel.TotalPrice,
+			PriceBasis: hotel.PriceBasis, PriceConfidence: hotel.PriceConfidence,
+			PriceDerived: hotel.PriceDerived, PriceScope: hotel.PriceScope,
 			Currency:        currency,
 			Provider:        providerFromSources(hotel),
 			ProviderURL:     hotel.BookingURL,
@@ -456,15 +469,19 @@ func searchPageRooms(hotel *models.HotelResult, defaultCurrency string) []RoomTy
 				currency = defaultCurrency
 			}
 			match := models.RoomInventoryMatchPropertyLevelOnly
-			nightly := 0.0
+			nightly := src.NightlyPrice
 			if i == cheapestIdx {
 				match = models.RoomInventoryMatchSimilar
-				nightly = src.Price
+				if nightly == 0 && (src.PriceBasis == "" || src.PriceBasis == models.PriceBasisRoomNightly) {
+					nightly = src.Price
+				}
 			}
 			rooms = append(rooms, RoomType{
-				Name:            "Standard Room",
-				Price:           src.Price,
-				NightlyPrice:    nightly,
+				Name:         "Standard Room",
+				Price:        src.Price,
+				NightlyPrice: nightly, TotalPrice: src.TotalPrice,
+				PriceBasis: src.PriceBasis, PriceConfidence: src.PriceConfidence,
+				PriceDerived: src.PriceDerived, PriceScope: src.PriceScope,
 				Currency:        currency,
 				Provider:        src.Provider,
 				ProviderURL:     src.BookingURL,
@@ -656,7 +673,11 @@ func hasVerifiedRoom(rooms []RoomType) bool {
 	for _, r := range rooms {
 		// The room's own quote must be able to headline too: a verified stay
 		// total with no nightly amount is no reason to skip the fallbacks.
-		if verifiedHeadline(roomInventoryQuote(r)) {
+		quote := roomInventoryQuote(r)
+		// A supplier can expose its confirmed stay total as the display
+		// price too. It is safe to skip the paid lookup without treating
+		// that same number as a nightly rate.
+		if verifiedHeadline(quote) || quote.PriceConfidence == models.PriceConfidenceVerified && r.TotalPrice > 0 && r.Price == r.TotalPrice && r.PriceDerived != "total_price" {
 			return true
 		}
 		// A merged room keeps another seller's verified quote here; it
@@ -686,19 +707,33 @@ func roomInventoryQuote(room RoomType) models.RoomInventoryQuote {
 	if confidence == models.RoomInventoryMatchPropertyLevelOnly {
 		priceBasis = models.PriceBasisLeadIn
 		priceConfidence = models.PriceConfidenceUnverified
-	} else if room.TotalPrice > 0 {
+	} else if room.TotalPrice > 0 && room.PriceDerived != "total_price" {
 		priceBasis = models.PriceBasisRoomTotal
 		if room.TaxesFeesIncluded != nil && *room.TaxesFeesIncluded {
 			priceBasis = models.PriceBasisTaxInclusiveTotal
 			priceConfidence = models.PriceConfidenceVerified
 		}
 	}
-	nightly := room.NightlyPrice
-	total := room.TotalPrice
-	// Price is the nightly figure when no nightly rate is set, as the room
-	// headline and roomNightlyPrice (mcp) read it, also beside a stay total.
-	// A property-level lead-in beside a total is not a nightly rate.
-	if nightly == 0 && (total == 0 || confidence != models.RoomInventoryMatchPropertyLevelOnly) {
+	nightly, total := room.NightlyPrice, room.TotalPrice
+	if room.PriceBasis != "" {
+		priceBasis = room.PriceBasis
+	}
+	if room.PriceConfidence != "" && confidence != models.RoomInventoryMatchPropertyLevelOnly {
+		priceConfidence = room.PriceConfidence
+	}
+	if nightly == 0 && total == 0 {
+		switch room.PriceBasis {
+		case models.PriceBasisRoomTotal, models.PriceBasisTaxInclusiveTotal:
+			total = room.Price
+		case models.PriceBasisRoomNightly:
+			nightly = room.Price
+		case "":
+			if confidence != models.RoomInventoryMatchPropertyLevelOnly {
+				nightly = room.Price
+			}
+		}
+	} else if nightly == 0 && total > 0 && room.Price > 0 && room.Price != total && room.PriceBasis == "" && confidence != models.RoomInventoryMatchPropertyLevelOnly {
+		// Legacy suppliers may give a separate nightly display next to a total.
 		nightly = room.Price
 	}
 	return models.RoomInventoryQuote{
@@ -721,5 +756,6 @@ func roomInventoryQuote(room RoomType) models.RoomInventoryQuote {
 		BreakfastIncluded:  room.BreakfastIncluded,
 		PriceBasis:         priceBasis,
 		PriceConfidence:    priceConfidence,
+		PriceScope:         room.PriceScope, PriceDerived: room.PriceDerived,
 	}
 }

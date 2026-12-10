@@ -6,7 +6,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/MikkoParkkola/trvl/internal/batchexec"
 	"github.com/MikkoParkkola/trvl/internal/flights"
 	"github.com/MikkoParkkola/trvl/internal/models"
 )
@@ -92,7 +91,7 @@ func backToBackLivePrices(ctx context.Context, in DetectorInput) ([]Hack, bool) 
 		return nil, false
 	}
 
-	client := batchexec.NewClient()
+	client := flights.DefaultClient()
 
 	var (
 		owOutResult, owRetResult     *models.FlightSearchResult

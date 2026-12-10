@@ -36,12 +36,8 @@ func TestOptimizeMultiCity_TwoCities_LiveAPI(t *testing.T) {
 	}
 }
 
-// TestOptimizeMultiCity_TwoCities_NoNetworkFallback runs OptimizeMultiCity with
-// 2 cities without network. fetchCheapestPriceWithClient will return price=9999
-// for all legs, then optimizeRoute is called and exercises the `continue` branch.
+// A failed lookup must never be added to a fare or inflate savings.
 func TestOptimizeMultiCity_TwoCities_NoNetworkFallback(t *testing.T) {
-	// A cancelled context makes every leg search fail without a network call
-	// (MIK-8107); each leg falls back to the 9999 placeholder price.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	result, err := OptimizeMultiCity(ctx, "HEL", []string{"AMS", "CDG"}, MultiCityOptions{
@@ -50,7 +46,20 @@ func TestOptimizeMultiCity_TwoCities_NoNetworkFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.Permutations != 2 || len(result.Segments) != 3 || result.TotalCost != 29997 {
-		t.Errorf("permutations=%d segments=%d total=%v, want 2 / 3 / 29997", result.Permutations, len(result.Segments), result.TotalCost)
+	if result.Permutations != 2 || result.Success || result.TotalCost != 0 || len(result.Segments) != 0 || result.Error == "" {
+		t.Fatalf("fabricated a fare for a cancelled request: %+v", result)
+	}
+}
+
+func TestOptimizeRouteRejectsMixedAndIncompletePrices(t *testing.T) {
+	prices := map[string]float64{"H->A": 1, "A->B": 2, "B->H": 3, "H->B": 80, "B->A": 60, "A->H": 110}
+	codes := map[string]string{"H->A": "USD", "A->B": "EUR", "B->H": "USD", "H->B": "USD", "B->A": "USD", "A->H": "USD"}
+	for i := 0; i < 2; i++ {
+		got := optimizeRoute("H", []string{"A", "B"}, prices, codes)
+		if !got.Success || got.TotalCost != 250 || got.WorstCost != 250 || got.Savings != 0 || got.Currency != "USD" {
+			t.Fatalf("invalid comparison: %+v", got)
+		}
+		codes["A->B"] = "USD"
+		delete(prices, "A->B")
 	}
 }

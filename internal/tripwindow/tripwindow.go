@@ -354,20 +354,9 @@ func cheapestHotel(ctx context.Context, dest, checkIn, checkOut string, nights i
 		return 0, "", ""
 	}
 
-	// ponytail: min-by-raw-price can pick a cheaper foreign hotel over a pricier
-	// local one across mixed currencies; the caller normalizes the chosen price to
-	// EUR, so the total stays honest, but cross-currency hotel *selection* is a
-	// follow-up (compare by ComparablePrice cohort like pricefeed.CheapestHotel).
-	cheapest := filtered[0]
-	for _, h := range filtered[1:] {
-		if h.Price > 0 && h.Price < cheapest.Price {
-			cheapest = h
-		}
-	}
-	if cheapest.Price <= 0 {
-		return 0, "", ""
-	}
-	return cheapest.Price * float64(nights), cheapest.Name, cheapest.Currency
+	cheapest := models.CheapestHotelStay(filtered, nights, "")
+	_, total := cheapest.StayPrices(nights)
+	return total, cheapest.Name, cheapest.Currency
 }
 
 // cheapestFlightWithBudget returns the cheapest round-trip price and currency

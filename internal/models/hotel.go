@@ -1,6 +1,7 @@
 package models
 
 import (
+	"slices"
 	"strings"
 	"time"
 )
@@ -42,6 +43,14 @@ type PriceSource struct {
 	Price    float64 `json:"price"`
 	MaxPrice float64 `json:"max_price,omitempty"` // highest room/block price (when available)
 	Currency string  `json:"currency"`
+	// These amounts preserve the provider's currency and party scope. Only a
+	// known unit and a dated stay justify computing the other amount.
+	NightlyPrice float64 `json:"nightly_price,omitempty"`
+	TotalPrice   float64 `json:"total_price,omitempty"`
+	PriceScope   string  `json:"price_scope,omitempty"`   // entire_party, per_room, per_person
+	PriceDerived string  `json:"price_derived,omitempty"` // nightly_price or total_price
+
+	hotelQuantity int // selected quantity for a hotel search, never serialized
 	// Provenance classifies Price for ground sources (live|estimated|unavailable).
 	Provenance PriceProvenance `json:"price_provenance,omitempty"`
 	// ComparablePrice is Price converted into ComparableCurrency, retaining
@@ -111,6 +120,8 @@ type Room struct {
 	Price             float64 `json:"price,omitempty"` // price for this room type (for the searched guest count)
 	NightlyPrice      float64 `json:"nightly_price,omitempty"`
 	TotalPrice        float64 `json:"total_price,omitempty"`
+	PriceScope        string  `json:"price_scope,omitempty"`
+	PriceDerived      string  `json:"price_derived,omitempty"`
 	TaxesAndFees      float64 `json:"taxes_and_fees,omitempty"`
 	TaxesFeesIncluded *bool   `json:"taxes_fees_included,omitempty"`
 	Currency          string  `json:"currency,omitempty"`
@@ -156,6 +167,13 @@ type HotelResult struct {
 	Stars         int                  `json:"stars"`
 	Price         float64              `json:"price"` // Headline price: the most trusted source quote (see HeadlineProvider)
 	Currency      string               `json:"currency"`
+	// These amounts preserve the provider's currency and party scope. Only a
+	// known unit and a dated stay justify computing the other amount.
+	NightlyPrice float64 `json:"nightly_price,omitempty"`
+	TotalPrice   float64 `json:"total_price,omitempty"`
+	PriceScope   string  `json:"price_scope,omitempty"`   // entire_party, per_room, per_person
+	PriceDerived string  `json:"price_derived,omitempty"` // nightly_price or total_price
+
 	// ComparablePrice is the headline price converted to a common target currency
 	// for cross-currency ranking and Min/MaxPrice filtering (and PriceForRanking).
 	// 0 means the price could not be converted (incomparable across currencies).
@@ -320,6 +338,15 @@ type HotelPriceResult struct {
 func (h HotelResult) PriceForRanking() float64 {
 	if h.PerNightKey > 0 {
 		return h.PerNightKey
+	}
+	if slices.Contains(h.PriceWarnings, PriceWarningUnknownHotelUnit) {
+		return 0
+	}
+	if h.NightlyPrice > 0 && h.Price > 0 {
+		if h.ComparablePrice > 0 {
+			return h.NightlyPrice * (h.ComparablePrice / h.Price)
+		}
+		return h.NightlyPrice
 	}
 	if h.ComparablePrice > 0 {
 		return h.ComparablePrice

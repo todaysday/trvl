@@ -274,10 +274,6 @@ func SearchDeutscheBahn(ctx context.Context, from, to, date, currency string) ([
 		return nil, fmt.Errorf("no DB station for %q: %w", to, models.ErrNotApplicable)
 	}
 
-	if currency == "" {
-		currency = "EUR"
-	}
-
 	// Parse the date and set departure to morning (06:00 local time).
 	when, err := models.ParseDate(date)
 	if err != nil {
@@ -443,7 +439,7 @@ func dbNoFaresNotice(verbindungen []dbVerbindung) *models.ProviderNotice {
 var errDBNoFares = errors.New("db: no journey carries a fare")
 
 // parseDBVerbindungen converts raw DB API connections into GroundRoute models.
-func parseDBVerbindungen(verbindungen []dbVerbindung, fromStation, toStation DBStation, currency string) []models.GroundRoute {
+func parseDBVerbindungen(verbindungen []dbVerbindung, fromStation, toStation DBStation, _ string) []models.GroundRoute {
 	var routes []models.GroundRoute
 	for _, v := range verbindungen {
 		// The response may nest the journey under .verbindung or directly.
@@ -457,7 +453,9 @@ func parseDBVerbindungen(verbindungen []dbVerbindung, fromStation, toStation DBS
 
 		// Extract price from angebote.preise.gesamt.ab (primary) or top-level fallbacks.
 		price := 0.0
-		priceCurrency := strings.ToUpper(currency)
+		// The DB endpoint has no currency selector. A missing Waehrung
+		// cannot inherit the currency requested from other providers.
+		priceCurrency := ""
 		if v.Angebote != nil && v.Angebote.Preise != nil && v.Angebote.Preise.Gesamt != nil && v.Angebote.Preise.Gesamt.Ab != nil && v.Angebote.Preise.Gesamt.Ab.Betrag > 0 {
 			price = v.Angebote.Preise.Gesamt.Ab.Betrag
 			if v.Angebote.Preise.Gesamt.Ab.Waehrung != "" {
@@ -466,12 +464,12 @@ func parseDBVerbindungen(verbindungen []dbVerbindung, fromStation, toStation DBS
 		} else if v.AngebotsPreis != nil && v.AngebotsPreis.Betrag > 0 {
 			price = v.AngebotsPreis.Betrag
 			if v.AngebotsPreis.Waehrung != "" {
-				priceCurrency = v.AngebotsPreis.Waehrung
+				priceCurrency = strings.ToUpper(v.AngebotsPreis.Waehrung)
 			}
 		} else if v.AbPreis != nil && v.AbPreis.Betrag > 0 {
 			price = v.AbPreis.Betrag
 			if v.AbPreis.Waehrung != "" {
-				priceCurrency = v.AbPreis.Waehrung
+				priceCurrency = strings.ToUpper(v.AbPreis.Waehrung)
 			}
 		}
 

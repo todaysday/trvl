@@ -340,22 +340,19 @@ func appendAccommodationSearchAmenity(value any, amenity string) any {
 	}
 }
 
-func relaxAccommodationDiscoveryFilters(req hotelSearchRequest) hotelSearchRequest {
-	// For need-first accommodation search, amenities must be judged against the
-	// returned room/apartment evidence. Keeping them as broad hotel-search
-	// post-filters drops providers that lack amenity metadata before we can
-	// return a criteria_rejected offer with explicit missing/unknown fields.
-	req.Options.Amenities = nil
-	return req
-}
-
 func accommodationCandidateFromHotel(hotel models.HotelResult) accommodationCandidate {
 	return accommodationCandidate{
-		Name:            hotel.Name,
-		HotelID:         hotel.HotelID,
-		Rating:          hotel.Rating,
-		ReviewCount:     hotel.ReviewCount,
-		Stars:           hotel.Stars,
+		Sources:             append([]models.PriceSource(nil), hotel.Sources...),
+		UnverifiedAmenities: append([]string(nil), hotel.UnverifiedAmenities...),
+		SourceRefs:          append([]models.SourceRef(nil), hotel.SourceRefs...),
+		HeadlineProvider:    hotel.HeadlineProvider,
+		Name:                hotel.Name,
+		HotelID:             hotel.HotelID,
+		Rating:              hotel.Rating,
+		ReviewCount:         hotel.ReviewCount,
+		Stars:               hotel.Stars,
+		NightlyPrice:        hotel.NightlyPrice, TotalPrice: hotel.TotalPrice,
+		PriceScope: hotel.PriceScope, PriceDerived: hotel.PriceDerived,
 		LeadInPrice:     hotel.Price,
 		Currency:        hotel.Currency,
 		Address:         hotel.Address,
@@ -384,7 +381,7 @@ func accommodationCandidateLimit(requested, available int) int {
 	return requested
 }
 
-func selectAccommodationCandidateHotels(hotels []models.HotelResult, limit int, need models.AccommodationNeed) []models.HotelResult {
+func selectAccommodationCandidateHotels(hotels []models.HotelResult, limit int, need models.AccommodationNeed, order ...string) []models.HotelResult {
 	if limit <= 0 || len(hotels) == 0 {
 		return nil
 	}
@@ -403,18 +400,32 @@ func selectAccommodationCandidateHotels(hotels []models.HotelResult, limit int, 
 	if len(candidates) == 0 {
 		return nil
 	}
-	sort.SliceStable(candidates, func(i, j int) bool {
-		leftScore := accommodationVerificationCandidateScore(candidates[i], need)
-		rightScore := accommodationVerificationCandidateScore(candidates[j], need)
-		if leftScore != rightScore {
-			return leftScore > rightScore
-		}
-		leftPrice, rightPrice := candidates[i].Price, candidates[j].Price
-		if leftPrice > 0 && rightPrice > 0 && leftPrice != rightPrice {
-			return leftPrice < rightPrice
-		}
-		return false
-	})
+	// The discovery pipeline already applied the requested order to all
+	// deduplicated properties. Re-score only for the implicit verification mode.
+	if len(order) == 0 || order[0] == "" {
+		sort.SliceStable(candidates, func(i, j int) bool {
+			leftScore := accommodationVerificationCandidateScore(candidates[i], need)
+			rightScore := accommodationVerificationCandidateScore(candidates[j], need)
+			if leftScore != rightScore {
+				return leftScore > rightScore
+			}
+			left, right := candidates[i], candidates[j]
+			if left.ComparablePrice > 0 != (right.ComparablePrice > 0) {
+				return left.ComparablePrice > 0
+			}
+			if left.ComparablePrice <= 0 && !strings.EqualFold(left.Currency, right.Currency) {
+				return strings.ToUpper(left.Currency) < strings.ToUpper(right.Currency)
+			}
+			leftPrice, rightPrice := left.PriceForRanking(), right.PriceForRanking()
+			if (leftPrice > 0) != (rightPrice > 0) {
+				return leftPrice > 0
+			}
+			if leftPrice > 0 && rightPrice > 0 && leftPrice != rightPrice {
+				return leftPrice < rightPrice
+			}
+			return false
+		})
+	}
 	if limit > len(candidates) {
 		limit = len(candidates)
 	}
@@ -574,6 +585,57 @@ func accommodationOfferLimit(requested int) int {
 	return requested
 }
 
+// sortSearchOffers keeps provider ranking through verification for property
+// sorts, and replaces discovery estimates with actual offer prices for price
+// sorts. Currency normalization has already run on each offer.
+func sortSearchOffers(offers []models.AccommodationOffer, candidates []models.HotelResult, order string, need models.AccommodationNeed) {
+	sortAccommodationOffers(offers)
+	if order == "" {
+		return
+	}
+	if order != "price" && order != "expensive" {
+		positions := make(map[[2]string]int, len(candidates))
+		for i, hotel := range candidates {
+			positions[[2]string{hotel.HotelID, hotel.Name}] = i + 1
+		}
+		sort.SliceStable(offers, func(i, j int) bool {
+			a, b := offers[i], offers[j]
+			left := positions[[2]string{a.PropertyID, a.PropertyName}]
+			right := positions[[2]string{b.PropertyID, b.PropertyName}]
+			return left > 0 && (right == 0 || left < right)
+		})
+		return
+	}
+	nights := float64(stayNights(need.CheckIn, need.CheckOut))
+	amount := func(o models.AccommodationOffer) float64 {
+		if o.TotalPrice > 0 {
+			return o.TotalPrice
+		}
+		return o.NightlyPrice * nights
+	}
+	sort.SliceStable(offers, func(i, j int) bool {
+		a, b := offers[i], offers[j]
+		left, right := amount(a), amount(b)
+		if left <= 0 || right <= 0 {
+			return left > 0
+		}
+		ac, bc := strings.ToUpper(a.Currency), strings.ToUpper(b.Currency)
+		if ac != bc {
+			if ac == "" || bc == "" {
+				return ac != ""
+			}
+			if ac == need.Currency || bc == need.Currency {
+				return ac == need.Currency
+			}
+			return ac < bc
+		}
+		if order == "expensive" {
+			return left > right
+		}
+		return left < right
+	})
+}
+
 func sortAccommodationOffers(offers []models.AccommodationOffer) {
 	sort.SliceStable(offers, func(i, j int) bool {
 		a, b := offers[i], offers[j]
@@ -592,7 +654,16 @@ func sortAccommodationOffers(offers []models.AccommodationOffer) {
 		if accommodationBasisRank(a.PriceBasis) != accommodationBasisRank(b.PriceBasis) {
 			return accommodationBasisRank(a.PriceBasis) > accommodationBasisRank(b.PriceBasis)
 		}
+		if !strings.EqualFold(a.Currency, b.Currency) {
+			return strings.ToUpper(a.Currency) < strings.ToUpper(b.Currency)
+		}
+		if (a.TotalPrice > 0) != (b.TotalPrice > 0) {
+			return a.TotalPrice > 0
+		}
 		ap, bp := accommodationComparablePrice(a), accommodationComparablePrice(b)
+		if (ap > 0) != (bp > 0) {
+			return ap > 0
+		}
 		if ap > 0 && bp > 0 && ap != bp {
 			return ap < bp
 		}

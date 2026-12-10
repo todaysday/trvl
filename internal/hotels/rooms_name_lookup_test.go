@@ -111,9 +111,9 @@ func TestSearchHotelByName_NameNeverReachesRentalSites(t *testing.T) {
 	}
 }
 
-// TestSearchHotelByName_CommaCityStillReachesRentalSites (preservation): the
-// city after the comma is a real place, so the rental sites still get it.
-func TestSearchHotelByName_CommaCityStillReachesRentalSites(t *testing.T) {
+// Even when the hint includes a city, a nightly name lookup cannot
+// benefit from a monthly-only rental provider.
+func TestSearchHotelByName_CommaCitySkipsMonthlyOnlySites(t *testing.T) {
 	serveGoogleRecording(t, fakeHotelPageWithPrices(hotelWithPrice{"Hotel Sacher", 300}))
 	paths := countBlueground(t)
 	// The fake page's rows sit at seedGeo's point, inside the city radius.
@@ -123,13 +123,7 @@ func TestSearchHotelByName_CommaCityStillReachesRentalSites(t *testing.T) {
 	if _, err := SearchHotelByName(context.Background(), "Hotel Sacher, Vienna", lookupCheckIn, lookupCheckOut, "USD"); err != nil {
 		t.Fatalf("lookup: %v", err)
 	}
-	got := paths()
-	if len(got) == 0 {
-		t.Fatal("Blueground got no request, want the city search for Vienna")
-	}
-	for _, p := range got {
-		if p != "/furnished-apartments-vienna-at" {
-			t.Fatalf("Blueground paths = %q, want only the Vienna city page", got)
-		}
+	if got := paths(); len(got) != 0 {
+		t.Fatalf("nightly lookup queried Blueground: %q", got)
 	}
 }

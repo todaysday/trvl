@@ -5,6 +5,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 var marketedProviderNames = []string{
@@ -44,11 +46,6 @@ func MarketedProviderCount() int {
 	return len(marketedProviderNames)
 }
 
-// providerAliases are filter names accepted beyond the marketed catalog:
-// providers search launches that are not marketed, the Snap fare search, the
-// API name behind VR, and SNCF, which only reports a blocked row (#884).
-var providerAliases = []string{"distribusion", "rome2rio", "eurostar snap", "digitransit", "sncf"}
-
 // providerCanonical maps an accepted alternative name to the launch id it
 // names, so status rows and cache keys use one id per provider.
 var providerCanonical = map[string]string{"digitransit": "vr"}
@@ -56,8 +53,10 @@ var providerCanonical = map[string]string{"digitransit": "vr"}
 // ValidProviderNames returns every name the provider filter accepts: the
 // launch names in search plus their aliases, sorted.
 func ValidProviderNames() []string {
-	names := append(MarketedProviderNames(), providerAliases...)
-	names = append(names, "virail")
+	names := sources.Valid(sources.Ground)
+	for alias := range providerCanonical {
+		names = append(names, alias)
+	}
 	sort.Strings(names)
 	return names
 }
@@ -109,4 +108,28 @@ func ValidateProviderNames(names []string) ([]string, error) {
 func searchResultBufferCapacity() int {
 	// Eurostar fan-out can emit both regular and snap results in parallel.
 	return MarketedProviderCount() + 1
+}
+
+// ProviderModes reports route types a ground adapter can return. A nil
+// list means unclassified, so newly added adapters remain eligible.
+func ProviderModes(name string) []string {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "tallink", "vikingline", "eckeroline", "finnlines", "stenaline", "dfds", "ferryhopper":
+		return []string{"ferry"}
+	case "eurostar", "eurostar snap", "db", "oebb", "ns", "vr", "digitransit", "sncf", "renfe", "trenitalia", "italo", "european_sleeper", "snalltaget":
+		return []string{"train"}
+	case "flixbus", "regiojet", "trainline":
+		return []string{"bus", "train", "mixed"}
+	case "distribusion":
+		return []string{"bus", "train", "ferry", "mixed"}
+	case "swiss_transport", "transitous":
+		return []string{"bus", "train", "ferry", "mixed", "tram", "transit"}
+	case "rome2rio":
+		return []string{"bus", "train", "ferry", "mixed", "tram", "drive", "rideshare", "subway", "taxi", "walk"}
+	case "virail":
+		return []string{"bus", "train", "ferry", "mixed", "carpool"}
+	case "12go":
+		return []string{"bus", "train", "ferry", "mixed", "van", "taxi", "charter", "transfer"}
+	}
+	return nil
 }

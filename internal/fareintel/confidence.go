@@ -23,6 +23,7 @@ import (
 
 	"github.com/MikkoParkkola/trvl/internal/dealquality"
 	"github.com/MikkoParkkola/trvl/internal/models"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 	"github.com/MikkoParkkola/trvl/internal/watch"
 )
 
@@ -297,26 +298,49 @@ func basisFor(c models.Confidence) string {
 	return fmt.Sprintf("%d%% likely bookable — %s", c.Percent(), strings.Join(parts, ", "))
 }
 
-// distinctSourceCount counts unique source providers, including the headline
-// provider when sources are absent or do not list it.
-func distinctSourceCount(sources []models.PriceSource, headline string) int {
-	seen := map[string]struct{}{}
-	for _, s := range sources {
-		// An estimated or unavailable ground source is not a quote, so it never
-		// corroborates; sources without a provenance (flights, hotels) count.
-		if s.Provenance != "" && s.Provenance != models.PriceLive {
+// distinctSourceCount counts independent live quotes: each acquisition
+// family and each seller may corroborate a fare at most once. When only a
+// headline exists it is the sole observation.
+func distinctSourceCount(quotes []models.PriceSource, headline string) int {
+	if len(quotes) == 0 && sources.Family(headline) != "" {
+		return 1
+	}
+	edges := make(map[string][]string)
+	for _, q := range quotes {
+		if q.Price <= 0 || q.Provenance != "" && q.Provenance != models.PriceLive || q.MatchesRequest != nil && !*q.MatchesRequest {
 			continue
 		}
-		id := strings.ToLower(strings.TrimSpace(s.Provider))
-		if id == "" {
+		channel := sources.Family(q.Provider)
+		if channel == "" {
 			continue
 		}
-		seen[id] = struct{}{}
+		seller := sources.Family(q.Seller)
+		if seller == "" {
+			seller = channel
+		}
+		edges[channel] = append(edges[channel], seller)
 	}
-	if h := strings.ToLower(strings.TrimSpace(headline)); h != "" {
-		seen[h] = struct{}{}
+	// Find a maximum matching. A channel with several sellers can give up
+	// its current seller to a channel that has no alternative.
+	assigned := make(map[string]string)
+	var match func(string, map[string]bool) bool
+	match = func(channel string, visited map[string]bool) bool {
+		for _, seller := range edges[channel] {
+			if visited[seller] {
+				continue
+			}
+			visited[seller] = true
+			if other := assigned[seller]; other == "" || match(other, visited) {
+				assigned[seller] = channel
+				return true
+			}
+		}
+		return false
 	}
-	return len(seen)
+	for channel := range edges {
+		match(channel, make(map[string]bool))
+	}
+	return len(assigned)
 }
 
 // freshestSourceTime returns the most recent non-zero RetrievedAt across sources.

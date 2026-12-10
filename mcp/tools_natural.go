@@ -105,7 +105,7 @@ func dispatchNatural(ctx context.Context, p naturalSearchParams, originalQuery s
 		if p.MaxBudget > 0 {
 			hotelArgs["max_price"] = p.MaxBudget
 		}
-		return handleSearchHotels(ctx, hotelArgs, elicit, sampling, progress)
+		return handleSearchHotels(ctx, searchRequestArgs("search_hotels", hotelArgs), elicit, sampling, progress)
 
 	case "flight":
 		if p.Origin == "" || p.Destination == "" || p.Date == "" {
@@ -119,7 +119,7 @@ func dispatchNatural(ctx context.Context, p naturalSearchParams, originalQuery s
 		if p.ReturnDate != "" {
 			flightArgs["return_date"] = p.ReturnDate
 		}
-		return handleSearchFlights(ctx, flightArgs, elicit, sampling, progress)
+		return handleSearchFlights(ctx, searchRequestArgs("search_flights", flightArgs), elicit, sampling, progress)
 
 	case "route":
 		if p.Origin == "" || p.Destination == "" || p.Date == "" {
@@ -145,7 +145,7 @@ func dispatchNatural(ctx context.Context, p naturalSearchParams, originalQuery s
 				routeArgs["avoid"] = "flight"
 			}
 		}
-		return handleSearchRoute(ctx, routeArgs, elicit, sampling, progress)
+		return handleSearchRoute(ctx, searchRequestArgs("search_route", routeArgs), elicit, sampling, progress)
 
 	default:
 		// Fallback: return a helpful message describing what we parsed.

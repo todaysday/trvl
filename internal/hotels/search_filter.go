@@ -38,11 +38,20 @@ func GoogleRadiusApplied(capKm float64, statuses []models.ProviderStatus) bool {
 		return false
 	}
 	for _, st := range statuses {
-		if st.ID == "google_hotels" && (st.Status == models.StatusCheckedHit || st.Status == models.StatusCheckedNoHit || partialRefusal(st)) {
+		if st.ID == "google_hotels" && (st.Status == models.StatusCheckedHit || st.Status == models.StatusCheckedNoHit || partialRefusal(st) || st.Status == models.StatusPartial && st.Results > 0) {
 			return true
 		}
 	}
 	return false
+}
+
+// comparableRating converts only a declared five-point scale. Legacy native
+// adapters already return ten-point ratings, including values below five.
+func comparableRating(h models.HotelResult) float64 {
+	if h.RatingScale == 5 {
+		return h.Rating * 2
+	}
+	return h.Rating
 }
 
 // filterHotels applies all post-fetch filters to hotel results.
@@ -86,7 +95,7 @@ func filterHotelsCounted(hotels []models.HotelResult, opts HotelSearchOptions) (
 		// Booking.com, Hostelworld) often lack a Google-scale rating — pass
 		// those through rather than dropping valuable cross-provider results.
 		if opts.MinRating > 0 {
-			if h.Rating > 0 && h.Rating < opts.MinRating {
+			if h.Rating > 0 && comparableRating(h) < opts.MinRating {
 				continue
 			}
 			if h.Rating == 0 && !models.HasExternalProviderSource(h) {
@@ -99,7 +108,7 @@ func filterHotelsCounted(hotels []models.HotelResult, opts HotelSearchOptions) (
 		}
 		// Distance runs last so farther counts only hotels every other filter
 		// passed.
-		if h.Lat != 0 && h.Lon != 0 && opts.CenterLat != 0 {
+		if (h.Lat != 0 || h.Lon != 0) && (opts.CenterLat != 0 || opts.CenterLon != 0) {
 			dist := Haversine(opts.CenterLat, opts.CenterLon, h.Lat, h.Lon)
 			// Hard geo-outlier ceiling: reject hotels >100km from city
 			// center. External providers (Airbnb) sometimes return
@@ -144,20 +153,26 @@ func filterByStars(hotels []models.HotelResult, minStars int) []models.HotelResu
 
 // sortHotels sorts hotel results in-place by the given criteria.
 func sortHotels(hotels []models.HotelResult, sortBy string, centerLat, centerLon float64) {
-	switch strings.ToLower(sortBy) {
-	case "cheapest", "price", "":
+	sortBy = strings.ToLower(strings.TrimSpace(sortBy))
+	switch sortBy {
+	case "cheapest", "":
 		// Sort by price ascending. Hotels with price=0 go to the end.
-		sort.Slice(hotels, func(i, j int) bool {
+		sort.SliceStable(hotels, func(i, j int) bool {
 			return lessPrice(hotels[i], hotels[j])
 		})
-	case "expensive":
-		sort.Slice(hotels, func(i, j int) bool {
+	case "price", "expensive":
+		// Explicit price means monetary order within comparable units. The
+		// legacy cheapest/default ranking still favours verified room prices.
+		sort.SliceStable(hotels, func(i, j int) bool {
 			a, b := hotels[i], hotels[j]
 			if lead, decided := pricedLead(a, b); decided {
 				return lead
 			}
 			if a.Price <= 0 {
 				return a.Name < b.Name
+			}
+			if a.PriceForRanking() <= 0 || b.PriceForRanking() <= 0 {
+				return a.PriceForRanking() > 0
 			}
 			ac, bc := a.ComparablePrice > 0, b.ComparablePrice > 0
 			if ac != bc {
@@ -167,21 +182,30 @@ func sortHotels(hotels []models.HotelResult, sortBy string, centerLat, centerLon
 				return strings.ToUpper(a.Currency) < strings.ToUpper(b.Currency)
 			}
 			if a.PriceForRanking() != b.PriceForRanking() {
-				return a.PriceForRanking() > b.PriceForRanking()
+				if sortBy == "expensive" {
+					return a.PriceForRanking() > b.PriceForRanking()
+				}
+				return a.PriceForRanking() < b.PriceForRanking()
 			}
 			return a.Name < b.Name
 		})
+	case "recommended":
+		// Retain provider ranking within the priced and unpriced groups.
+		sort.SliceStable(hotels, func(i, j int) bool {
+			lead, _ := pricedLead(hotels[i], hotels[j])
+			return lead
+		})
 	case "rating":
 		// Sort by rating descending; priced listings always lead unpriced ones.
-		sort.Slice(hotels, func(i, j int) bool {
+		sort.SliceStable(hotels, func(i, j int) bool {
 			if lead, decided := pricedLead(hotels[i], hotels[j]); decided {
 				return lead
 			}
-			return hotels[i].Rating > hotels[j].Rating
+			return comparableRating(hotels[i]) > comparableRating(hotels[j])
 		})
 	case "stars":
 		// Sort by star rating descending; priced listings always lead.
-		sort.Slice(hotels, func(i, j int) bool {
+		sort.SliceStable(hotels, func(i, j int) bool {
 			if lead, decided := pricedLead(hotels[i], hotels[j]); decided {
 				return lead
 			}
@@ -190,9 +214,14 @@ func sortHotels(hotels []models.HotelResult, sortBy string, centerLat, centerLon
 	case "distance":
 		// Sort by distance from city center ascending; priced listings always lead.
 		if centerLat != 0 || centerLon != 0 {
-			sort.Slice(hotels, func(i, j int) bool {
+			sort.SliceStable(hotels, func(i, j int) bool {
 				if lead, decided := pricedLead(hotels[i], hotels[j]); decided {
 					return lead
+				}
+				left := hotels[i].Lat != 0 || hotels[i].Lon != 0
+				right := hotels[j].Lat != 0 || hotels[j].Lon != 0
+				if left != right {
+					return left
 				}
 				di := Haversine(centerLat, centerLon, hotels[i].Lat, hotels[i].Lon)
 				dj := Haversine(centerLat, centerLon, hotels[j].Lat, hotels[j].Lon)
@@ -300,6 +329,13 @@ func priceBasisRank(basis string) int {
 	}
 }
 
+func hotelRankingBasis(h models.HotelResult) int {
+	if (h.NightlyPrice > 0 || h.PerNightKey > 0) && (h.PriceBasis == models.PriceBasisRoomTotal || h.PriceBasis == models.PriceBasisTaxInclusiveTotal) {
+		return priceBasisRank(models.PriceBasisRoomNightly)
+	}
+	return priceBasisRank(h.PriceBasis)
+}
+
 // lessPrice orders hotels for the "cheapest" sort. It implements a stable,
 // cross-currency honest partition:
 //  1. Hotels with ComparablePrice >0 (successfully normalized) come before the
@@ -320,6 +356,10 @@ func lessPrice(a, b models.HotelResult) bool {
 		return true
 	}
 
+	if a.PriceForRanking() <= 0 || b.PriceForRanking() <= 0 {
+		return a.PriceForRanking() > 0
+	}
+
 	// Partition: comparable (have ComparablePrice) first.
 	ac := a.ComparablePrice > 0
 	bc := b.ComparablePrice > 0
@@ -334,8 +374,7 @@ func lessPrice(a, b models.HotelResult) bool {
 		if ra != rb {
 			return ra > rb
 		}
-		ba := priceBasisRank(a.PriceBasis)
-		bb := priceBasisRank(b.PriceBasis)
+		ba, bb := hotelRankingBasis(a), hotelRankingBasis(b)
 		if ba != bb {
 			return ba > bb
 		}
@@ -356,12 +395,11 @@ func lessPrice(a, b models.HotelResult) bool {
 		if ra != rb {
 			return ra > rb
 		}
-		ba := priceBasisRank(a.PriceBasis)
-		bb := priceBasisRank(b.PriceBasis)
+		ba, bb := hotelRankingBasis(a), hotelRankingBasis(b)
 		if ba != bb {
 			return ba > bb
 		}
-		pa, pb := a.Price, b.Price
+		pa, pb := a.PriceForRanking(), b.PriceForRanking()
 		if pa != pb {
 			return pa < pb
 		}

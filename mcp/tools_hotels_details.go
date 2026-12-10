@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,11 +30,15 @@ type hotelWithDetails struct {
 }
 
 type hotelVerifiedRate struct {
+	Source             string    `json:"source,omitempty"`
+	RateID             string    `json:"rate_id,omitempty"`
 	Provider           string    `json:"provider,omitempty"`
 	RoomName           string    `json:"room_name,omitempty"`
 	Price              float64   `json:"price"`
 	NightlyPrice       float64   `json:"nightly_price,omitempty"`
 	TotalPrice         float64   `json:"total_price,omitempty"`
+	PriceScope         string    `json:"price_scope,omitempty"`
+	PriceDerived       string    `json:"price_derived,omitempty"`
 	TaxesAndFees       float64   `json:"taxes_and_fees,omitempty"`
 	TaxesFeesIncluded  *bool     `json:"taxes_fees_included,omitempty"`
 	Currency           string    `json:"currency"`
@@ -191,9 +196,13 @@ func hotelRoomTypeSchema() map[string]interface{} {
 		"type": "object",
 		"properties": map[string]interface{}{
 			"name":                schemaString(),
-			"price":               schemaNumDesc("Primary display price for backward-compatible clients."),
-			"nightly_price":       schemaNumDesc("Nightly room price when the provider exposes it separately."),
-			"total_price":         schemaNumDesc("Total stay price when the provider exposes it separately."),
+			"price":               schemaNumDesc("Original display price for backward-compatible clients."),
+			"price_basis":         schemaString(),
+			"price_confidence":    schemaString(),
+			"price_scope":         schemaStringDesc("Party covered by these amounts when known. Values include per_room, entire_party and per_person."),
+			"price_derived":       schemaStringDesc("The field estimated from the other price and dated stay length, either nightly_price or total_price. A derived amount does not confirm taxes or checkout terms."),
+			"nightly_price":       schemaNumDesc("Nightly amount or average across the stay in the same currency and scope."),
+			"total_price":         schemaNumDesc("Amount for the dated stay, including estimates marked by price_derived."),
 			"taxes_and_fees":      schemaNumDesc("Tax and fee amount when exposed separately by the provider."),
 			"taxes_fees_included": schemaBoolDesc("Whether taxes and fees are included in the exposed price when known."),
 			"currency":            schemaString(),
@@ -222,11 +231,15 @@ func hotelVerifiedRateSchema() map[string]interface{} {
 	return map[string]interface{}{
 		"type": "object",
 		"properties": map[string]interface{}{
+			"source":              schemaStringDesc("Acquisition channel for the selected rate."),
+			"rate_id":             schemaStringDesc("The seller's opaque rate identifier."),
 			"provider":            schemaString(),
 			"room_name":           schemaString(),
-			"price":               schemaNumDesc("Comparable price used for ranking; total_price when available, otherwise room nightly/display price."),
-			"nightly_price":       schemaNumDesc("Nightly room price when the provider exposes it separately."),
-			"total_price":         schemaNumDesc("Total stay price when the provider exposes it separately."),
+			"price":               schemaNumDesc("Amount in the quoted unit. See nightly_price and total_price for the two views."),
+			"price_scope":         schemaStringDesc("Party covered by these amounts when known. Values include per_room, entire_party and per_person."),
+			"price_derived":       schemaStringDesc("The field estimated from the other price and dated stay length, either nightly_price or total_price. A derived amount does not confirm taxes or checkout terms."),
+			"nightly_price":       schemaNumDesc("Nightly amount or average across the stay in the same currency and scope."),
+			"total_price":         schemaNumDesc("Amount for the dated stay, including estimates marked by price_derived."),
 			"taxes_and_fees":      schemaNumDesc("Tax and fee amount when exposed separately by the provider."),
 			"taxes_fees_included": schemaBoolDesc("Whether taxes and fees are included in the exposed price when known."),
 			"currency":            schemaString(),
@@ -249,11 +262,12 @@ func accommodationOfferSchema() map[string]interface{} {
 	return map[string]interface{}{
 		"type": "object",
 		"properties": map[string]interface{}{
-			"property_name":          schemaString(),
-			"property_id":            schemaString(),
-			"offer_id":               schemaString(),
-			"accommodation_type":     schemaStringDesc("Matched lodging type such as hotel_room, entire_apartment, private_room, shared_room, hostel_bed, or villa."),
-			"room_name":              schemaString(),
+			"property_name":      schemaString(),
+			"property_id":        schemaString(),
+			"offer_id":           schemaString(),
+			"accommodation_type": schemaStringDesc("Matched lodging type such as hotel_room, entire_apartment, private_room, shared_room, hostel_bed, or villa."),
+			"room_name":          schemaString(),
+			"rate_id":            schemaString(), "source": schemaStringDesc("Acquisition channel. The provider field identifies the seller."),
 			"provider":               schemaString(),
 			"provider_url":           schemaString(),
 			"occupancy_adults":       schemaInt(),
@@ -269,6 +283,9 @@ func accommodationOfferSchema() map[string]interface{} {
 			"final_trip_cost_ready":  schemaBoolDesc("Whether total price and tax/fee status are known enough for final trip totals."),
 			"missing_criteria":       schemaStringArrayDesc("Criteria known to be absent from this offer."),
 			"unknown_criteria":       schemaStringArrayDesc("Criteria the provider did not expose, so the offer should not be treated as matching."),
+			"lead_in_price":          schemaNumDesc("Advertised price without a confirmed night or stay unit."),
+			"price_scope":            schemaStringDesc("Party covered by these amounts when known. Values include per_room, entire_party and per_person."),
+			"price_derived":          schemaStringDesc("The field estimated from the other price and dated stay length, either nightly_price or total_price. A derived amount does not confirm taxes or checkout terms."),
 			"nightly_price":          schemaNum(),
 			"total_price":            schemaNum(),
 			"taxes_and_fees":         schemaNum(),
@@ -296,12 +313,16 @@ func roomInventoryQuoteSchema() map[string]interface{} {
 	return map[string]interface{}{
 		"type": "object",
 		"properties": map[string]interface{}{
+			"source":              schemaStringDesc("Acquisition channel. The provider field identifies the seller."),
 			"provider":            schemaString(),
 			"provider_room_name":  schemaString(),
 			"provider_rate_name":  schemaString(),
 			"provider_url":        schemaString(),
 			"rate_id":             schemaString(),
 			"match_confidence":    schemaStringDesc("exact_room_match, similar_room_match, or property_level_only."),
+			"lead_in_price":       schemaNumDesc("Advertised price without a confirmed night or stay unit."),
+			"price_scope":         schemaStringDesc("Party covered by these amounts when known. Values include per_room, entire_party and per_person."),
+			"price_derived":       schemaStringDesc("The field estimated from the other price and dated stay length, either nightly_price or total_price. A derived amount does not confirm taxes or checkout terms."),
 			"nightly_price":       schemaNum(),
 			"total_price":         schemaNum(),
 			"taxes_and_fees":      schemaNum(),
@@ -350,6 +371,7 @@ func handleSearchHotelsWithDetails(ctx context.Context, args map[string]any, eli
 	}
 
 	note := hotelOfferNote(ctx, offerRegistry.Load(), elicit) // #912: ask before searching
+	ctx = hotels.WithHotelSearchCache(ctx)
 	result, err := runHotelSearch(ctx, req)
 	if err != nil {
 		return nil, nil, err
@@ -369,8 +391,8 @@ func handleSearchHotelsWithDetails(ctx context.Context, args map[string]any, eli
 		if nativeID == "" || !nativeHotelDetailsSelected(ctx) {
 			if includeRooms && len(searchInventoryRooms) > 0 {
 				detailed.RoomTypes = searchInventoryRooms
-				detailed.VerifiedRate = verifiedRateFromRooms(hotel, searchInventoryRooms, checkedAt)
 				detailed.AccommodationOffers = accommodationOffersFromRooms(hotel, searchInventoryRooms, need, checkedAt)
+				detailed.VerifiedRate = verifiedRateFromOffers(detailed.AccommodationOffers)
 			} else {
 				detailed.DetailErrors = append(detailed.DetailErrors, hotelDetailError{
 					Scope:   "hotel",
@@ -408,8 +430,8 @@ func handleSearchHotelsWithDetails(ctx context.Context, args map[string]any, eli
 			}
 			if len(searchInventoryRooms) > 0 {
 				detailed.RoomTypes = searchInventoryRooms
-				detailed.VerifiedRate = verifiedRateFromRooms(hotel, searchInventoryRooms, checkedAt)
 				detailed.AccommodationOffers = accommodationOffersFromRooms(hotel, searchInventoryRooms, need, checkedAt)
+				detailed.VerifiedRate = verifiedRateFromOffers(detailed.AccommodationOffers)
 			}
 		}
 		hotelsWithDetails = append(hotelsWithDetails, detailed)
@@ -460,13 +482,34 @@ func roomTypesFromHotelSearchInventory(hotel models.HotelResult, need models.Acc
 }
 
 func roomTypeFromSearchRoom(hotel models.HotelResult, room models.Room, need models.AccommodationNeed, checkedAt time.Time) (hotels.RoomType, bool) {
+	room = room.Clone()
+	room.CompletePriceUnits(need.CheckIn, need.CheckOut)
 	price := firstPositiveFloat(room.Price, room.TotalPrice, room.NightlyPrice)
-	total := room.TotalPrice
-	nightly := room.NightlyPrice
+	total, nightly, lead := room.TotalPrice, room.NightlyPrice, 0.0
 	if total == 0 && nightly == 0 && price > 0 {
-		total = price
+		switch room.PriceBasis {
+		case models.PriceBasisRoomNightly:
+			nightly = price
+		case models.PriceBasisRoomTotal, models.PriceBasisTaxInclusiveTotal:
+			total = price
+		default:
+			lead = price
+		}
+	}
+	if (room.CheckIn != "" && need.CheckIn != "" && room.CheckIn != need.CheckIn) || (room.CheckOut != "" && need.CheckOut != "" && room.CheckOut != need.CheckOut) {
+		return hotels.RoomType{}, false
 	}
 	if price <= 0 || strings.TrimSpace(room.Currency) == "" {
+		// A room can be an unpriced container of dated rates. Keep these
+		// without inventing a headline seller or copying its terms.
+		for _, q := range room.InventoryOptions {
+			if roomInventoryQuotePrice(q) > 0 && strings.TrimSpace(q.Currency) != "" {
+				return hotels.RoomType{Name: firstNonEmpty(room.Name, q.ProviderRoomName, "Accommodation option"),
+					Source: room.Source, SourceRefs: append([]models.SourceRef(nil), room.SourceRefs...),
+					BedType: room.BedType, MaxGuests: room.MaxGuests, SizeM2: room.SizeM2, Description: room.Description,
+					Amenities: append([]string(nil), room.Amenities...), InventoryOptions: models.MergeRoomInventoryQuotes(room.InventoryOptions)}, true
+			}
+		}
 		return hotels.RoomType{}, false
 	}
 	provider, providerURL := searchRoomProviderAndURL(hotel, room)
@@ -482,11 +525,29 @@ func roomTypeFromSearchRoom(hotel models.HotelResult, room models.Room, need mod
 	}
 	matchConfidence := firstNonEmpty(room.MatchConfidence, models.RoomInventoryMatchExact)
 	priceBasis := firstNonEmpty(room.PriceBasis, models.PriceBasisRoomTotal)
+	if room.PriceBasis == "" && nightly > 0 && (total == 0 || room.PriceDerived == "total_price") {
+		priceBasis = models.PriceBasisRoomNightly
+	}
 	priceConfidence := firstNonEmpty(room.PriceConfidence, models.PriceConfidenceRoomLevel)
+	if lead > 0 {
+		priceBasis, priceConfidence = models.PriceBasisLeadIn, models.PriceConfidenceUnverified
+	}
 	occupancyAdults, occupancyChildren := modelRoomOccupancy(room, need)
-	return hotels.RoomType{
+	units := need.Rooms
+	if room.Rooms != nil {
+		units = *room.Rooms
+	}
+	if room.Adults != nil {
+		occupancyAdults = *room.Adults
+	}
+	if room.Adults != nil || room.ChildrenAges != nil {
+		occupancyChildren = append([]int(nil), room.ChildrenAges...)
+	}
+	result := hotels.RoomType{
+		Source:     room.Source,
 		SourceRefs: append([]models.SourceRef(nil), room.SourceRefs...), Name: firstNonEmpty(room.Name, "Accommodation option"),
-		Price:              price,
+		Price:      price,
+		PriceBasis: priceBasis, PriceConfidence: priceConfidence, PriceScope: room.PriceScope, PriceDerived: room.PriceDerived,
 		NightlyPrice:       nightly,
 		TotalPrice:         total,
 		TaxesAndFees:       room.TaxesAndFees,
@@ -507,7 +568,7 @@ func roomTypeFromSearchRoom(hotel models.HotelResult, room models.Room, need mod
 		FreeCancellation:   freeCancellation,
 		Board:              board,
 		BreakfastIncluded:  breakfastIncluded,
-		InventoryOptions: []models.RoomInventoryQuote{{
+		InventoryOptions: []models.RoomInventoryQuote{{Source: room.Source, LeadInPrice: lead,
 			Provider:           provider,
 			ProviderRoomName:   firstNonEmpty(room.Name, "Accommodation option"),
 			ProviderRateName:   room.RatePlanName,
@@ -526,13 +587,31 @@ func roomTypeFromSearchRoom(hotel models.HotelResult, room models.Room, need mod
 			BreakfastIncluded:  breakfastIncluded,
 			OccupancyAdults:    occupancyAdults,
 			OccupancyChildren:  occupancyChildren,
-			Rooms:              need.Rooms,
+			Rooms:              units,
 			PriceBasis:         priceBasis,
-			PriceConfidence:    priceConfidence,
-			CheckedAt:          checkedAt,
-			Freshness:          models.ClassifyFreshness(provider, checkedAt, checkedAt),
+			PriceScope:         room.PriceScope, PriceDerived: room.PriceDerived,
+			PriceConfidence: priceConfidence,
+			CheckedAt:       checkedAt,
+			Freshness:       models.ClassifyFreshness(provider, checkedAt, checkedAt),
 		}},
-	}, true
+	}
+	if len(room.InventoryOptions) > 0 {
+		primary := result.InventoryOptions[0]
+		result.InventoryOptions = room.Clone().InventoryOptions
+		// Native enrichment normally supplies the base rate as an option.
+		// Preserve it when only additional sellers were attached.
+		found := false
+		for _, q := range result.InventoryOptions {
+			if quoteFromRoomSeller(q, result) && !differentQuotedParty(q, primary) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			result.InventoryOptions = append(result.InventoryOptions, primary)
+		}
+	}
+	return result, true
 }
 
 func propertyLevelRoomsFromHotelSources(hotel models.HotelResult, need models.AccommodationNeed, checkedAt time.Time) []hotels.RoomType {
@@ -540,15 +619,44 @@ func propertyLevelRoomsFromHotelSources(hotel models.HotelResult, need models.Ac
 	for _, source := range hotel.Sources {
 		// A monthly rent is not a stay total (#802): it stays on the
 		// basis-labelled property row and never becomes a room total.
-		if source.Price <= 0 || source.PriceBasis == models.PriceBasisMonthly {
+		if source.Price <= 0 || source.PriceBasis == models.PriceBasisMonthly ||
+			source.MatchesRequest != nil && !*source.MatchesRequest ||
+			source.CheckIn != "" && need.CheckIn != "" && source.CheckIn != need.CheckIn ||
+			source.CheckOut != "" && need.CheckOut != "" && source.CheckOut != need.CheckOut {
 			continue
 		}
-		currency := strings.ToUpper(strings.TrimSpace(firstNonEmpty(source.Currency, hotel.Currency)))
+		currency := strings.ToUpper(strings.TrimSpace(source.Currency))
 		if currency == "" {
 			continue
 		}
-		provider := displayInventoryProvider(source.Provider)
-		providerURL := firstNonEmpty(source.BookingURL, hotel.BookingURL)
+		provider := displayInventoryProvider(firstNonEmpty(source.Seller, source.Provider))
+		providerURL := source.BookingURL
+		nightly, total, derived := source.NightlyPrice, source.TotalPrice, source.PriceDerived
+		var lead float64
+		switch source.PriceBasis {
+		case models.PriceBasisRoomNightly:
+			nightly = firstPositiveFloat(nightly, source.Price)
+		case models.PriceBasisRoomTotal, models.PriceBasisTaxInclusiveTotal:
+			total = firstPositiveFloat(total, source.Price)
+		default:
+			lead = source.Price
+		}
+		checkIn, checkOut := need.CheckIn, need.CheckOut
+		if source.CheckIn != "" || source.CheckOut != "" {
+			checkIn, checkOut = source.CheckIn, source.CheckOut
+		}
+		nightly, total, derived = models.CompleteRoomPrices(nightly, total, source.PriceBasis, derived, checkIn, checkOut)
+		adults, units := need.Adults, need.Rooms
+		if source.Adults != nil {
+			adults = *source.Adults
+		}
+		if source.Rooms != nil {
+			units = *source.Rooms
+		}
+		var taxes float64
+		if source.TaxesAndFees != nil {
+			taxes = *source.TaxesAndFees
+		}
 		priceBasis := firstNonEmpty(source.PriceBasis, models.PriceBasisLeadIn)
 		priceConfidence := firstNonEmpty(source.PriceConfidence, models.PriceConfidenceUnverified)
 		sourceCheckedAt := source.RetrievedAt
@@ -556,9 +664,11 @@ func propertyLevelRoomsFromHotelSources(hotel models.HotelResult, need models.Ac
 			sourceCheckedAt = checkedAt
 		}
 		rooms = append(rooms, hotels.RoomType{
-			Name:            "Property lead-in rate",
-			Price:           source.Price,
-			TotalPrice:      source.Price,
+			Name:   "Property lead-in rate",
+			Price:  source.Price,
+			Source: source.Provider, SourceRefs: append([]models.SourceRef(nil), source.SourceRefs...),
+			RateID: source.RateID, NightlyPrice: nightly, TotalPrice: total,
+			PriceDerived: derived, PriceScope: source.PriceScope, PriceBasis: priceBasis, PriceConfidence: priceConfidence,
 			Currency:        currency,
 			Provider:        provider,
 			ProviderURL:     providerURL,
@@ -570,14 +680,20 @@ func propertyLevelRoomsFromHotelSources(hotel models.HotelResult, need models.Ac
 				ProviderRateName: "search result lead-in",
 				ProviderURL:      providerURL,
 				MatchConfidence:  models.RoomInventoryMatchPropertyLevelOnly,
-				TotalPrice:       source.Price,
-				Currency:         currency,
-				OccupancyAdults:  need.Adults,
-				Rooms:            need.Rooms,
-				PriceBasis:       priceBasis,
-				PriceConfidence:  priceConfidence,
-				CheckedAt:        sourceCheckedAt,
-				Freshness:        models.ClassifyFreshness(provider, sourceCheckedAt, checkedAt),
+				Source:           source.Provider, RateID: source.RateID,
+				NightlyPrice: nightly, TotalPrice: total, LeadInPrice: lead,
+				PriceDerived: derived, PriceScope: source.PriceScope,
+				TaxesAndFees: taxes, TaxesFeesIncluded: source.TaxesFeesIncluded,
+				Refundable: source.Refundable, CancellationPolicy: source.CancellationPolicy, Board: source.Board,
+				OccupancyChildren: append([]int(nil), source.ChildrenAges...),
+				Warnings:          append([]string(nil), source.Warnings...),
+				Currency:          currency,
+				OccupancyAdults:   adults,
+				Rooms:             units,
+				PriceBasis:        priceBasis,
+				PriceConfidence:   priceConfidence,
+				CheckedAt:         sourceCheckedAt,
+				Freshness:         models.ClassifyFreshness(provider, sourceCheckedAt, checkedAt),
 			}},
 		})
 	}
@@ -590,10 +706,14 @@ func mergeDetailAndSearchInventoryRooms(detailRooms, searchRooms []hotels.RoomTy
 	}
 	out := make([]hotels.RoomType, 0, len(detailRooms)+len(searchRooms))
 	seen := make(map[string]struct{}, len(detailRooms)+len(searchRooms))
-	for _, room := range append(detailRooms, searchRooms...) {
+	for _, room := range slices.Concat(detailRooms, searchRooms) {
 		// Matching display names and amounts do not prove equal offers:
 		// cancellation, board, occupancy, booking links and source IDs matter.
-		encoded, err := json.Marshal(room)
+		// hotels.RoomType.Source is intentionally absent from its wire JSON.
+		encoded, err := json.Marshal(struct {
+			Channel string
+			Room    hotels.RoomType
+		}{room.Source, room})
 		if err != nil {
 			out = append(out, room)
 			continue
@@ -610,20 +730,26 @@ func mergeDetailAndSearchInventoryRooms(detailRooms, searchRooms []hotels.RoomTy
 
 func searchRoomProviderAndURL(hotel models.HotelResult, room models.Room) (string, string) {
 	provider := strings.TrimSpace(room.Provider)
-	providerURL := strings.TrimSpace(room.ProviderURL)
+	link := strings.TrimSpace(room.ProviderURL)
 	if provider != "" {
-		return displayInventoryProvider(provider), firstNonEmpty(providerURL, hotel.BookingURL)
+		return displayInventoryProvider(provider), link
 	}
-	for _, source := range hotel.Sources {
-		if source.RoomCount > 0 || floatPricesEqual(source.Price, firstPositiveFloat(room.Price, room.TotalPrice, room.NightlyPrice)) {
-			return displayInventoryProvider(source.Provider), firstNonEmpty(providerURL, source.BookingURL, hotel.BookingURL)
+	// A coincidentally equal price is not a seller identifier.
+	var match *models.PriceSource
+	for i := range hotel.Sources {
+		src := &hotel.Sources[i]
+		if room.Source != "" && src.Provider != room.Source || link != "" && src.BookingURL != link {
+			continue
 		}
+		if match != nil {
+			return "Provider", link
+		}
+		match = src
 	}
-	if len(hotel.Sources) > 0 {
-		source := hotel.Sources[0]
-		return displayInventoryProvider(source.Provider), firstNonEmpty(providerURL, source.BookingURL, hotel.BookingURL)
+	if match == nil {
+		return "Provider", link
 	}
-	return "Provider", firstNonEmpty(providerURL, hotel.BookingURL)
+	return displayInventoryProvider(firstNonEmpty(match.Seller, match.Provider)), firstNonEmpty(link, match.BookingURL)
 }
 
 func modelRoomOccupancy(room models.Room, need models.AccommodationNeed) (int, []int) {
@@ -744,8 +870,8 @@ func hotelDetailsSummaryText(result hotelDetailsSearchResponse, location string)
 	freeCancelCount := 0
 	breakfastCount := 0
 	verifiedRateCount := 0
+	leadCount := 0
 	for _, hotel := range result.Hotels {
-		roomCount += len(hotel.RoomTypes)
 		errorCount += len(hotel.DetailErrors)
 		if hotel.VerifiedRate != nil &&
 			hotel.VerifiedRate.PriceBasis != models.PriceBasisLeadIn &&
@@ -753,6 +879,11 @@ func hotelDetailsSummaryText(result hotelDetailsSearchResponse, location string)
 			verifiedRateCount++
 		}
 		for _, room := range hotel.RoomTypes {
+			if room.MatchConfidence == models.RoomInventoryMatchPropertyLevelOnly || room.PriceBasis == models.PriceBasisLeadIn {
+				leadCount++
+				continue
+			}
+			roomCount++
 			if roomHasFreeCancellation(room) {
 				freeCancelCount++
 			}
@@ -763,6 +894,9 @@ func hotelDetailsSummaryText(result hotelDetailsSearchResponse, location string)
 	}
 	if roomCount > 0 {
 		summary += fmt.Sprintf(" Found %d room type%s.", roomCount, pluralSuffix(roomCount))
+	}
+	if leadCount > 0 {
+		summary += fmt.Sprintf(" %d property-level price%s without a confirmed room.", leadCount, pluralSuffix(leadCount))
 	}
 	if verifiedRateCount > 0 {
 		verb := "have"

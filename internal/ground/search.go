@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -113,6 +114,7 @@ func providerEnabled(name string, include, exclude []string) bool {
 // SearchByName searches all providers for ground transport between two cities
 // given by name. Resolves city names to provider-specific IDs automatically.
 func SearchByName(ctx context.Context, from, to, date string, opts SearchOptions) (*models.GroundSearchResult, error) {
+	ctx = WithLocationCache(ctx)
 	var sourceErr error
 	ctx, opts.Sources, sourceErr = sources.Bind(ctx, opts.Sources, sources.Ground)
 	if sourceErr != nil {
@@ -132,6 +134,15 @@ func SearchByName(ctx context.Context, from, to, date string, opts SearchOptions
 	var err error
 	if opts.Providers, err = ValidateProviderNames(opts.Providers); err != nil {
 		return nil, err
+	}
+	for _, provider := range opts.Providers {
+		if !sources.Allows(opts.Sources, provider) {
+			return nil, fmt.Errorf("ground provider %q is outside the requested sources", provider)
+		}
+	}
+	opts.Type = strings.ToLower(strings.TrimSpace(opts.Type))
+	if opts.Type == "all" {
+		opts.Type = ""
 	}
 	if opts.ExcludeProviders, err = ValidateProviderNames(opts.ExcludeProviders); err != nil {
 		return nil, err
@@ -260,6 +271,10 @@ func searchRoundTripByName(ctx context.Context, from, to, date, returnDate strin
 			res.Routes[i].Direction = dir
 			combined.Routes = append(combined.Routes, res.Routes[i])
 		}
+		for _, fare := range res.AlternativeDates {
+			fare.Direction = dir
+			combined.AlternativeDates = append(combined.AlternativeDates, fare)
+		}
 		if res.HackSaving != nil && combined.HackSaving == nil {
 			combined.HackSaving = res.HackSaving
 		}
@@ -323,15 +338,25 @@ func searchByNameCore(ctx context.Context, from, to, date string, opts SearchOpt
 	var wg sync.WaitGroup
 	results := make(chan providerResult, searchResultBufferCapacity())
 
-	useProvider := func(name string) bool {
-		return sources.Allows(opts.Sources, name) && providerEnabled(name, opts.Providers, opts.ExcludeProviders)
-	}
-
 	// Rows for providers asked for by name that were not launched: their route
 	// gate says they do not serve the pair, or a required key is missing.
 	// An unfiltered search lists only the providers it queried.
 	var gated []models.ProviderStatus
 	explicit := len(opts.Providers) > 0 || len(opts.Sources) > 0
+	useProvider := func(name string) bool {
+		if !sources.Allows(opts.Sources, name) || !providerEnabled(name, opts.Providers, opts.ExcludeProviders) {
+			return false
+		}
+		if opts.Type != "" && opts.Type != "all" {
+			if modes := ProviderModes(name); len(modes) > 0 && !slices.Contains(modes, opts.Type) {
+				if explicit {
+					gated = append(gated, models.ProviderStatus{ID: name, Name: name, Status: models.StatusSkipped, Reason: models.ReasonUnsupported, FixHint: "This provider does not cover transport type " + opts.Type})
+				}
+				return false
+			}
+		}
+		return true
+	}
 	notServed := func(name string) {
 		if explicit {
 			gated = append(gated, models.ProviderStatus{ID: name, Name: name, Status: models.StatusSkipped, Reason: models.ReasonRouteNotServed})
@@ -404,14 +429,19 @@ func searchByNameCore(ctx context.Context, from, to, date string, opts SearchOpt
 
 		// Snap fares goroutine — Snap fares are released up to 14 days
 		// before travel and only on specific routes (see eurostarSnapRoutes).
-		// Search today→today+14 so Snap deals surface regardless of the
-		// user's search date.
-		if wantSnap && HasEurostarSnapRoute(from, to) {
-			snapStart := time.Now().Format("2006-01-02")
-			snapEnd := time.Now().AddDate(0, 0, 14).Format("2006-01-02")
+		// Query only if the requested date falls in the sales window.
+		today := time.Now()
+		snapEnd := today.AddDate(0, 0, 14).Format(time.DateOnly)
+		if wantSnap && HasEurostarSnapRoute(from, to) && date >= today.Format(time.DateOnly) && date <= snapEnd {
+			snapStart := date
+			snapEnd = min(endDate, snapEnd)
 			launchProvider(&wg, results, "eurostar snap", func() ([]models.GroundRoute, error) {
 				return SearchEurostar(ctx, from, to, snapStart, snapEnd, opts.Currency, true)
 			})
+		} else if wantSnap && HasEurostarSnapRoute(from, to) {
+			if explicit {
+				gated = append(gated, models.ProviderStatus{ID: "eurostar snap", Name: "eurostar snap", Status: models.StatusSkipped, Reason: models.ReasonUnsupported, FixHint: "Snap covers the next 14 days."})
+			}
 		} else if wantSnap {
 			notServed("eurostar snap")
 		}
@@ -493,7 +523,7 @@ func searchByNameCore(ctx context.Context, from, to, date string, opts SearchOpt
 	// Digitransit (VR Finnish Railways) — only if at least one city has a Finnish station.
 	// vr and digitransit name the same provider: excluding either suppresses it.
 	vrExcluded := !providerEnabled("vr", nil, opts.ExcludeProviders) || !providerEnabled("digitransit", nil, opts.ExcludeProviders)
-	if !vrExcluded && (useProvider("digitransit") || useProvider("vr")) {
+	if !vrExcluded && useProvider("vr") {
 		if HasDigitransitStation(from) || HasDigitransitStation(to) {
 			launchProvider(&wg, results, "vr", func() ([]models.GroundRoute, error) {
 				return SearchDigitransit(ctx, from, to, date, opts.Currency)
@@ -695,13 +725,18 @@ func searchByNameCore(ctx context.Context, from, to, date string, opts SearchOpt
 		normalizeGroundCurrencies(ctx, allRoutes, target, conv)
 	}
 
-	// Filter/deduplicate in one pass: RegioJet sold-out rows are removed first,
-	// then duplicate routes are suppressed before MaxPrice and Type filters.
-	allRoutes = filterGroundRoutes(allRoutes, opts)
+	allRoutes, alternatives := splitGroundDates(allRoutes, date, opts.MaxPrice, statuses)
 
-	// Collapse the same physical connection returned by multiple providers into
-	// one route carrying every provider as a PriceSource (cheapest headline).
+	// Apply budget limits only to the resolved per-person amount. Filtering
+	// raw offers first would discard group totals, admit unknown units or
+	// remove higher-priced alternatives to an affordable connection.
+	beforeResolution := opts
+	beforeResolution.MaxPrice = 0
+	allRoutes = filterGroundRoutes(allRoutes, beforeResolution)
 	allRoutes = models.ResolveGroundSources(allRoutes)
+	if opts.MaxPrice > 0 {
+		allRoutes = slices.DeleteFunc(allRoutes, func(r models.GroundRoute) bool { return !groundWithinBudget(r, opts.MaxPrice) })
+	}
 
 	// Sort by comparable price (cross-currency truthful). See sortGroundRoutes.
 	sortGroundRoutes(allRoutes)
@@ -712,6 +747,7 @@ func searchByNameCore(ctx context.Context, from, to, date string, opts SearchOpt
 		Success:          len(allRoutes) > 0,
 		Count:            len(allRoutes),
 		Routes:           allRoutes,
+		AlternativeDates: alternatives,
 		ProviderStatuses: statuses,
 		Completeness:     models.ComputeCompleteness(statuses),
 	}

@@ -28,6 +28,7 @@ package multimodal
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -225,8 +226,24 @@ func (p *Planner) Plan(ctx context.Context, from, to, date, currency string) (*P
 	plan.Priced = len(itineraries)
 
 	rankItineraries(itineraries)
+	// Failed conversions stay grouped by currency. A small nominal amount
+	// in a different currency must not displace a comparable target fare.
+	sort.SliceStable(itineraries, func(i, j int) bool {
+		a, b := itineraries[i].Currency, itineraries[j].Currency
+		if a == b {
+			return false
+		}
+		if a == currency || b == currency {
+			return a == currency
+		}
+		return a < b
+	})
 	itineraries = dedupeItineraries(itineraries)
+	if len(itineraries) > 1 && itineraries[0].Currency != itineraries[len(itineraries)-1].Currency {
+		plan.Notes = append(plan.Notes, "Unavailable conversions are grouped by currency. Prices are ranked within each currency.")
+	}
 	if len(itineraries) > p.maxItineraries() {
+		plan.Notes = append(plan.Notes, "showing "+itoa(p.maxItineraries())+" of "+itoa(len(itineraries))+" distinct priced itineraries")
 		itineraries = itineraries[:p.maxItineraries()]
 	}
 
@@ -253,8 +270,33 @@ func (p *Planner) Plan(ctx context.Context, from, to, date, currency string) (*P
 // (and which has no indicative range to estimate from) is dropped with no panic.
 func (p *Planner) priceRoutes(ctx context.Context, from, to, date, currency string, routes []models.GroundRoute) []Itinerary {
 	sem := make(chan struct{}, maxParallelLegs)
-	var mu sync.Mutex
-	out := make([]Itinerary, 0, len(routes))
+	// The same leg may occur in multiple full itineraries. Only identical
+	// specs share pricing, and only within this plan. Waiting for a sibling
+	// must not take another slot in the outbound-call semaphore.
+	lookups := make(map[LegSpec]func() PricedLeg)
+	lookup := func(spec LegSpec) func() PricedLeg {
+		if get, ok := lookups[spec]; ok {
+			return get
+		}
+		get := sync.OnceValue(func() PricedLeg {
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return estimatePlaceholder(spec)
+			}
+			legCtx, cancel := context.WithTimeout(ctx, p.legTimeout())
+			defer cancel()
+			if pl, ok := p.Price(legCtx, spec); ok {
+				return pl
+			}
+			return estimatePlaceholder(spec)
+		})
+		lookups[spec] = get
+		return get
+	}
+	// Keep discovery order as the final tie-break, independent of latency.
+	answers := make([]Itinerary, len(routes))
 
 	var wg sync.WaitGroup
 	for i := range routes {
@@ -267,37 +309,23 @@ func (p *Planner) priceRoutes(ctx context.Context, from, to, date, currency stri
 		var legWG sync.WaitGroup
 		for j := range specs {
 			legWG.Add(1)
-			go func(idx int, spec LegSpec) {
+			get := lookup(specs[j])
+			go func() {
 				defer legWG.Done()
-				select {
-				case sem <- struct{}{}:
-					defer func() { <-sem }()
-				case <-ctx.Done():
-					priced[idx] = estimatePlaceholder(spec)
-					return
-				}
-				legCtx, cancel := context.WithTimeout(ctx, p.legTimeout())
-				defer cancel()
-				if pl, ok := p.Price(legCtx, spec); ok {
-					priced[idx] = pl
-					return
-				}
-				priced[idx] = estimatePlaceholder(spec)
-			}(j, specs[j])
+				priced[j] = get()
+			}()
 		}
 		wg.Add(1)
 		go func(r models.GroundRoute, legs *[]PricedLeg, wgLeg *sync.WaitGroup) {
 			defer wg.Done()
 			wgLeg.Wait()
 			if it, ok := assembleItinerary(ctx, p.Convert, r, from, to, date, *legs); ok {
-				mu.Lock()
-				out = append(out, it)
-				mu.Unlock()
+				answers[i] = it
 			}
 		}(route, &priced, &legWG)
 	}
 	wg.Wait()
-	return out
+	return slices.DeleteFunc(answers, func(it Itinerary) bool { return len(it.Legs) == 0 })
 }
 
 // boundRoutes returns at most maxRoutesPriced routes, preferring those with the
@@ -311,7 +339,25 @@ func boundRoutes(routes []models.GroundRoute) []models.GroundRoute {
 	sort.SliceStable(cp, func(i, j int) bool {
 		return indicativeSortKey(cp[i]) < indicativeSortKey(cp[j])
 	})
-	return cp[:maxRoutesPriced]
+	// Repeated discoveries may produce the same live chain. Reserve space
+	// for distinct legs before filling spare capacity with alternatives.
+	var chains [][]LegSpec
+	var selected, repeats []models.GroundRoute
+	for _, route := range cp {
+		specs := legSpecsForRoute(route, "", "", "")
+		if slices.ContainsFunc(chains, func(prev []LegSpec) bool { return slices.Equal(prev, specs) }) {
+			if len(repeats) < maxRoutesPriced {
+				repeats = append(repeats, route)
+			}
+			continue
+		}
+		chains = append(chains, specs)
+		selected = append(selected, route)
+		if len(selected) == maxRoutesPriced {
+			break
+		}
+	}
+	return append(selected, repeats[:maxRoutesPriced-len(selected)]...)
 }
 
 func indicativeSortKey(r models.GroundRoute) float64 {

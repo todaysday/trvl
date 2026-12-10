@@ -33,9 +33,10 @@ func searchGroundTool() ToolDef {
 				"return_date":             {Type: "string", Description: "Return date for a round-trip (ISO calendar date, same format as date); omit for one-way. Outbound and inbound routes are tagged with a direction field."},
 				"date":                    {Type: "string", Description: "Departure date (YYYY-MM-DD)"},
 				"currency":                {Type: "string", Description: "Price currency (default: EUR)"},
-				"type":                    {Type: "string", Description: "Filter: bus, train, ferry, or empty for all"},
-				"max_price":               {Type: "number", Description: "Maximum price filter (0 = no limit)"},
-				"provider":                {Type: "string", Description: "Restrict to provider: flixbus, regiojet, trainline, sncf, transitous, db, oebb, ns, vr, tallink, dfds, vikingline, eckeroline, ferryhopper"},
+				"type":                    {Type: "string", Description: "Transport mode, e.g. bus, train, ferry or mixed. Omit for all modes."},
+				"sort":                    {Type: "string", Description: "Order each direction before the display limit. price (cheapest) ranks comparable fares first, duration (fastest) ranks faster services first, departure and arrival use local times. Omit for live fares first with coverage across modes."},
+				"max_price":               {Type: "number", Description: "Maximum per-person price in the requested currency. Unknown units cannot satisfy a budget. Zero means no limit."},
+				"provider":                {Type: "string", Description: "Comma-separated acquisition sources. Each provider must be in the sources selection when supplied. Accepted names include " + strings.Join(ground.ValidProviderNames(), ", ")},
 				"allow_browser_fallbacks": {Type: "boolean", Description: "Allow browser/curl/cookie-assisted provider fallbacks (default: false)"},
 			},
 			Required: []string{"from", "to", "date"},
@@ -54,11 +55,17 @@ func groundSearchOutputSchema() interface{} {
 	return map[string]interface{}{
 		"type": "object",
 		"properties": map[string]interface{}{
-			"success":     schemaBool(),
-			"count":       schemaIntDesc("Routes returned in this response (the tool shows up to 20 per direction, fewer when the result would pass 50 KB)."),
-			"total_count": schemaIntDesc("Routes found before the cap; narrow with type, provider or max_price to see the rest."),
-			"routes":      groundRoutesOutputSchema(),
-			"error":       schemaString(),
+			"success":        schemaBool(),
+			"count":          schemaIntDesc("Routes returned in this response (the tool shows up to 20 per direction, fewer when the result would pass 50 KB)."),
+			"total_count":    schemaIntDesc("Routes found before the cap; narrow with type, provider or max_price to see the rest."),
+			"routes":         groundRoutesOutputSchema(),
+			"hidden_by_type": schemaObject(),
+			"alternative_dates": schemaArrayDesc("Calendar minima on other dates. Excluded from routes and counts.", map[string]any{
+				"type": "object", "properties": map[string]any{
+					"provider": schemaString(), "date": schemaString(), "direction": schemaString(), "price": schemaNum(), "currency": schemaString(), "booking_url": schemaString(),
+				},
+			}),
+			"error": schemaString(),
 			"provider_statuses": schemaArrayDesc("Per-provider outcome. reason is blocked, rate_limited, unavailable, dns, network, timeout or other when a provider did not answer, so a blocked provider is not mistaken for an empty search.", map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -95,10 +102,15 @@ func groundRoutesOutputSchema() interface{} {
 			"price_max":        schemaNum(),
 			"currency":         schemaString(),
 			"price_provenance": groundPriceProvenanceSchema(),
-			"sources": schemaArrayDesc("Providers that sold this connection; search_ground lists them only when more than one did.", map[string]interface{}{
+			"fare_date":        schemaStringDesc("Calendar minimum for this day. A timetable does not confirm a fare for a specific departure."),
+			"sources": schemaArrayDesc("Original provider amounts, units and fare terms. A single source is omitted only when it repeats the route.", map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
-					"provider":         schemaString(),
+					"provider": schemaString(), "seller": schemaString(), "rate_id": schemaString(),
+					"price_basis": schemaStringDesc("group_total, per_person or unverified. Unverified amounts are excluded from ranking and budget checks."),
+					"passengers":  schemaInt(), "class": schemaString(), "seats_left": schemaInt(), "warnings": schemaStringArray(),
+					"ground_legs": schemaArray(schemaObject()), "segment_sources": schemaArray(schemaObject()),
+					"matches_request": schemaBool(), "comparable_price": schemaNum(), "comparable_currency": schemaString(),
 					"price":            schemaNum(),
 					"currency":         schemaString(),
 					"price_provenance": groundPriceProvenanceSchema(),
@@ -119,6 +131,7 @@ func groundRoutesOutputSchema() interface{} {
 			"legs": schemaArrayDesc("Segments of the journey; search_ground omits them when a single leg only repeats the route, and omits a leg city the route or the previous leg already names.", map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
+					"service_number":   schemaString(),
 					"type":             schemaString(),
 					"provider":         schemaString(),
 					"departure":        groundStopSchema(),
@@ -154,6 +167,7 @@ func groundStopSchema() map[string]interface{} {
 	return map[string]interface{}{
 		"type": "object",
 		"properties": map[string]interface{}{
+			"id": schemaString(), "id_namespace": schemaString(),
 			"city":    schemaString(),
 			"station": schemaString(),
 			"time":    schemaStringDesc("ISO 8601 local time"),
@@ -231,6 +245,12 @@ func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitF
 		return nil, nil, fmt.Errorf("from, to, and date are required")
 	}
 
+	order := strings.ToLower(strings.TrimSpace(argString(args, "sort")))
+	switch order {
+	case "", "price", "cheapest", "duration", "fastest", "departure", "arrival":
+	default:
+		return nil, nil, fmt.Errorf("unsupported ground sort %q", order)
+	}
 	opts := ground.SearchOptions{
 		Sources:               selected,
 		Adults:                argInt(args, "adults", 1),
@@ -293,6 +313,12 @@ func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitF
 		return []ContentBlock{{Type: "text", Text: msg}}, result, nil
 	}
 
+	// Presentation order is local. All sorts share the same full provider
+	// search, and sorting a private slice cannot change another caller's view.
+	if order != "" {
+		result.Routes = slices.Clone(result.Routes)
+		sortGroundDisplay(result.Routes, order, opts.Currency)
+	}
 	// Best-effort, free sea-state enrichment for ferry legs only. Never blocks
 	// the core result: failures and missing coordinates leave routes unchanged.
 	enrichFerrySeaState(ctx, result.Routes)
@@ -310,13 +336,25 @@ func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitF
 		if len(rows) <= 1 {
 			return rows, false
 		}
-		return dropLowestRankedGroundRoute(rows), true
+		return dropGroundDisplayRow(rows, order == ""), true
 	}
-	return fitReply(capGroundRoutes(result.Routes, groundRowsPerDirection), dropRoute, func(shown []models.GroundRoute, trimmed bool) (string, any) {
+	return fitReply(capGroundDisplay(result.Routes, groundRowsPerDirection, order == ""), dropRoute, func(shown []models.GroundRoute, trimmed bool) (string, any) {
 		// A copy per probe: fitReply builds several candidate replies.
 		view := *result
 		view.Count = len(shown)
 		resp := groundSearchResponse{GroundSearchResult: &view, TotalCount: total, Routes: make([]groundRouteOut, 0, len(shown))}
+		if len(shown) < total {
+			resp.HiddenByType = map[string]int{}
+			for _, r := range result.Routes {
+				resp.HiddenByType[r.Type]++
+			}
+			for _, r := range shown {
+				resp.HiddenByType[r.Type]--
+				if resp.HiddenByType[r.Type] == 0 {
+					delete(resp.HiddenByType, r.Type)
+				}
+			}
+		}
 		for _, r := range shown {
 			resp.Routes = append(resp.Routes, compactGroundRoute(r))
 		}
@@ -334,7 +372,12 @@ func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitF
 				}
 				parts = append(parts, fmt.Sprintf("%d of %d %s", shownBy[d], found[d], label))
 			}
-			summary += "\n\nShowing " + strings.Join(parts, ", ") + "; narrow with type, provider or max_price."
+			var hidden []string
+			for mode, n := range resp.HiddenByType {
+				hidden = append(hidden, fmt.Sprintf("%s %d", mode, n))
+			}
+			slices.Sort(hidden)
+			summary += "\n\nShowing " + strings.Join(parts, ", ") + ". Hidden by type (" + strings.Join(hidden, ", ") + "). Narrow with type, provider or max_price."
 			if trimmed {
 				summary += " Fewer rows fit the 50 KB result budget."
 			}
@@ -344,6 +387,9 @@ func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitF
 		// cheapest shown is the cheapest available.
 		if note := result.Completeness.IncompleteNote(); note != "" {
 			summary += "\n\n" + note
+		}
+		if len(view.AlternativeDates) > 0 {
+			summary += fmt.Sprintf("\n\nSee alternative_dates for %d separate calendar suggestions.", len(view.AlternativeDates))
 		}
 		return summary, resp
 	})
@@ -366,14 +412,30 @@ func groundDirectionCounts(routes []models.GroundRoute) (map[string]int, []strin
 	return counts, order
 }
 
-// capGroundRoutes keeps the first n routes of each direction in search order.
-// Ground search ranks live fares first and unpriced routes last, so these are
-// the best-evidenced, cheapest rows.
+// Reserve the first row of each available mode per direction and fill
+// remaining slots by rank. A second pass preserves the original ordering.
 func capGroundRoutes(routes []models.GroundRoute, n int) []models.GroundRoute {
+	return capGroundDisplay(routes, n, true)
+}
+
+func capGroundDisplay(routes []models.GroundRoute, n int, preserveModes bool) []models.GroundRoute {
+	if n <= 0 {
+		return nil
+	}
+	first := map[[2]string]int{}
 	kept := map[string]int{}
+	for i, r := range routes {
+		k := [2]string{r.Direction, r.Type}
+		if _, ok := first[k]; preserveModes && !ok && kept[r.Direction] < n {
+			first[k] = i
+			kept[r.Direction]++
+		}
+	}
 	out := make([]models.GroundRoute, 0, min(len(routes), 2*n))
-	for _, r := range routes {
-		if kept[r.Direction] < n {
+	for i, r := range routes {
+		if idx, ok := first[[2]string{r.Direction, r.Type}]; ok && i == idx {
+			out = append(out, r)
+		} else if kept[r.Direction] < n {
 			kept[r.Direction]++
 			out = append(out, r)
 		}
@@ -381,9 +443,13 @@ func capGroundRoutes(routes []models.GroundRoute, n int) []models.GroundRoute {
 	return out
 }
 
-// dropLowestRankedGroundRoute removes the last row of the direction with the
-// most rows, so a long outbound list shrinks before a short inbound one.
+// While fitting the byte budget, keep directions balanced and drop an
+// additional row of a mode before dropping its only remaining example.
 func dropLowestRankedGroundRoute(routes []models.GroundRoute) []models.GroundRoute {
+	return dropGroundDisplayRow(routes, true)
+}
+
+func dropGroundDisplayRow(routes []models.GroundRoute, preserveModes bool) []models.GroundRoute {
 	counts, order := groundDirectionCounts(routes)
 	longest := order[0]
 	for _, d := range order {
@@ -391,12 +457,26 @@ func dropLowestRankedGroundRoute(routes []models.GroundRoute) []models.GroundRou
 			longest = d
 		}
 	}
-	for i := len(routes) - 1; i >= 0; i-- {
-		if routes[i].Direction == longest {
-			return slices.Delete(routes, i, i+1)
+	byType := map[string]int{}
+	for _, r := range routes {
+		if r.Direction == longest {
+			byType[r.Type]++
 		}
 	}
-	return routes
+	drop := -1
+	for i := len(routes) - 1; i >= 0; i-- {
+		if routes[i].Direction != longest {
+			continue
+		}
+		if drop < 0 {
+			drop = i
+		}
+		if !preserveModes || byType[routes[i].Type] > 1 {
+			drop = i
+			break
+		}
+	}
+	return slices.Delete(routes, drop, drop+1)
 }
 
 func handleSearchAirportTransfers(ctx context.Context, args map[string]any, elicit ElicitFunc, sampling SamplingFunc, progress ProgressFunc) ([]ContentBlock, interface{}, error) {
@@ -621,6 +701,9 @@ func buildGroundRouteSummary(header string, routes []models.GroundRoute, maxRows
 // cmd/trvl/ground.go): only a live fare reads as a plain price, any other
 // priced route is an estimate, and a route without a fare never shows a number.
 func groundPriceLabel(r models.GroundRoute) string {
+	if r.FareDate != "" && r.Price > 0 && r.PriceProvenance != models.PriceUnavailable {
+		return fmt.Sprintf("%s %.2f (daily minimum)", r.Currency, r.Price)
+	}
 	switch {
 	case r.Price <= 0 || r.PriceProvenance == models.PriceUnavailable:
 		return "price unavailable"
@@ -650,8 +733,9 @@ func safeTimeSlice(t string) string {
 // rest of GroundSearchResult keeps its JSON shape.
 type groundSearchResponse struct {
 	*models.GroundSearchResult
-	Routes     []groundRouteOut `json:"routes"`
-	TotalCount int              `json:"total_count"`
+	Routes       []groundRouteOut `json:"routes"`
+	TotalCount   int              `json:"total_count"`
+	HiddenByType map[string]int   `json:"hidden_by_type,omitempty"`
 }
 
 // groundRouteOut drops what repeats the route: legs that add nothing, leg
@@ -685,8 +769,14 @@ type groundConfidenceOut struct {
 }
 
 func compactGroundRoute(r models.GroundRoute) groundRouteOut {
-	if len(r.Sources) <= 1 && len(r.SourceRefs) == 0 && (len(r.Sources) == 0 || len(r.Sources[0].SourceRefs) == 0 && r.Sources[0].Currency == r.Currency && r.Sources[0].Price == r.Price && r.Sources[0].PriceBasis == "") {
-		r.Sources = nil
+	if len(r.Sources) == 1 && len(r.SourceRefs) == 0 {
+		q := r.Sources[0]
+		if len(q.SourceRefs) == 0 && q.Provider == r.Provider && q.Currency == r.Currency && q.Price == r.Price &&
+			q.PriceBasis == "" && q.Seller == "" && q.RateID == "" && q.Class == "" && q.Cabin == "" &&
+			q.Passengers == nil && q.Seat == "" && q.MatchesRequest == nil && q.Refundable == nil && q.CancellationPolicy == "" &&
+			len(q.SegmentSources) == 0 && len(q.Warnings) == 0 && (q.BookingURL == "" || q.BookingURL == r.BookingURL) {
+			r.Sources = nil
+		}
 	}
 	out := groundRouteOut{GroundRoute: r}
 	if c := r.Confidence; c != nil {
@@ -694,7 +784,7 @@ func compactGroundRoute(r models.GroundRoute) groundRouteOut {
 	}
 	if len(r.Legs) == 1 {
 		l := r.Legs[0]
-		if l.Type == r.Type && l.Provider == r.Provider && l.Departure == r.Departure && l.Arrival == r.Arrival {
+		if l.ServiceNumber == "" && l.Type == r.Type && l.Provider == r.Provider && l.Departure == r.Departure && l.Arrival == r.Arrival {
 			return out
 		}
 	}

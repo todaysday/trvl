@@ -260,11 +260,7 @@ type DetectorInput struct {
 	// flights.SearchOptions.SearchOverride.
 	SearchOverride flights.SearchFunc
 
-	// GroundSearchOverride, when non-nil, is threaded into every
-	// ground.SearchOptions this detector builds so tests can inject synthetic
-	// ground-transport (ferry/bus/train) results. Nil (the default) runs the
-	// real ground.SearchByName. Mirrors SearchOverride above for the ground
-	// package. See ground.SearchOptions.SearchOverride.
+	// GroundSearchOverride optionally replaces the real ground search in tests.
 	GroundSearchOverride ground.SearchFunc
 
 	// GroundProviders, GroundExcludeProviders and NoCache carry the caller's
@@ -309,6 +305,7 @@ func (in *DetectorInput) valid() bool {
 func (in *DetectorInput) groundScope() ground.SearchOptions {
 	return ground.SearchOptions{
 		Currency:              in.currency(),
+		Adults:                max(1, in.Passengers),
 		Providers:             in.GroundProviders,
 		ExcludeProviders:      in.GroundExcludeProviders,
 		NoCache:               in.NoCache,
@@ -486,6 +483,11 @@ func DetectAll(ctx context.Context, in DetectorInput) (hacks []Hack, complete bo
 	}
 
 	detectors := rosterFor(in.search)
+	// Explicit hack requests have no outer flight search. Give all detectors
+	// one request-local memo and prevent their searches starting new sweeps.
+	ctx, cancelPass := context.WithCancel(ctx)
+	defer cancelPass()
+	ctx = flights.StartDetectorPass(ctx, flights.SearchOptions{Adults: in.Passengers, Currency: in.Currency})
 
 	// Each detector gets a child context with a per-detector timeout so a
 	// slow API call cannot block the entire hacks response. context.WithTimeout

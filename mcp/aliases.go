@@ -10,6 +10,7 @@ package mcp
 // aliases, so they must not inflate the marketed alias count. Keep this in sync
 // with registerTools in tools.go.
 var nonAliasCapabilities = map[string]bool{
+	"list_sources": true, "list_filters": true, "list_amenities": true,
 	"travel":           true, // the smart router itself
 	"plan_journey":     true, // Leave-By Scheduler capability (MIK-5734 B)
 	"plan_natural":     true, // NL travel-planner supertool (innovation #7)

@@ -23,6 +23,11 @@ func parseAgodaSearch(resp *agodaSearchResponse, opts HotelSearchOptions) []mode
 	// multi-night offers are comparable and displayable alongside providers
 	// that return a room total (Google/Booking). nights is floored at 1.
 	nights := agodaNights(opts.CheckIn, opts.CheckOut)
+	// The native template requests at most 45 properties. A full response
+	// cannot establish that the entire city has been checked.
+	if len(resp.Data.CitySearch.Properties) >= 45 {
+		opts.markLimited("page_limit")
+	}
 	for _, p := range resp.Data.CitySearch.Properties {
 		info := p.Content.InformationSummary
 		if info.DisplayName == "" {
@@ -34,7 +39,7 @@ func parseAgodaSearch(resp *agodaSearchResponse, opts HotelSearchOptions) []mode
 
 		// MaxPrice filter (per night). Skip priced properties above the cap;
 		// keep unpriced ones so callers still see availability.
-		if opts.MaxPrice > 0 && price > 0 && price > opts.MaxPrice {
+		if opts.MaxPrice > 0 && price > 0 && price*float64(max(1, opts.Rooms)) > opts.MaxPrice && (opts.Currency == "" || strings.EqualFold(currency, opts.Currency)) {
 			continue
 		}
 
@@ -55,6 +60,7 @@ func parseAgodaSearch(resp *agodaSearchResponse, opts HotelSearchOptions) []mode
 		if len(p.Content.Reviews.ContentReview) > 0 {
 			cum := p.Content.Reviews.ContentReview[0].Cumulative
 			hr.Rating = cum.Score
+			hr.RatingScale = 10
 			hr.ReviewCount = cum.ReviewCount
 		}
 
@@ -64,13 +70,16 @@ func parseAgodaSearch(resp *agodaSearchResponse, opts HotelSearchOptions) []mode
 		}
 
 		if price > 0 {
+			adults, rooms := hotelAdults(opts), max(1, opts.Rooms)
 			hr.Sources = []models.PriceSource{{
-				Provider:   "agoda",
+				Provider: "agoda",
+				Adults:   &adults, Rooms: &rooms, ChildrenAges: append([]int(nil), opts.ChildrenAges...),
+				CheckIn: opts.CheckIn, CheckOut: opts.CheckOut, RequestedCheckIn: opts.CheckIn, RequestedCheckOut: opts.CheckOut,
 				Price:      price,
 				MaxPrice:   crossedOut,
 				Currency:   currency,
 				BookingURL: hr.BookingURL,
-				PriceBasis: "room_nightly",
+				PriceBasis: models.PriceBasisRoomNightly, PriceScope: "per_room",
 			}}
 			// Agoda's per-room-per-night exclusive price is a genuine room rate,
 			// not a property lead-in, so surface it as room-level inventory and
@@ -81,7 +90,9 @@ func parseAgodaSearch(resp *agodaSearchResponse, opts HotelSearchOptions) []mode
 			// identity-less rooms would trip the multi-provider-mixed
 			// completeness flag and re-block the offer.
 			room := models.Room{
-				Name:            "Agoda room rate",
+				Name: "Agoda room rate", PriceScope: "per_room", PriceDerived: "total_price",
+				Adults: &adults, Rooms: &rooms, ChildrenAges: append([]int(nil), opts.ChildrenAges...),
+				CheckIn: opts.CheckIn, CheckOut: opts.CheckOut, RequestedCheckIn: opts.CheckIn, RequestedCheckOut: opts.CheckOut,
 				Price:           price,
 				NightlyPrice:    price,
 				TotalPrice:      agodaStayTotal(price, nights),

@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/MikkoParkkola/trvl/internal/batchexec"
 	"github.com/MikkoParkkola/trvl/internal/flights"
 	"github.com/MikkoParkkola/trvl/internal/models"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 // MultiCityOptions configures a multi-city trip optimization.
@@ -123,11 +125,19 @@ func optimizeRoute(homeAirport string, cities []string, priceCache map[string]fl
 	currentOrder := make([]string, 0, len(cities))
 	used := make([]bool, len(cities))
 
-	var visit func(last string, cost float64)
-	visit = func(last string, cost float64) {
+	// Unknown legs and mixed-currency routes cannot be used as a baseline.
+	// Preserve the number of checked permutations even for unavailable fares.
+	var cohort string
+	var visit func(last string, cost float64, currency string)
+	visit = func(last string, cost float64, currency string) {
 		if len(currentOrder) == len(cities) {
-			total := cost + priceCache[last+"->"+homeAirport]
 			permutationCount++
+			edge := last + "->" + homeAirport
+			if cost < 0 || priceCache[edge] <= 0 || currencyCache[edge] != currency || (bestCost < math.MaxFloat64 && currency != cohort) {
+				return
+			}
+			cohort = currency
+			total := cost + priceCache[edge]
 			if total < bestCost {
 				bestCost = total
 				copy(bestOrder, currentOrder)
@@ -144,12 +154,21 @@ func optimizeRoute(homeAirport string, cities []string, priceCache map[string]fl
 			}
 			used[i] = true
 			currentOrder = append(currentOrder, city)
-			visit(city, cost+priceCache[last+"->"+city])
+			edge := last + "->" + city
+			nextCurrency := currencyCache[edge]
+			nextCost := cost + priceCache[edge]
+			if cost < 0 || priceCache[edge] <= 0 || (len(currentOrder) > 1 && nextCurrency != currency) {
+				nextCost = -1
+			}
+			visit(city, nextCost, nextCurrency)
 			currentOrder = currentOrder[:len(currentOrder)-1]
 			used[i] = false
 		}
 	}
-	visit(homeAirport, 0)
+	visit(homeAirport, 0, "")
+	if bestCost == math.MaxFloat64 {
+		return &MultiCityResult{HomeAirport: homeAirport, Permutations: permutationCount, Error: "No complete route with comparable flight prices"}
+	}
 
 	// Build segments for the best route.
 	route := append([]string{homeAirport}, bestOrder...)
@@ -205,27 +224,29 @@ type priceAndCurrency struct {
 }
 
 // fetchCheapestPriceWithClient searches for the cheapest one-way flight
-// between two airports. Returns price=9999 if the search fails so the route
-// is deprioritized but not excluded outright.
+// between two airports. An unavailable leg has no price.
 func fetchCheapestPriceWithClient(ctx context.Context, client *batchexec.Client, from, to, date string) priceAndCurrency {
 	result, err := flights.SearchFlightsWithClient(ctx, client, from, to, date, flights.SearchOptions{
 		SortBy: models.SortCheapest,
 		Adults: 1,
 	})
-	if err != nil || !result.Success || len(result.Flights) == 0 {
-		return priceAndCurrency{price: 9999}
+	if err != nil || result == nil || !result.Success {
+		return priceAndCurrency{}
 	}
+	return cheapestMultiCityLeg(result.Flights, sources.RequestCurrency(ctx))
+}
 
-	cheapest := result.Flights[0]
-	for _, f := range result.Flights[1:] {
-		if f.Price > 0 && f.Price < cheapest.Price {
-			cheapest = f
+func cheapestMultiCityLeg(rows []models.FlightResult, currency string) priceAndCurrency {
+	var best priceAndCurrency
+	for _, f := range rows {
+		if f.Price <= 0 || f.Currency == "" || currency != "" && !strings.EqualFold(f.Currency, currency) {
+			continue
+		}
+		if best.price == 0 || strings.EqualFold(f.Currency, best.currency) && f.Price < best.price {
+			best = priceAndCurrency{price: f.Price, currency: strings.ToUpper(f.Currency)}
 		}
 	}
-	if cheapest.Price <= 0 {
-		return priceAndCurrency{price: 9999}
-	}
-	return priceAndCurrency{price: cheapest.Price, currency: cheapest.Currency}
+	return best
 }
 
 // permutations generates all permutations of a string slice.

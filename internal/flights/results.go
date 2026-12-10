@@ -68,7 +68,7 @@ func mergeFlightResults(googleFlights, kiwiFlights, skiplaggedFlights []models.F
 	// overhead-only LCCs) so ranking is not fooled by bare LCC fares. FF benefits
 	// + checked-bag preference refine this at the MCP layer (user profile).
 	applyComparableBaseline(merged)
-	sortFlightResults(merged, opts.SortBy)
+	SortFlightResults(merged, opts.SortBy, opts.Currency)
 	return merged
 }
 
@@ -223,7 +223,7 @@ func flightDepartsWithinWindow(f models.FlightResult, after, before string) bool
 		return false
 	}
 
-	clock := f.Legs[0].DepartureTime[len("2006-01-02T"):]
+	clock := f.Legs[0].DepartureTime[len("2006-01-02T"):len(flightTimeLayout)]
 	if after != "" && clock < after {
 		return false
 	}
@@ -234,43 +234,90 @@ func flightDepartsWithinWindow(f models.FlightResult, after, before string) bool
 }
 
 func sortFlightResults(flights []models.FlightResult, sortBy models.SortBy) {
-	sort.SliceStable(flights, func(i, j int) bool {
-		left := flights[i]
-		right := flights[j]
+	SortFlightResults(flights, sortBy, "")
+}
 
-		switch sortBy {
-		case models.SortDuration:
-			if left.Duration != right.Duration {
-				return left.Duration < right.Duration
-			}
-		case models.SortDepartureTime:
-			if cmp := compareFlightTimes(flightDeparture(left), flightDeparture(right)); cmp != 0 {
-				return cmp < 0
-			}
-		case models.SortArrivalTime:
-			if cmp := compareFlightTimes(flightArrival(left), flightArrival(right)); cmp != 0 {
-				return cmp < 0
-			}
-		default:
-			if cmp := compareFlightPrices(left.PriceForRanking(), right.PriceForRanking()); cmp != 0 {
-				return cmp < 0
-			}
-		}
-
-		if cmp := compareFlightPrices(left.PriceForRanking(), right.PriceForRanking()); cmp != 0 {
+// SortFlightResults ranks the final eligible fares, including any candidates
+// added by post-search policies. Failed FX conversions stay in separate groups.
+func SortFlightResults(rows []models.FlightResult, order models.SortBy, currency string) {
+	sort.SliceStable(rows, func(i, j int) bool {
+		a, b := rows[i], rows[j]
+		if cmp := rankFlight(a).compare(rankFlight(b), order, currency); cmp != 0 {
 			return cmp < 0
 		}
-		if left.Duration != right.Duration {
-			return left.Duration < right.Duration
-		}
-		if cmp := compareFlightTimes(flightDeparture(left), flightDeparture(right)); cmp != 0 {
+		if cmp := strings.Compare(flightSortKey(a), flightSortKey(b)); cmp != 0 {
 			return cmp < 0
 		}
-		if routeCmp := strings.Compare(flightSortKey(left), flightSortKey(right)); routeCmp != 0 {
-			return routeCmp < 0
-		}
-		return strings.Compare(left.Provider, right.Provider) < 0
+		return a.Provider < b.Provider
 	})
+}
+
+type flightRank struct {
+	price              float64
+	currency           string
+	duration           int
+	departure, arrival time.Time
+}
+
+func rankFlight(f models.FlightResult) flightRank {
+	return flightRank{f.PriceForRanking(), f.Currency, f.Duration, flightDeparture(f), flightArrival(f)}
+}
+
+func (a flightRank) compare(b flightRank, order models.SortBy, target string) int {
+	var cmp int
+	switch order {
+	case models.SortDuration:
+		cmp = compareFlightPrices(float64(a.duration), float64(b.duration))
+	case models.SortDepartureTime:
+		cmp = compareFlightTimes(a.departure, b.departure)
+	case models.SortArrivalTime:
+		cmp = compareFlightTimes(a.arrival, b.arrival)
+	}
+	if cmp != 0 {
+		return cmp
+	}
+	if (a.price > 0) != (b.price > 0) {
+		return compareFlightPrices(a.price, b.price)
+	}
+	if a.price > 0 && !strings.EqualFold(a.currency, b.currency) {
+		switch {
+		case a.currency == "":
+			return 1
+		case b.currency == "":
+			return -1
+		case strings.EqualFold(a.currency, target):
+			return -1
+		case strings.EqualFold(b.currency, target):
+			return 1
+		default:
+			return strings.Compare(strings.ToUpper(a.currency), strings.ToUpper(b.currency))
+		}
+	}
+	if cmp = compareFlightPrices(a.price, b.price); cmp != 0 {
+		return cmp
+	}
+	if cmp = compareFlightPrices(float64(a.duration), float64(b.duration)); cmp != 0 {
+		return cmp
+	}
+	return compareFlightTimes(a.departure, b.departure)
+}
+
+// LowestFareIndex returns a comparable base fare or -1. Without an explicit
+// target a mixed-currency set has no single cheapest result.
+func LowestFareIndex(rows []models.FlightResult, target string) int {
+	best := -1
+	for i, f := range rows {
+		if f.Price <= 0 || f.Currency == "" || target != "" && !strings.EqualFold(f.Currency, target) {
+			continue
+		}
+		if best >= 0 && !strings.EqualFold(rows[best].Currency, f.Currency) {
+			return -1
+		}
+		if best < 0 || rows[best].Price > f.Price {
+			best = i
+		}
+	}
+	return best
 }
 
 // compareFlightPrices orders two ranking prices ascending (cheapest first),
@@ -321,15 +368,27 @@ func flightDeparture(f models.FlightResult) time.Time {
 	if len(f.Legs) == 0 {
 		return time.Time{}
 	}
-	t, _ := time.Parse(flightTimeLayout, f.Legs[0].DepartureTime)
-	return t
+	return scheduledTime(f.Legs[0].DepartureTime)
 }
 
 func flightArrival(f models.FlightResult) time.Time {
 	if len(f.Legs) == 0 {
 		return time.Time{}
 	}
-	t, _ := time.Parse(flightTimeLayout, f.Legs[len(f.Legs)-1].ArrivalTime)
+	return scheduledTime(f.Legs[len(f.Legs)-1].ArrivalTime)
+}
+
+// Flight schedules are local to the airport. Keep the displayed clock time
+// consistent when one provider supplies an offset and another omits it.
+func scheduledTime(s string) time.Time {
+	if len(s) >= len(flightTimeLayout) && (s[10] == 'T' || s[10] == ' ') {
+		n := len(flightTimeLayout)
+		if len(s) >= 19 && s[n] == ':' {
+			n = 19
+		}
+		s = s[:n]
+	}
+	t, _ := models.ParseTemporal(s)
 	return t
 }
 

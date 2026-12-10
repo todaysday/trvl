@@ -117,6 +117,10 @@ type kiwiSegment struct {
 }
 
 func SearchKiwiFlights(ctx context.Context, origin, destination, date, currency string, opts SearchOptions) ([]models.FlightResult, error) {
+	return searchKiwiFlights(ctx, origin, destination, date, currency, opts, nil)
+}
+
+func searchKiwiFlights(ctx context.Context, origin, destination, date, currency string, opts SearchOptions, limited *bool) ([]models.FlightResult, error) {
 	if err := sources.Require(ctx, "kiwi"); err != nil {
 		return nil, err
 	}
@@ -169,6 +173,9 @@ func SearchKiwiFlights(ctx context.Context, origin, destination, date, currency 
 	}
 
 	raw := len(searchResp.Itineraries)
+	if limited != nil {
+		*limited = searchResp.ResultsCount > raw || raw > len(results)
+	}
 	// Shape-rotation guard: the server promised results but returned no entries.
 	if searchResp.ResultsCount > 0 && raw == 0 {
 		return nil, fmt.Errorf("kiwi: %d results promised but none returned: %w", searchResp.ResultsCount, models.ErrParseFailed)

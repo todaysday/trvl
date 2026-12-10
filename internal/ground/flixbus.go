@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MikkoParkkola/trvl/internal/logredact"
@@ -49,7 +52,8 @@ type flixbusAutocompleteItem struct {
 
 // flixbusSearchResponse is the top-level search API response.
 type flixbusSearchResponse struct {
-	Trips []flixbusTrip `json:"trips"`
+	Currency string        `json:"currency"`
+	Trips    []flixbusTrip `json:"trips"`
 }
 
 type flixbusTrip struct {
@@ -59,6 +63,7 @@ type flixbusTrip struct {
 }
 
 type flixbusResult struct {
+	Currency     string           `json:"currency"`
 	UID          string           `json:"uid"`
 	Status       string           `json:"status"`
 	TransferType string           `json:"transfer_type"`
@@ -84,6 +89,7 @@ type flixbusDuration struct {
 }
 
 type flixbusPrice struct {
+	Currency string  `json:"currency"`
 	Total    float64 `json:"total"`
 	Original float64 `json:"original"`
 }
@@ -106,6 +112,31 @@ type flixbusLeg struct {
 
 // FlixBusAutoComplete searches for cities by name.
 func FlixBusAutoComplete(ctx context.Context, query string) ([]FlixBusCity, error) {
+	query = strings.TrimSpace(query)
+	cache, _ := ctx.Value(flixLocationsKey{}).(*flixLocations)
+	if cache == nil {
+		return fetchFlixCities(ctx, query)
+	}
+	key := strings.ToLower(query)
+	get, _ := cache.names.LoadOrStore(key, sync.OnceValues(func() ([]FlixBusCity, error) {
+		cities, err := fetchFlixCities(ctx, query)
+		if err == nil {
+			for _, city := range cities {
+				if city.ID != "" && city.Name != "" {
+					cache.byID.Store(city.ID, city.Name)
+				}
+			}
+		}
+		return cities, err
+	}))
+	cities, err := get.(func() ([]FlixBusCity, error))()
+	if err != nil {
+		cache.names.Delete(key)
+	}
+	return slices.Clone(cities), err
+}
+
+func fetchFlixCities(ctx context.Context, query string) ([]FlixBusCity, error) {
 	u := flixbusBaseURL + flixbusAutocomplete + "?" + url.Values{
 		"q":      {query},
 		"locale": {"en"},
@@ -165,17 +196,18 @@ func SearchFlixBus(ctx context.Context, fromCity, toCity, date string, opts Sear
 	}
 	fbDate := fmt.Sprintf("%02d.%02d.%d", t.Day(), int(t.Month()), t.Year())
 
+	adults := max(1, opts.Adults)
 	params := url.Values{
 		"from_city_id":   {fromCity},
 		"to_city_id":     {toCity},
 		"departure_date": {fbDate},
-		"products":       {`{"adult":1}`},
+		"products":       {fmt.Sprintf(`{"adult":%d}`, adults)},
 		"currency":       {strings.ToUpper(currency)},
 		"search_by":      {"cities"},
 		"sort":           {"price"},
 	}
 	if opts.MaxPrice > 0 {
-		params.Set("price_max", fmt.Sprintf("%.0f", opts.MaxPrice))
+		params.Set("price_max", fmt.Sprintf("%.0f", math.Ceil(opts.MaxPrice*float64(adults))))
 	}
 
 	u := flixbusBaseURL + flixbusSearch + "?" + params.Encode()
@@ -224,6 +256,12 @@ func SearchFlixBus(ctx context.Context, fromCity, toCity, date string, opts Sear
 		for id := range cityIDs {
 			if id == "" {
 				continue
+			}
+			if cache, _ := ctx.Value(flixLocationsKey{}).(*flixLocations); cache != nil {
+				if name, ok := cache.byID.Load(id); ok {
+					cityNames[id] = name.(string)
+					continue
+				}
 			}
 			cities, err := FlixBusAutoComplete(ctx, id)
 			if err == nil {
@@ -276,12 +314,15 @@ func SearchFlixBus(ctx context.Context, fromCity, toCity, date string, opts Sear
 				})
 			}
 
-			var seatsLeft *int
+			seatsLeft := r.Remaining.Seats
 			if r.Available.Seats > 0 {
 				s := r.Available.Seats
 				seatsLeft = &s
 			}
 
+			if seatsLeft != nil && *seatsLeft < adults {
+				continue
+			}
 			routeType := "bus"
 			for _, leg := range r.Legs {
 				if leg.MeansOfTransport == "train" {
@@ -309,7 +350,7 @@ func SearchFlixBus(ctx context.Context, fromCity, toCity, date string, opts Sear
 				Type:            routeType,
 				Price:           r.Price.Total,
 				PriceProvenance: livePrice(r.Price.Total),
-				Currency:        strings.ToUpper(currency),
+				Currency:        strings.ToUpper(firstNonEmpty(r.Price.Currency, r.Currency, searchResp.Currency, currency)),
 				Duration:        dur,
 				Transfers:       transfers,
 				Departure: models.GroundStop{
@@ -325,6 +366,19 @@ func SearchFlixBus(ctx context.Context, fromCity, toCity, date string, opts Sear
 				SeatsLeft:  seatsLeft,
 				BookingURL: buildFlixBusBookingURL(fromCity, toCity, date),
 			}
+			if adults > 1 {
+				route.BookingURL += fmt.Sprintf("&adult=%d", adults)
+			}
+			// Keep FlixBus's original total and party size. Only the headline
+			// and the common budget filter use the per-person amount.
+			if r.UID != "" {
+				route.SourceRefs = []models.SourceRef{{Source: "flixbus", ID: r.UID, URL: route.BookingURL}}
+			}
+			models.EnsureGroundSourceQuotes(&route)
+			route.Sources[0].PriceBasis = "group_total"
+			route.Sources[0].Passengers = &adults
+			route.Sources[0].Seller = r.Provider
+			route.Price /= float64(adults)
 			routes = append(routes, route)
 		}
 	}

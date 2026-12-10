@@ -202,8 +202,8 @@ func TestHandleSearchAccommodationsUsesProviderRoomInventoryWithoutHotelID(t *te
 		if !opts.FreeCancellation {
 			t.Fatal("FreeCancellation = false, want true from free_cancellation_required")
 		}
-		if len(opts.Amenities) != 0 {
-			t.Fatalf("Amenities = %v, want relaxed discovery filters for need-level amenities", opts.Amenities)
+		if !stringSliceContains(opts.Amenities, "washing machine") {
+			t.Fatalf("Amenities = %v, want washer forwarded to supported providers", opts.Amenities)
 		}
 		return &models.HotelSearchResult{
 			Success: true,

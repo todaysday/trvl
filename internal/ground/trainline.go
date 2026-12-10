@@ -226,10 +226,13 @@ type trainlineJourney struct {
 }
 
 type trainlineLeg struct {
-	DepartureTime string `json:"departureTime"`
-	ArrivalTime   string `json:"arrivalTime"`
-	TransportMode string `json:"transportMode"`
-	Carrier       string `json:"carrier"`
+	DepartureStation string `json:"departureStationName"`
+	ArrivalStation   string `json:"arrivalStationName"`
+	ServiceNumber    string `json:"serviceNumber"`
+	DepartureTime    string `json:"departureTime"`
+	ArrivalTime      string `json:"arrivalTime"`
+	TransportMode    string `json:"transportMode"`
+	Carrier          string `json:"carrier"`
 }
 
 type trainlineTicket struct {
@@ -586,69 +589,93 @@ func readAndParseTrainlineResponse(r io.Reader, from, to, date, currency string)
 }
 
 func parseTrainlineResults(resp trainlineJourneySearchResponse, from, to, date, currency string) ([]models.GroundRoute, error) {
-	// Build journey->cheapest price map from tickets.
-	journeyPrice := make(map[string]float64)
-	journeyCurrency := make(map[string]string)
+	// Keep every ticket, including same-price tickets with different IDs.
+	byJourney := map[string][]trainlineTicket{}
+	byID := map[string]trainlineTicket{}
 	for _, ticket := range resp.Tickets {
-		if len(ticket.Prices) == 0 {
-			continue
-		}
-		price := ticket.Prices[0].Amount
-		cur := strings.ToUpper(ticket.Prices[0].Currency)
 		for _, jid := range ticket.JourneyIDs {
-			if existing, ok := journeyPrice[jid]; !ok || price < existing {
-				journeyPrice[jid] = price
-				journeyCurrency[jid] = cur
-			}
+			byJourney[jid] = append(byJourney[jid], ticket)
+		}
+		if ticket.ID != "" && len(ticket.JourneyIDs) == 0 {
+			byID[ticket.ID] = ticket
 		}
 	}
 
 	var routes []models.GroundRoute
 	for _, j := range resp.Journeys {
-		price := journeyPrice[j.ID]
-		cur := journeyCurrency[j.ID]
-		if cur == "" {
-			cur = "EUR"
+		route := models.GroundRoute{
+			Provider: "trainline", Type: "train", Currency: strings.ToUpper(currency), PriceProvenance: models.PriceUnavailable,
+			Duration: computeLegDuration(j.DepartureTime, j.ArrivalTime), Transfers: max(0, len(j.Legs)-1), TransfersUnknown: len(j.Legs) == 0,
+			Departure:  models.GroundStop{City: from, Time: j.DepartureTime},
+			Arrival:    models.GroundStop{City: to, Time: j.ArrivalTime},
+			BookingURL: fmt.Sprintf("https://www.thetrainline.com/book/trains/%s/%s/%s", strings.ReplaceAll(strings.ToLower(from), " ", "-"), strings.ReplaceAll(strings.ToLower(to), " ", "-"), date),
+		}
+		if route.Currency == "" {
+			route.Currency = "EUR"
+		}
+		if j.ID != "" {
+			route.SourceRefs = []models.SourceRef{{Source: "trainline", ID: j.ID, URL: route.BookingURL}}
+		}
+		for i, l := range j.Legs {
+			mode := strings.ToLower(strings.TrimSpace(l.TransportMode))
+			switch {
+			case strings.Contains(mode, "bus") || strings.Contains(mode, "coach"):
+				mode = "bus"
+			case mode == "rail":
+				mode = "train"
+			}
+			leg := models.GroundLeg{Type: mode, Provider: l.Carrier, ServiceNumber: l.ServiceNumber,
+				Departure: models.GroundStop{Station: l.DepartureStation, Time: l.DepartureTime},
+				Arrival:   models.GroundStop{Station: l.ArrivalStation, Time: l.ArrivalTime}}
+			if i == 0 {
+				leg.Departure.City = from
+				if leg.Departure.Time == "" {
+					leg.Departure.Time = j.DepartureTime
+				}
+				route.Departure.Station = l.DepartureStation
+				if mode != "" {
+					route.Type = mode
+				}
+			} else if mode != "" && route.Type != mode {
+				route.Type = "mixed"
+			}
+			if i == len(j.Legs)-1 {
+				leg.Arrival.City = to
+				if leg.Arrival.Time == "" {
+					leg.Arrival.Time = j.ArrivalTime
+				}
+				route.Arrival.Station = l.ArrivalStation
+			}
+			leg.Duration = computeLegDuration(leg.Departure.Time, leg.Arrival.Time)
+			route.Legs = append(route.Legs, leg)
 		}
 
-		routeType := "train"
-		for _, leg := range j.Legs {
-			mode := strings.ToLower(leg.TransportMode)
-			if strings.Contains(mode, "bus") || strings.Contains(mode, "coach") {
-				if routeType == "train" {
-					routeType = "mixed"
-				} else {
-					routeType = "bus"
-				}
+		tickets := byJourney[j.ID]
+		for _, id := range j.TicketIDs {
+			if ticket, ok := byID[id]; ok {
+				tickets = append(tickets, ticket)
 			}
 		}
-
-		duration := computeLegDuration(j.DepartureTime, j.ArrivalTime)
-		transfers := len(j.Legs) - 1
-		if transfers < 0 {
-			transfers = 0
-		}
-
-		route := models.GroundRoute{
-			Provider:        "trainline",
-			Type:            routeType,
-			Price:           price,
-			PriceProvenance: livePrice(price), // cheapest ticket of this journey
-			Currency:        cur,
-			Duration:        duration,
-			Transfers:       transfers,
-			Departure: models.GroundStop{
-				City: from,
-				Time: j.DepartureTime,
-			},
-			Arrival: models.GroundStop{
-				City: to,
-				Time: j.ArrivalTime,
-			},
-			BookingURL: fmt.Sprintf("https://www.thetrainline.com/book/trains/%s/%s/%s",
-				strings.ReplaceAll(strings.ToLower(from), " ", "-"),
-				strings.ReplaceAll(strings.ToLower(to), " ", "-"),
-				date),
+		for _, ticket := range tickets {
+			for _, price := range ticket.Prices {
+				unit := strings.ToUpper(strings.TrimSpace(price.Currency))
+				if price.Amount <= 0 || unit == "" {
+					continue
+				}
+				// Avoid comparing raw numbers across currencies. The shared
+				// resolver re-ranks all prices after conversion.
+				if route.Price == 0 || (unit == route.Currency && price.Amount < route.Price) ||
+					(unit != route.Currency && strings.EqualFold(unit, currency)) {
+					route.Price, route.Currency, route.PriceProvenance = price.Amount, unit, models.PriceLive
+				}
+				now := time.Now()
+				route.Sources = append(route.Sources, models.PriceSource{
+					Provider: "trainline", Seller: "Trainline", RateID: ticket.ID, SourceRefs: route.SourceRefs,
+					Price: price.Amount, Currency: unit, PriceBasis: "per_person", Provenance: models.PriceLive,
+					RetrievedAt: now, Freshness: models.ClassifyFreshness("trainline", now, now),
+					BookingURL: route.BookingURL, GroundLegs: route.Legs,
+				})
+			}
 		}
 		routes = append(routes, route)
 	}

@@ -89,13 +89,30 @@ func NativeHotelID(h models.HotelResult) string {
 // bridgeHotelRequest keeps total-party Guests compatible with accommodation
 // criteria while sending explicit adult/child occupancy to independent MCPs.
 func bridgeHotelRequest(location string, opts HotelSearchOptions) travelmcp.HotelRequest {
+	filters := append([]string(nil), opts.Amenities...)
+	if opts.MustHaveKitchen {
+		filters = append(filters, "kitchen")
+	}
+	if opts.MustHaveWifi {
+		filters = append(filters, "wifi")
+	}
+	if opts.MustHaveWorkspace {
+		filters = append(filters, "dedicated_workspace")
+	}
+	if opts.MealPlan {
+		// HotelsCombined can require breakfast in the fare. Connectors with
+		// only a generic breakfast filter can still narrow the candidates.
+		filters = append(filters, "breakfast", "free_breakfast")
+	}
 	return travelmcp.HotelRequest{
+		RoomType: opts.RoomType, EcoCertified: opts.EcoCertified,
+		Superhost: opts.Superhost, InstantBook: opts.InstantBook,
 		Location: location, CheckIn: opts.CheckIn, CheckOut: opts.CheckOut,
 		HotelsCombinedSites: append([]string(nil), opts.HotelsCombinedSites...), HotelsCombinedExcludedSites: append([]string(nil), opts.HotelsCombinedExcludedSites...),
 		HotelsCombinedTypes: append([]string(nil), opts.HotelsCombinedTypes...), HotelsCombinedStyles: append([]string(nil), opts.HotelsCombinedStyles...), HotelsCombinedDeals: append([]string(nil), opts.HotelsCombinedDeals...),
 		Adults: max(1, opts.Guests-len(opts.ChildrenAges)), ChildrenAges: append([]int(nil), opts.ChildrenAges...), Rooms: opts.Rooms, MaxPages: opts.MaxPages,
 		Currency: opts.Currency, Sort: opts.Sort, PropertyType: opts.PropertyType,
-		Amenities: append([]string(nil), opts.Amenities...), MinPrice: opts.MinPrice, MaxPrice: opts.MaxPrice,
+		Amenities: filters, MinPrice: opts.MinPrice, MaxPrice: opts.MaxPrice,
 		MinRating: opts.MinRating, Stars: opts.Stars, RefundableRequired: opts.RefundableRequired || opts.FreeCancellation,
 		MinBedrooms: opts.MinBedrooms, MinBeds: opts.MinBeds, MinBathrooms: opts.MinBathrooms,
 	}

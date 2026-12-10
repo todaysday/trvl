@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,15 +24,16 @@ type WeekendOptions struct {
 
 // WeekendDestination is a single destination in the weekend getaway results.
 type WeekendDestination struct {
-	Destination string  `json:"destination"`
-	AirportCode string  `json:"airport_code"`
-	FlightPrice float64 `json:"flight_price"`
-	HotelPrice  float64 `json:"hotel_price"`
-	HotelName   string  `json:"hotel_name,omitempty"`
-	Total       float64 `json:"total"`
-	Currency    string  `json:"currency"`
-	Stops       int     `json:"stops"`
-	AirlineName string  `json:"airline_name,omitempty"`
+	Destination       string  `json:"destination"`
+	AirportCode       string  `json:"airport_code"`
+	FlightPrice       float64 `json:"flight_price"`
+	HotelPrice        float64 `json:"hotel_price"` // total for the requested stay
+	HotelNightlyPrice float64 `json:"hotel_nightly_price,omitempty"`
+	HotelName         string  `json:"hotel_name,omitempty"`
+	Total             float64 `json:"total"`
+	Currency          string  `json:"currency"`
+	Stops             int     `json:"stops"`
+	AirlineName       string  `json:"airline_name,omitempty"`
 }
 
 // WeekendResult is the top-level response for a weekend getaway search.
@@ -53,9 +55,8 @@ func (o *WeekendOptions) defaults() {
 }
 
 // parseMonth parses month strings like "july-2026", "2026-07", "jul-2026".
-// Returns the first Friday of the month as departure date and the following
-// Sunday as return date.
-func parseMonth(month string) (departDate, returnDate string, displayMonth string, err error) {
+// Depart on the first Friday. For the default two-night stay, return Sunday.
+func parseMonth(month string, duration ...int) (departDate, returnDate string, displayMonth string, err error) {
 	formats := []string{
 		"January-2006", "january-2006",
 		"Jan-2006", "jan-2006",
@@ -81,7 +82,11 @@ func parseMonth(month string) (departDate, returnDate string, displayMonth strin
 		d = d.AddDate(0, 0, 1)
 	}
 	departDate = d.Format("2006-01-02")
-	returnDate = d.AddDate(0, 0, 2).Format("2006-01-02") // Sunday
+	nights := 2
+	if len(duration) > 0 && duration[0] > 0 {
+		nights = duration[0]
+	}
+	returnDate = d.AddDate(0, 0, nights).Format(time.DateOnly)
 
 	return departDate, returnDate, displayMonth, nil
 }
@@ -98,7 +103,7 @@ func FindWeekendGetaways(ctx context.Context, origin string, opts WeekendOptions
 		return nil, fmt.Errorf("origin airport is required")
 	}
 
-	departDate, returnDate, displayMonth, err := parseMonth(opts.Month)
+	departDate, returnDate, displayMonth, err := parseMonth(opts.Month, opts.Nights)
 	if err != nil {
 		return nil, err
 	}
@@ -119,12 +124,20 @@ func FindWeekendGetaways(ctx context.Context, origin string, opts WeekendOptions
 	// Detect the actual API currency.
 	apiCurrency := ""
 	if len(exploreResult.Destinations) > 0 {
-		apiCurrency = flights.DetectSourceCurrencyWithClient(ctx, client, origin, exploreResult.Destinations[0].AirportCode)
+		apiCurrency = strings.ToUpper(strings.TrimSpace(flights.DetectSourceCurrencyWithClient(ctx, client, origin, exploreResult.Destinations[0].AirportCode)))
+		if apiCurrency == "" {
+			return nil, fmt.Errorf("cannot combine flight and hotel prices without a confirmed Explore currency")
+		}
 	}
 
 	// Sort by flight price, take top 10 for hotel search.
-	dests := exploreResult.Destinations
-	sort.Slice(dests, func(i, j int) bool {
+	dests := make([]models.ExploreDestination, 0, len(exploreResult.Destinations))
+	for _, d := range exploreResult.Destinations {
+		if d.Price > 0 && (opts.MaxBudget <= 0 || d.Price < opts.MaxBudget) {
+			dests = append(dests, d)
+		}
+	}
+	sort.SliceStable(dests, func(i, j int) bool {
 		return dests[i].Price < dests[j].Price
 	})
 	if len(dests) > 10 {
@@ -157,6 +170,7 @@ func FindWeekendGetaways(ctx context.Context, origin string, opts WeekendOptions
 			}
 
 			hotelOpts := hotels.HotelSearchOptions{
+				Currency: apiCurrency,
 				CheckIn:  departDate,
 				CheckOut: returnDate,
 				Guests:   1,
@@ -188,21 +202,18 @@ func FindWeekendGetaways(ctx context.Context, origin string, opts WeekendOptions
 				return
 			}
 
-			cheapest := filtered[0]
-			for _, h := range filtered[1:] {
-				if h.Price > 0 && h.Price < cheapest.Price {
-					cheapest = h
-				}
-			}
-			if cheapest.Price <= 0 {
+			cheapest := models.CheapestHotelStay(filtered, opts.Nights, apiCurrency)
+			nightly, total := cheapest.StayPrices(opts.Nights)
+			if total <= 0 {
 				return
 			}
 
 			mu.Lock()
 			hotelPrices[idx] = &weekendHotelResult{
-				perNight: cheapest.Price,
-				total:    cheapest.Price * float64(opts.Nights),
+				perNight: nightly,
+				total:    total,
 				name:     cheapest.Name,
+				currency: cheapest.Currency,
 			}
 			mu.Unlock()
 		}(i, d)
@@ -226,6 +237,7 @@ type weekendHotelResult struct {
 	perNight float64
 	total    float64
 	name     string
+	currency string
 }
 
 // assembleWeekendResults builds the ranked destination list from explore
@@ -234,8 +246,8 @@ func assembleWeekendResults(dests []models.ExploreDestination, hotelPrices map[i
 	var results []WeekendDestination
 	for i, d := range dests {
 		hp := hotelPrices[i]
-		if hp == nil {
-			continue // skip destinations where hotel search failed
+		if hp == nil || hp.total <= 0 || d.Price <= 0 || apiCurrency == "" || (hp.currency != "" && !strings.EqualFold(apiCurrency, hp.currency)) {
+			continue // A combined total requires positive amounts in one currency.
 		}
 
 		total := d.Price + hp.total
@@ -249,19 +261,20 @@ func assembleWeekendResults(dests []models.ExploreDestination, hotelPrices map[i
 		}
 
 		results = append(results, WeekendDestination{
-			Destination: cityName,
-			AirportCode: d.AirportCode,
-			FlightPrice: d.Price,
-			HotelPrice:  hp.total,
-			HotelName:   hp.name,
-			Total:       total,
-			Currency:    apiCurrency,
-			Stops:       d.Stops,
-			AirlineName: d.AirlineName,
+			Destination:       cityName,
+			AirportCode:       d.AirportCode,
+			FlightPrice:       d.Price,
+			HotelPrice:        hp.total,
+			HotelNightlyPrice: hp.perNight,
+			HotelName:         hp.name,
+			Total:             total,
+			Currency:          apiCurrency,
+			Stops:             d.Stops,
+			AirlineName:       d.AirlineName,
 		})
 	}
 
-	sort.Slice(results, func(i, j int) bool {
+	sort.SliceStable(results, func(i, j int) bool {
 		return results[i].Total < results[j].Total
 	})
 

@@ -250,6 +250,7 @@ func Discover(ctx context.Context, opts DiscoverOptions) (*DiscoverOutput, error
 			}
 
 			hotelOpts := hotels.HotelSearchOptions{
+				Currency: currency,
 				CheckIn:  t.window.start.Format("2006-01-02"),
 				CheckOut: t.window.end.Format("2006-01-02"),
 				Guests:   1,
@@ -282,20 +283,16 @@ func Discover(ctx context.Context, opts DiscoverOptions) (*DiscoverOutput, error
 			}
 
 			// Pick cheapest with rating >= preference minimum (already filtered).
-			cheapest := filtered[0]
-			for _, h := range filtered[1:] {
-				if h.Price > 0 && h.Price < cheapest.Price {
-					cheapest = h
-				}
-			}
-			if cheapest.Price <= 0 {
+			cheapest := models.CheapestHotelStay(filtered, t.window.nights, currency)
+			nightly, total := cheapest.StayPrices(t.window.nights)
+			if total <= 0 {
 				return
 			}
 
 			hotelMu.Lock()
 			hotelResults[discoverTrialKey{airport: t.dest.AirportCode, nights: t.window.nights}] = &discoverHotelInfo{
-				price:  cheapest.Price,
-				total:  cheapest.Price * float64(t.window.nights),
+				price:  nightly,
+				total:  total,
 				name:   cheapest.Name,
 				rating: cheapest.Rating,
 			}

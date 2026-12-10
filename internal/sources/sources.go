@@ -24,7 +24,7 @@ const (
 )
 
 var catalog = map[Category][]string{
-	Hotels:  {"google_hotels", "trivago", "hometogo", "anyplace", "uniplaces", "wunderflats", "housinganywhere", "landing", "spotahome", "flatio", "blueground", "agoda", "booking", "expedia", "airbnb", "hostelworld", "vrbo", "external", "openbnb", "ghotels", "pricewin", "hotelscombined"},
+	Hotels:  {"google_hotels", "trivago", "hometogo", "anyplace", "uniplaces", "wunderflats", "housinganywhere", "landing", "spotahome", "flatio", "blueground", "agoda", "booking", "expedia", "airbnb", "hostelworld", "vrbo", "openstreetmap-hotels", "external", "openbnb", "ghotels", "pricewin", "hotelscombined"},
 	Flights: {"google_flights", "kiwi", "skiplagged", "ryanair", "wizzair", "transavia", "easyjet", "vueling", "norwegian", "afklm", "pricewin", "virail", "go2trip"},
 	Ground:  {"distribusion", "rome2rio", "flixbus", "regiojet", "eurostar", "eurostar snap", "ns", "db", "trainline", "oebb", "swiss_transport", "vr", "renfe", "trenitalia", "italo", "tallink", "stenaline", "dfds", "vikingline", "eckeroline", "finnlines", "ferryhopper", "european_sleeper", "snalltaget", "transitous", "sncf", "virail", "12go"},
 }
@@ -57,6 +57,12 @@ func canonical(name string) string {
 	switch name {
 	case "google":
 		return "google_hotels"
+	case "googleflights":
+		return "google_flights"
+	case "wizz", "wizz_air":
+		return "wizzair"
+	case "af-klm", "airfranceklm":
+		return "afklm"
 	case "booking.com":
 		return "booking"
 	case "digitransit":
@@ -72,7 +78,11 @@ func Normalize(names []string, category Category) ([]string, error) {
 	valid := Valid(category)
 	seen := map[string]bool{}
 	for _, name := range names {
-		name = canonical(name)
+		if category == Flights && strings.TrimPrefix(strings.ToLower(strings.TrimSpace(name)), "trvl.") == "google" {
+			name = "google_flights"
+		} else {
+			name = canonical(name)
+		}
 		if name == "" {
 			return nil, fmt.Errorf("sources must contain non-empty IDs; valid sources: %s", strings.Join(valid, ", "))
 		}
@@ -163,7 +173,7 @@ func ContextKey(ctx context.Context) string { return Key(From(ctx)) }
 // AnyRuntime tells the hotel pipeline whether native configured providers may
 // contribute. The runtime applies the individual filter again before dispatch.
 func AnyRuntime(names []string) bool {
-	for _, name := range []string{"external", "airbnb", "booking", "hostelworld", "vrbo"} {
+	for _, name := range []string{"external", "airbnb", "booking", "hostelworld", "vrbo", "openstreetmap-hotels"} {
 		if Allows(names, name) {
 			return true
 		}
@@ -198,4 +208,23 @@ func ConfigurationKey() string {
 // also preserves the empty-category sentinel used by composed searches.
 func CopyTo(target, source context.Context) context.Context {
 	return context.WithValue(target, contextKey{}, From(source))
+}
+
+// Family identifies shared inventory for reporting. Never use it as a
+// dispatch key: two clients for one marketplace can return different rates.
+func Family(name string) string {
+	switch id := canonical(name); id {
+	case "openbnb":
+		return "airbnb"
+	case "ghotels", "google hotels":
+		return "google_hotels"
+	case "eurostar snap":
+		return "eurostar"
+	case "booking com":
+		return "booking"
+	case "agoda.com":
+		return "agoda"
+	default:
+		return id
+	}
 }

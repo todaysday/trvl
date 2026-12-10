@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,53 +18,67 @@ func accommodationOffersFromRooms(hotel models.HotelResult, rooms []hotels.RoomT
 	groups := groupRoomsByInventoryIdentity(rooms, need, checkedAt)
 	offers := make([]models.AccommodationOffer, 0, len(groups))
 	for _, group := range groups {
-		room := group.selectedRoom
-		selectedQuote := selectedInventoryQuote(group.quotes)
-		// Fallbacks to the room or the hotel describe the room's own seller,
-		// so another seller's quote never inherits them (#823).
-		own := quoteFromRoomSeller(selectedQuote, room)
-		basis, confidence := "", ""
-		if own {
-			basis, confidence = roomPriceTrust(room)
+		// Evaluate each rate with its own terms and room evidence. Choosing the
+		// cheapest first would reject a room with a matching refundable variant.
+		var best models.AccommodationOffer
+		var bestRank int
+		merged := models.MergeRoomInventoryQuotes(group.quotes)
+		completeness := inventoryCompleteness(merged)
+		for i, selectedQuote := range group.quotes {
+			room := group.rooms[i]
+			// Fallbacks to the room or the hotel describe the room's own seller,
+			// so another seller's quote never inherits them (#823).
+			own := quoteFromRoomSeller(selectedQuote, room)
+			basis, confidence := "", ""
+			if own {
+				basis, confidence = roomPriceTrust(room)
+			}
+			if selectedQuote.PriceBasis != "" {
+				basis = selectedQuote.PriceBasis
+			}
+			if selectedQuote.PriceConfidence != "" {
+				confidence = selectedQuote.PriceConfidence
+			}
+			occupancyAdults, occupancyChildren := selectedQuote.OccupancyAdults, selectedQuote.OccupancyChildren
+			offer := models.AccommodationOffer{
+				PropertyName: hotel.Name,
+				PropertyID:   hotel.HotelID,
+				OfferID:      offerIDForRoomGroup(hotel, room), Source: selectedQuote.Source, RateID: selectedQuote.RateID,
+				AccommodationType: offerAccommodationType(hotel, need),
+				RoomName:          canonicalRoomName(room),
+				Provider:          firstNonEmpty(selectedQuote.Provider, room.Provider),
+				ProviderURL:       offerProviderURL(selectedQuote, room, own),
+				OccupancyAdults:   occupancyAdults,
+				OccupancyChildren: occupancyChildren,
+				Rooms:             selectedQuote.Rooms,
+				Amenities:         append([]string(nil), room.Amenities...),
+				LeadInPrice:       selectedQuote.LeadInPrice,
+				NightlyPrice:      selectedQuote.NightlyPrice,
+				TotalPrice:        selectedQuote.TotalPrice,
+				PriceScope:        selectedQuote.PriceScope, PriceDerived: selectedQuote.PriceDerived,
+				TaxesAndFees:      selectedQuote.TaxesAndFees,
+				TaxesFeesIncluded: selectedQuote.TaxesFeesIncluded,
+				Currency:          selectedQuote.Currency,
+				PriceBasis:        basis,
+				PriceConfidence:   confidence,
+				CheckedAt:         selectedQuote.CheckedAt, ExpiresAt: selectedQuote.ExpiresAt, Warnings: append([]string(nil), selectedQuote.Warnings...),
+				Freshness:             firstNonEmpty(selectedQuote.Freshness, models.ClassifyFreshness(firstNonEmpty(selectedQuote.Provider, room.Provider), checkedAt, checkedAt)),
+				CancellationPolicy:    selectedQuote.CancellationPolicy,
+				Refundable:            selectedQuote.Refundable,
+				FreeCancellation:      selectedQuote.FreeCancellation,
+				Board:                 selectedQuote.Board,
+				BreakfastIncluded:     selectedQuote.BreakfastIncluded,
+				InventoryCompleteness: completeness,
+				InventoryOptions:      merged,
+			}
+			offer = normalizeOfferCurrency(offer, need.Currency)
+			offer = models.EvaluateAccommodationOffer(need, offer, checkedAt)
+			rank := roomInventoryQuoteRank(selectedQuote)
+			if i == 0 || betterInventoryOffer(offer, best, rank, bestRank) {
+				best, bestRank = offer, rank
+			}
 		}
-		if selectedQuote.PriceBasis != "" {
-			basis = selectedQuote.PriceBasis
-		}
-		if selectedQuote.PriceConfidence != "" {
-			confidence = selectedQuote.PriceConfidence
-		}
-		occupancyAdults, occupancyChildren := roomOccupancyEvidence(room, need)
-		offer := models.AccommodationOffer{
-			PropertyName:          hotel.Name,
-			PropertyID:            hotel.HotelID,
-			OfferID:               offerIDForRoomGroup(hotel, room),
-			AccommodationType:     offerAccommodationType(hotel, need),
-			RoomName:              canonicalRoomName(room),
-			Provider:              firstNonEmpty(selectedQuote.Provider, room.Provider),
-			ProviderURL:           offerProviderURL(selectedQuote, room, own),
-			OccupancyAdults:       occupancyAdults,
-			OccupancyChildren:     occupancyChildren,
-			Rooms:                 need.Rooms,
-			Amenities:             append([]string(nil), room.Amenities...),
-			NightlyPrice:          selectedQuote.NightlyPrice,
-			TotalPrice:            selectedQuote.TotalPrice,
-			TaxesAndFees:          selectedQuote.TaxesAndFees,
-			TaxesFeesIncluded:     selectedQuote.TaxesFeesIncluded,
-			Currency:              selectedQuote.Currency,
-			PriceBasis:            basis,
-			PriceConfidence:       confidence,
-			CheckedAt:             checkedAt,
-			Freshness:             firstNonEmpty(selectedQuote.Freshness, models.ClassifyFreshness(firstNonEmpty(selectedQuote.Provider, room.Provider), checkedAt, checkedAt)),
-			CancellationPolicy:    selectedQuote.CancellationPolicy,
-			Refundable:            selectedQuote.Refundable,
-			FreeCancellation:      selectedQuote.FreeCancellation,
-			Board:                 selectedQuote.Board,
-			BreakfastIncluded:     selectedQuote.BreakfastIncluded,
-			InventoryCompleteness: inventoryCompleteness(group.quotes),
-			InventoryOptions:      group.quotes,
-		}
-		offer = normalizeOfferCurrency(offer, need.Currency)
-		offers = append(offers, models.EvaluateAccommodationOffer(need, offer, checkedAt))
+		offers = append(offers, best)
 	}
 	return offers
 }
@@ -99,6 +114,7 @@ func normalizeOfferCurrency(offer models.AccommodationOffer, want string) models
 	if !ok {
 		return offer
 	}
+	offer.LeadInPrice *= rate
 	offer.NightlyPrice *= rate
 	offer.TotalPrice *= rate
 	offer.TaxesAndFees *= rate
@@ -107,42 +123,50 @@ func normalizeOfferCurrency(offer models.AccommodationOffer, want string) models
 	return offer
 }
 
+func betterInventoryOffer(candidate, best models.AccommodationOffer, rank, bestRank int) bool {
+	if candidate.CriteriaMatched != best.CriteriaMatched {
+		return candidate.CriteriaMatched
+	}
+	if rank != bestRank {
+		return rank > bestRank
+	}
+	if candidate.Currency != best.Currency {
+		return false
+	}
+	if candidate.TotalPrice > 0 && best.TotalPrice > 0 {
+		return candidate.TotalPrice < best.TotalPrice
+	}
+	return candidate.NightlyPrice > 0 && best.NightlyPrice > 0 && candidate.NightlyPrice < best.NightlyPrice
+}
+
+// Keep a link to the exact room for each sighting until terms are evaluated.
 type roomInventoryGroup struct {
-	key          string
-	selectedRoom hotels.RoomType
-	quotes       []models.RoomInventoryQuote
+	rooms  []hotels.RoomType
+	quotes []models.RoomInventoryQuote
 }
 
 func groupRoomsByInventoryIdentity(rooms []hotels.RoomType, need models.AccommodationNeed, checkedAt time.Time) []roomInventoryGroup {
 	groups := make([]roomInventoryGroup, 0, len(rooms))
 	byKey := make(map[string]int, len(rooms))
 	for _, room := range rooms {
-		if comparableRoomPrice(room) <= 0 || room.Currency == "" {
-			continue
-		}
 		key := canonicalRoomKey(room)
 		if key == "" {
 			key = strings.ToLower(strings.TrimSpace(room.Provider + "|" + room.Name))
 		}
-		quotes := roomInventoryQuotes(room, need, checkedAt)
-		if len(quotes) == 0 {
-			continue
-		}
-		if idx, ok := byKey[key]; ok {
-			group := &groups[idx]
-			group.quotes = appendRoomInventoryQuotes(group.quotes, quotes...)
-			if roomInventoryRoomRank(room) > roomInventoryRoomRank(group.selectedRoom) ||
-				(roomInventoryRoomRank(room) == roomInventoryRoomRank(group.selectedRoom) && comparableRoomPrice(room) < comparableRoomPrice(group.selectedRoom)) {
-				group.selectedRoom = room
+		for _, q := range roomInventoryQuotes(room, need, checkedAt) {
+			if roomInventoryQuotePrice(q) <= 0 || q.Currency == "" {
+				continue
 			}
-			continue
+			idx, ok := byKey[key]
+			if !ok {
+				idx = len(groups)
+				byKey[key] = idx
+				groups = append(groups, roomInventoryGroup{})
+			}
+			g := &groups[idx]
+			g.quotes = append(g.quotes, q)
+			g.rooms = append(g.rooms, room)
 		}
-		byKey[key] = len(groups)
-		groups = append(groups, roomInventoryGroup{
-			key:          key,
-			selectedRoom: room,
-			quotes:       appendRoomInventoryQuotes(nil, quotes...),
-		})
 	}
 	return groups
 }
@@ -162,14 +186,15 @@ func roomInventoryQuoteFromRoom(room hotels.RoomType, need models.AccommodationN
 	basis, confidence := roomPriceTrust(room)
 	occupancyAdults, occupancyChildren := roomOccupancyEvidence(room, need)
 	return completeRoomInventoryQuote(models.RoomInventoryQuote{
-		Provider:           room.Provider,
-		ProviderRoomName:   room.Name,
-		ProviderRateName:   room.RatePlanName,
-		ProviderURL:        room.ProviderURL,
-		RateID:             room.RateID,
-		MatchConfidence:    room.MatchConfidence,
-		NightlyPrice:       roomNightlyPrice(room),
-		TotalPrice:         room.TotalPrice,
+		Provider: room.Provider, Source: room.Source,
+		ProviderRoomName: room.Name,
+		ProviderRateName: room.RatePlanName,
+		ProviderURL:      room.ProviderURL,
+		RateID:           room.RateID,
+		MatchConfidence:  room.MatchConfidence,
+		NightlyPrice:     roomNightlyPrice(room),
+		TotalPrice:       room.TotalPrice,
+		PriceScope:       room.PriceScope, PriceDerived: room.PriceDerived,
 		TaxesAndFees:       room.TaxesAndFees,
 		TaxesFeesIncluded:  room.TaxesFeesIncluded,
 		Currency:           room.Currency,
@@ -196,8 +221,11 @@ func roomInventoryQuoteFromRoom(room hotels.RoomType, need models.AccommodationN
 // check time) fill for every quote.
 func completeRoomInventoryQuote(quote models.RoomInventoryQuote, room hotels.RoomType, need models.AccommodationNeed, checkedAt time.Time) models.RoomInventoryQuote {
 	own := quoteFromRoomSeller(quote, room)
-	if quote.Provider == "" {
+	if quote.Provider == "" && (quote.Source == "" || quote.Source == room.Source) {
 		quote.Provider = room.Provider
+	}
+	if quote.Source == "" && sellerKey(quote.Provider) == sellerKey(room.Provider) {
+		quote.Source = room.Source
 	}
 	if quote.ProviderRoomName == "" {
 		quote.ProviderRoomName = room.Name
@@ -220,18 +248,82 @@ func completeRoomInventoryQuote(quote models.RoomInventoryQuote, room hotels.Roo
 	if quote.Freshness == "" && !quote.CheckedAt.IsZero() {
 		quote.Freshness = models.ClassifyFreshness(quote.Provider, quote.CheckedAt, checkedAt)
 	}
+	quote.CompletePriceUnits(need.CheckIn, need.CheckOut)
 	return quote
 }
 
-// quoteFromRoomSeller reports whether a quote is the room's own seller's:
-// no seller named, or the same name ignoring case and spacing. internal/hotels
-// names every room's seller, so two concrete names are compared.
-func quoteFromRoomSeller(quote models.RoomInventoryQuote, room hotels.RoomType) bool {
-	return quote.Provider == "" || sellerKey(quote.Provider) == sellerKey(room.Provider)
+// Rate terms must never migrate between two rates from the same seller.
+func quoteFromRoomSeller(q models.RoomInventoryQuote, r hotels.RoomType) bool {
+	if q.PriceScope != "" && r.PriceScope != "" && q.PriceScope != r.PriceScope {
+		return false
+	}
+	if q.Provider != "" && sellerKey(q.Provider) != sellerKey(r.Provider) {
+		return false
+	}
+	if q.Source != "" && r.Source != "" && q.Source != r.Source {
+		return false
+	}
+	if q.RateID != r.RateID && (q.RateID != "" || r.RateID != "") {
+		return false
+	}
+	if q.ProviderRateName != "" && r.RatePlanName != "" && q.ProviderRateName != r.RatePlanName {
+		return false
+	}
+	if q.ProviderURL != "" && r.ProviderURL != "" && q.ProviderURL != r.ProviderURL {
+		return false
+	}
+	if q.Currency != "" && r.Currency != "" && !strings.EqualFold(q.Currency, r.Currency) {
+		return false
+	}
+	if q.TaxesAndFees > 0 && r.TaxesAndFees > 0 && q.TaxesAndFees != r.TaxesAndFees {
+		return false
+	}
+	if q.TotalPrice > 0 && r.TotalPrice > 0 && q.TotalPrice != r.TotalPrice {
+		return false
+	}
+	if q.NightlyPrice > 0 && r.NightlyPrice > 0 && q.NightlyPrice != r.NightlyPrice {
+		return false
+	}
+	for _, pair := range [][2]*bool{{q.Refundable, r.Refundable}, {q.FreeCancellation, r.FreeCancellation}, {q.BreakfastIncluded, r.BreakfastIncluded}, {q.TaxesFeesIncluded, r.TaxesFeesIncluded}} {
+		if pair[0] != nil && pair[1] != nil && *pair[0] != *pair[1] {
+			return false
+		}
+	}
+	if q.Board != "" && r.Board != "" && q.Board != r.Board {
+		return false
+	}
+	return q.CancellationPolicy == "" || r.CancellationPolicy == "" || q.CancellationPolicy == r.CancellationPolicy
+}
+
+// Occupancy refers to the priced party, not to a room's maximum capacity.
+// Unspecified occupancy cannot contradict a parent rate.
+func differentQuotedParty(a, b models.RoomInventoryQuote) bool {
+	if a.Rooms > 0 && b.Rooms > 0 && a.Rooms != b.Rooms {
+		return true
+	}
+	if a.OccupancyAdults > 0 && b.OccupancyAdults > 0 && a.OccupancyAdults != b.OccupancyAdults {
+		return true
+	}
+	if a.OccupancyAdults == 0 && len(a.OccupancyChildren) == 0 || b.OccupancyAdults == 0 && len(b.OccupancyChildren) == 0 {
+		return false
+	}
+	left, right := slices.Clone(a.OccupancyChildren), slices.Clone(b.OccupancyChildren)
+	slices.Sort(left)
+	slices.Sort(right)
+	return !slices.Equal(left, right)
 }
 
 func sellerKey(s string) string {
-	return normalizeName(s)
+	switch key := normalizeName(s); key {
+	case "booking", "booking.com":
+		return "booking.com"
+	case "agoda.com":
+		return "agoda"
+	case "google_hotels":
+		return "google hotels"
+	default:
+		return key
+	}
 }
 
 // normalizeName lowercases a name and collapses its spacing, for seller and
@@ -242,25 +334,28 @@ func normalizeName(s string) string {
 
 // fillSellerFields fills a quote's seller-bound gaps from its own seller's room.
 func fillSellerFields(quote models.RoomInventoryQuote, room hotels.RoomType) models.RoomInventoryQuote {
+	if quote.PriceScope == "" {
+		quote.PriceScope = room.PriceScope
+	}
+	if quote.PriceDerived == "" && (room.PriceDerived == "nightly_price" && quote.NightlyPrice == 0 || room.PriceDerived == "total_price" && quote.TotalPrice == 0) {
+		quote.PriceDerived = room.PriceDerived
+	}
 	if quote.Currency == "" {
 		quote.Currency = room.Currency
 	}
 	if quote.ProviderURL == "" {
 		quote.ProviderURL = room.ProviderURL
 	}
-	if quote.NightlyPrice == 0 {
+	if quote.LeadInPrice == 0 && quote.NightlyPrice == 0 && (room.NightlyPrice > 0 || quote.TotalPrice == 0) {
 		quote.NightlyPrice = roomNightlyPrice(room)
 	}
-	if quote.TotalPrice == 0 {
+	if quote.LeadInPrice == 0 && quote.TotalPrice == 0 {
 		quote.TotalPrice = room.TotalPrice
 	}
-	// Property-level rooms expose only a lead-in figure in room.Price, which is
-	// not a nightly rate (roomNightlyPrice returns 0 for them). Preserve that
-	// figure as a property-level total so the quote retains a price without
-	// claiming a fabricated nightly rate; PriceBasis stays lead_in/unverified.
-	if quote.TotalPrice == 0 && quote.NightlyPrice == 0 && room.Price > 0 &&
+	// An unspecific advertised amount has no reliable unit.
+	if quote.LeadInPrice == 0 && quote.TotalPrice == 0 && quote.NightlyPrice == 0 && room.Price > 0 &&
 		roomMatchConfidence(room) == models.RoomInventoryMatchPropertyLevelOnly {
-		quote.TotalPrice = room.Price
+		quote.LeadInPrice = room.Price
 	}
 	if quote.TaxesAndFees == 0 {
 		quote.TaxesAndFees = room.TaxesAndFees
@@ -284,58 +379,28 @@ func fillSellerFields(quote models.RoomInventoryQuote, room hotels.RoomType) mod
 		quote.BreakfastIncluded = room.BreakfastIncluded
 	}
 	if quote.PriceBasis == "" || quote.PriceConfidence == "" {
-		quote.PriceBasis, quote.PriceConfidence = roomPriceTrust(room)
+		basis, confidence := roomPriceTrust(room)
+		if quote.PriceBasis == "" {
+			quote.PriceBasis = basis
+		}
+		if quote.PriceConfidence == "" {
+			quote.PriceConfidence = confidence
+		}
 	}
 	return quote
-}
-
-func appendRoomInventoryQuotes(existing []models.RoomInventoryQuote, quotes ...models.RoomInventoryQuote) []models.RoomInventoryQuote {
-	for _, quote := range quotes {
-		if roomInventoryQuotePrice(quote) <= 0 || quote.Currency == "" {
-			continue
-		}
-		key := roomInventoryQuoteKey(quote)
-		duplicate := false
-		for _, current := range existing {
-			if roomInventoryQuoteKey(current) == key {
-				duplicate = true
-				break
-			}
-		}
-		if !duplicate {
-			existing = append(existing, quote)
-		}
-	}
-	return existing
-}
-
-func selectedInventoryQuote(quotes []models.RoomInventoryQuote) models.RoomInventoryQuote {
-	if len(quotes) == 0 {
-		return models.RoomInventoryQuote{}
-	}
-	selected := quotes[0]
-	for _, quote := range quotes[1:] {
-		if roomInventoryQuoteRank(quote) > roomInventoryQuoteRank(selected) {
-			selected = quote
-			continue
-		}
-		if roomInventoryQuoteRank(quote) == roomInventoryQuoteRank(selected) {
-			qp, sp := roomInventoryQuotePrice(quote), roomInventoryQuotePrice(selected)
-			if qp > 0 && (sp == 0 || qp < sp) {
-				selected = quote
-			}
-		}
-	}
-	return selected
 }
 
 func inventoryCompleteness(quotes []models.RoomInventoryQuote) string {
 	if len(quotes) == 0 {
 		return models.RoomInventoryCompletenessNoProviderInventory
 	}
+	sellers := map[string]bool{}
 	propertyLevel := 0
 	exact := 0
 	for _, quote := range quotes {
+		if seller := sellerKey(quote.Provider); seller != "" && seller != "provider" && seller != "unknown" {
+			sellers[seller] = true
+		}
 		switch quote.MatchConfidence {
 		case models.RoomInventoryMatchPropertyLevelOnly:
 			propertyLevel++
@@ -346,7 +411,7 @@ func inventoryCompleteness(quotes []models.RoomInventoryQuote) string {
 	if propertyLevel == len(quotes) {
 		return models.RoomInventoryCompletenessPropertyLevelOnly
 	}
-	if len(quotes) == 1 {
+	if len(sellers) <= 1 {
 		return models.RoomInventoryCompletenessSingleProvider
 	}
 	if exact == len(quotes) {
@@ -367,6 +432,9 @@ func canonicalRoomKey(room hotels.RoomType) string {
 	if bed := normalizeName(room.BedType); bed != "" {
 		parts = append(parts, "bed:"+bed)
 	}
+	if room.SizeM2 > 0 {
+		parts = append(parts, fmt.Sprintf("sqm:%g", room.SizeM2))
+	}
 	if room.MaxGuests > 0 {
 		parts = append(parts, fmt.Sprintf("guests:%d", room.MaxGuests))
 	}
@@ -385,11 +453,6 @@ func roomMatchConfidence(room hotels.RoomType) string {
 		return room.MatchConfidence
 	}
 	return models.RoomInventoryMatchExact
-}
-
-func roomInventoryRoomRank(room hotels.RoomType) int {
-	basis, confidence := roomPriceTrust(room)
-	return roomInventoryPriceRank(basis, confidence, roomMatchConfidence(room))
 }
 
 func roomInventoryQuoteRank(quote models.RoomInventoryQuote) int {
@@ -431,19 +494,7 @@ func roomInventoryQuotePrice(quote models.RoomInventoryQuote) float64 {
 	if quote.TotalPrice > 0 {
 		return quote.TotalPrice
 	}
-	return quote.NightlyPrice
-}
-
-func roomInventoryQuoteKey(quote models.RoomInventoryQuote) string {
-	return strings.ToLower(strings.Join([]string{
-		quote.Provider,
-		quote.ProviderRoomName,
-		quote.ProviderRateName,
-		quote.Currency,
-		fmt.Sprintf("%.2f", quote.NightlyPrice),
-		fmt.Sprintf("%.2f", quote.TotalPrice),
-		quote.CancellationPolicy,
-	}, "|"))
+	return firstPositiveFloat(quote.NightlyPrice, quote.LeadInPrice)
 }
 
 func adultsFromGuests(guests int, childrenAges []int) int {
@@ -518,16 +569,16 @@ func roomPriceTrust(room hotels.RoomType) (string, string) {
 	basis := models.PriceBasisRoomNightly
 	confidence := models.PriceConfidenceRoomLevel
 	if roomMatchConfidence(room) == models.RoomInventoryMatchPropertyLevelOnly {
-		return models.PriceBasisLeadIn, models.PriceConfidenceUnverified
+		return firstNonEmpty(room.PriceBasis, models.PriceBasisLeadIn), models.PriceConfidenceUnverified
 	}
-	if room.TotalPrice > 0 {
+	if room.TotalPrice > 0 && room.PriceDerived != "total_price" {
 		basis = models.PriceBasisRoomTotal
 		if room.TaxesFeesIncluded != nil && *room.TaxesFeesIncluded {
 			basis = models.PriceBasisTaxInclusiveTotal
 			confidence = models.PriceConfidenceVerified
 		}
 	}
-	return basis, confidence
+	return firstNonEmpty(room.PriceBasis, basis), firstNonEmpty(room.PriceConfidence, confidence)
 }
 
 func roomNightlyPrice(room hotels.RoomType) float64 {
@@ -537,8 +588,8 @@ func roomNightlyPrice(room hotels.RoomType) float64 {
 	// Property-level lead-in prices are NOT nightly rates — e.g. a HousingAnywhere
 	// mid-term rental's room.Price is monthly rent (issue #277). Presenting it as a
 	// per-night figure fabricated a ~30x inflated nightly rate. Return 0 (no nightly
-	// claim) for property-level rooms; the lead-in figure stays in TotalPrice.
-	if roomMatchConfidence(room) == models.RoomInventoryMatchPropertyLevelOnly {
+	// claim) for property-level rooms; the amount stays in LeadInPrice.
+	if roomMatchConfidence(room) == models.RoomInventoryMatchPropertyLevelOnly || room.TotalPrice > 0 || room.PriceBasis != "" && room.PriceBasis != models.PriceBasisRoomNightly {
 		return 0
 	}
 	return room.Price
@@ -581,50 +632,40 @@ func newHotelDetailError(scope, code string, err error) hotelDetailError {
 }
 
 func verifiedRateFromRooms(hotel models.HotelResult, rooms []hotels.RoomType, checkedAt time.Time) *hotelVerifiedRate {
-	if checkedAt.IsZero() {
-		checkedAt = time.Now()
-	}
-	var selected *hotels.RoomType
-	selectedComparable := 0.0
-	for i := range rooms {
-		room := &rooms[i]
-		comparable := comparableRoomPrice(*room)
-		if comparable <= 0 || room.Currency == "" {
+	return verifiedRateFromOffers(accommodationOffersFromRooms(hotel, rooms, models.AccommodationNeed{}, checkedAt))
+}
+
+// Use the same winning rate as the published offers, including after a
+// response-budget cut. Never compare a nightly amount with a stay total.
+func verifiedRateFromOffers(offers []models.AccommodationOffer) *hotelVerifiedRate {
+	var best *models.AccommodationOffer
+	var bestRank int
+	for i := range offers {
+		o := &offers[i]
+		if o.Currency == "" || o.PriceBasis == models.PriceBasisLeadIn || o.PriceConfidence == models.PriceConfidenceUnverified ||
+			o.InventoryCompleteness == models.RoomInventoryCompletenessPropertyLevelOnly || o.TotalPrice <= 0 && o.NightlyPrice <= 0 {
 			continue
 		}
-		if selected == nil || comparable < selectedComparable {
-			selected = room
-			selectedComparable = comparable
+		rank := roomInventoryPriceRank(o.PriceBasis, o.PriceConfidence, "")
+		if best == nil || betterInventoryOffer(*o, *best, rank, bestRank) {
+			best, bestRank = o, rank
 		}
 	}
-	if selected == nil {
+	if best == nil {
 		return nil
 	}
-
-	basis, confidence := roomPriceTrust(*selected)
-	nightly := selected.NightlyPrice
-	if nightly == 0 {
-		nightly = selected.Price
+	amount := firstPositiveFloat(best.TotalPrice, best.NightlyPrice)
+	if best.PriceDerived == "total_price" {
+		amount = best.NightlyPrice
 	}
 	return &hotelVerifiedRate{
-		Provider:           selected.Provider,
-		RoomName:           selected.Name,
-		Price:              selectedComparable,
-		NightlyPrice:       nightly,
-		TotalPrice:         selected.TotalPrice,
-		TaxesAndFees:       selected.TaxesAndFees,
-		TaxesFeesIncluded:  selected.TaxesFeesIncluded,
-		Currency:           selected.Currency,
-		BookingURL:         selected.ProviderURL, // never the hotel's link, which can be another seller's
-		PriceBasis:         basis,
-		PriceConfidence:    confidence,
-		RetrievedAt:        checkedAt,
-		Freshness:          models.ClassifyFreshness(selected.Provider, checkedAt, checkedAt),
-		CancellationPolicy: selected.CancellationPolicy,
-		Board:              selected.Board,
-		BreakfastIncluded:  selected.BreakfastIncluded,
-		Refundable:         selected.Refundable,
-		FreeCancellation:   selected.FreeCancellation,
+		Source: best.Source, RateID: best.RateID, Provider: best.Provider, RoomName: best.RoomName,
+		Price: amount, PriceScope: best.PriceScope, PriceDerived: best.PriceDerived,
+		NightlyPrice: best.NightlyPrice, TotalPrice: best.TotalPrice,
+		TaxesAndFees: best.TaxesAndFees, TaxesFeesIncluded: best.TaxesFeesIncluded,
+		Currency: best.Currency, BookingURL: best.ProviderURL, PriceBasis: best.PriceBasis, PriceConfidence: best.PriceConfidence,
+		RetrievedAt: best.CheckedAt, Freshness: best.Freshness, CancellationPolicy: best.CancellationPolicy,
+		Board: best.Board, BreakfastIncluded: best.BreakfastIncluded, Refundable: best.Refundable, FreeCancellation: best.FreeCancellation,
 	}
 }
 

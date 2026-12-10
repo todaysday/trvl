@@ -8,12 +8,21 @@ import (
 	"sync"
 
 	"github.com/MikkoParkkola/trvl/internal/models"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 // SearchMultiAirport searches flights across multiple origin and destination airports.
 // Runs all origin×destination combinations in parallel (max 5 concurrent) and merges
 // results sorted by price. Each flight already contains departure/arrival airport codes.
 func SearchMultiAirport(ctx context.Context, origins, destinations []string, date string, opts SearchOptions) (*models.FlightSearchResult, error) {
+	ctx, selected, err := sources.Bind(ctx, opts.Sources, sources.Flights)
+	if err != nil {
+		return nil, err
+	}
+	opts.Sources = selected
+	if opts.Currency == "" {
+		opts.Currency = sources.RequestCurrency(ctx)
+	}
 	client := DefaultClient()
 	opts.defaults()
 
@@ -36,7 +45,10 @@ func SearchMultiAirport(ctx context.Context, origins, destinations []string, dat
 	// treat AFKLM as unconfigured. AFKLM results carry their real departure airport codes
 	// and are simply pooled. Non-AFKLM providers are unaffected.
 	subOpts := opts
-	if opts.ReturnDate != "" && len(origins) > 0 && len(destinations) > 0 {
+	// Only fares and statuses are pooled here. Running a separate savings
+	// sweep for every airport pair produced no user-visible result.
+	subOpts.NoHacks = true
+	if opts.ReturnDate != "" && sources.Allows(opts.Sources, "afklm") {
 		primO := origins[0]
 		primD := destinations[0]
 		afklmFl, afklmSt := searchAFKLMNativeRoundTrip(ctx, primO, primD, date, opts.ReturnDate, opts)
@@ -60,11 +72,14 @@ func SearchMultiAirport(ctx context.Context, origins, destinations []string, dat
 		err          error
 	}
 	var outcomes []*pairOutcome
+	seen := make(map[[2]string]bool)
 	for _, orig := range origins {
 		for _, dest := range destinations {
-			if orig == dest {
+			pair := [2]string{orig, dest}
+			if orig == dest || seen[pair] {
 				continue
 			}
+			seen[pair] = true
 			attempted++
 			out := &pairOutcome{origin: orig, dest: dest}
 			outcomes = append(outcomes, out)
@@ -111,7 +126,12 @@ func SearchMultiAirport(ctx context.Context, origins, destinations []string, dat
 		}
 	}
 
-	sortFlightResults(allFlights, opts.SortBy)
+	if opts.ReturnDate != "" {
+		// AF-KLM was fetched outside the pair searches and may sell a
+		// return already priced by one of those searches.
+		allFlights = mergeConfirmedReturns(allFlights, opts)
+	}
+	SortFlightResults(allFlights, opts.SortBy, opts.Currency)
 
 	completeness := models.ComputeCompleteness(statuses)
 	// Only a search with no fares at all is a failure: AFKLM fares from the

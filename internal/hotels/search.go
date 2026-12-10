@@ -1,14 +1,17 @@
 package hotels
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/MikkoParkkola/trvl/internal/batchexec"
 	"github.com/MikkoParkkola/trvl/internal/breaker"
+	"github.com/MikkoParkkola/trvl/internal/consent"
 	"github.com/MikkoParkkola/trvl/internal/logredact"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/providers"
@@ -83,8 +86,21 @@ func DefaultClient() *batchexec.Client {
 	return defaultClient
 }
 
+type hotelPageCoverage struct{ reason string }
+
+func (opts HotelSearchOptions) markLimited(reason string) {
+	if opts.pageCoverage != nil {
+		opts.pageCoverage.reason = reason
+	}
+}
+
 // HotelSearchOptions configures a hotel search.
 type HotelSearchOptions struct {
+	// Per-provider local report. Never shared across concurrent providers.
+	pageCoverage *hotelPageCoverage
+	// A name search with an explicit city uses this for free-text backends.
+	// Other providers see the city only, so each runs at most once.
+	propertyQuery               string
 	HotelsCombinedSites         []string
 	HotelsCombinedExcludedSites []string
 	HotelsCombinedTypes         []string
@@ -197,7 +213,8 @@ func SearchHotelsWithClient(ctx context.Context, client *batchexec.Client, locat
 // searchHotelsCore performs the actual hotel search without singleflight wrapping.
 // call records every Google request, in order, for the run's caller (#826).
 func searchHotelsCore(ctx context.Context, client *batchexec.Client, location string, opts HotelSearchOptions, call *googleCall) (*models.HotelSearchResult, error) {
-	googleLocation := normalizeHotelCity(location)
+	textQuery := cmp.Or(opts.propertyQuery, location)
+	googleLocation := normalizeHotelCity(textQuery)
 	pageLimit := hotelPageLimit(opts.MaxPages)
 	// Independent MCPs do not depend on Google's pages. Start their polling
 	// immediately so native discovery cannot consume their 90-second budget.
@@ -205,10 +222,23 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 	bridgeDone := make(chan []hotelAuxOutcome, 1)
 	go func() { bridgeDone <- collectHotelAuxTasks(ctx, hotelAuxProviderTimeout, bridgeTasks) }()
 
-	// Determine which sort orders to use. When MaxPages is 1 (compound
-	// commands that only need the cheapest result), skip sort diversity.
+	// Ask Google for the intended ranking before the page cap. Only an
+	// unranked, multi-page exploration benefits from diverse sort orders.
 	sortOrders := googleSortOrders
-	if pageLimit <= 1 {
+	switch strings.ToLower(strings.TrimSpace(opts.Sort)) {
+	case "price", "cheapest":
+		sortOrders = []string{"8"}
+	case "rating":
+		sortOrders = []string{"3"}
+	case "":
+		if pageLimit == 1 {
+			sortOrders = []string{""}
+		}
+	default:
+		// Other public orders have no known wire code. Rank locally.
+		sortOrders = []string{""}
+	}
+	if opts.Scope == SearchScopeProperty || opts.propertyQuery != "" {
 		sortOrders = []string{""}
 	}
 
@@ -226,7 +256,8 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 	// googlePrimaryErr holds a failure of Google's primary-sort fetch. It is not
 	// fatal on its own: auxiliary providers run in parallel and may still return
 	// hotels. It is surfaced only if every provider comes back empty.
-	var googlePrimaryErr error
+	var googlePrimaryErr, googlePageErr error
+	var pageCapped bool
 	// Accumulate raw results per-page; MergeHotelResults deduplicates at the end.
 	var rawBatches [][]models.HotelResult
 	var providerStatuses []models.ProviderStatus
@@ -248,6 +279,7 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 	if !sources.Allows(opts.Sources, "google_hotels") {
 		sortOrders = nil
 	}
+googleSearch:
 	for sortIdx, googleSort := range sortOrders {
 		// Bail if context is already cancelled (tool timeout hit).
 		if ctx.Err() != nil {
@@ -264,49 +296,36 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 			}
 		}
 
-		// Fetch first page for this sort order (with metadata on the primary sort).
-		firstPage, err := fetchHotelPageFullFn(ctx, client, googleLocation, opts, 0, googleSort)
-		call.note(0, err)
-		if err != nil {
-			if sortIdx == 0 {
-				// Primary Google sort failed. Don't abort the whole search:
-				// auxiliary providers (Booking, Trivago, HomeToGo, Agoda, …)
-				// run in parallel and may still return real hotels. Capture
-				// the error and surface it only if every provider comes back
-				// empty (see the post-merge check below). A single bot-blocked
-				// provider must never discard results the others found.
-				googlePrimaryErr = err
-				HotelRateManager.Record429("google")
-				break
-			}
-			// Secondary sort failed — non-fatal, keep what we have.
-			HotelRateManager.Record429("google")
-			break
-		}
-		HotelRateManager.RecordRequest("google")
-
-		if sortIdx == 0 {
-			totalAvailable = firstPage.TotalAvailable
-		}
-
-		tagged := tagHotelSource(firstPage.Hotels, "google_hotels")
-		rawBatches = append(rawBatches, tagged)
-
-		// Paginate within this sort order.
-		for page := 1; page < pageLimit; page++ {
-			pageHotels, err := fetchHotelPage(ctx, client, googleLocation, opts, page*pageSize, googleSort)
+		// A refusal on any page terminates Google for this run, including
+		// other sort orders. Earlier pages and independent providers survive.
+		for page := 0; page < pageLimit; page++ {
+			current, err := fetchHotelPageFullFn(ctx, client, googleLocation, opts, page*pageSize, googleSort)
 			call.note(0, err)
 			if err != nil {
-				// Non-fatal: keep what we have from previous pages.
+				if sortIdx == 0 && page == 0 {
+					googlePrimaryErr = err
+				} else {
+					googlePageErr = err
+				}
+				break googleSearch
+			}
+			HotelRateManager.RecordRequest("google")
+			if sortIdx == 0 && page == 0 {
+				totalAvailable = current.TotalAvailable
+			}
+			if len(current.Hotels) == 0 {
 				break
 			}
-			if len(pageHotels) == 0 {
-				// End of results for this sort order.
+			rawBatches = append(rawBatches, tagHotelSource(current.Hotels, "google_hotels"))
+			if totalAvailable > 0 && page*pageSize+len(current.Hotels) >= totalAvailable {
 				break
 			}
-			rawBatches = append(rawBatches, tagHotelSource(pageHotels, "google_hotels"))
+			if page+1 == pageLimit && (totalAvailable > 0 || len(current.Hotels) >= pageSize) {
+				pageCapped = true
+			}
 		}
 	}
+	rememberGoogleListRefusal(ctx, call.refusal())
 	googleRows := countHotelBatchResults(rawBatches)
 	switch {
 	case !sources.Allows(opts.Sources, "google_hotels"):
@@ -327,6 +346,15 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 		st := hotelProviderStatusFromError("google_hotels", "Google Hotels", call.refusal())
 		st.Results = googleRows
 		addProviderStatus(st)
+	case googlePageErr != nil:
+		st := hotelProviderStatusFromError("google_hotels", "Google Hotels", googlePageErr)
+		st.Status, st.Results = models.StatusPartial, googleRows
+		addProviderStatus(st)
+	case pageCapped || totalAvailable > googleRows:
+		addProviderStatus(models.ProviderStatus{
+			ID: "google_hotels", Name: "Google Hotels", Status: models.StatusPartial,
+			Results: googleRows, Reason: "page_limit", Error: "Only a subset of Google Hotels results was retrieved. Ranking covers fetched pages only.",
+		})
 	default:
 		addProviderStatus(hotelProviderStatusFromResults("google_hotels", "Google Hotels", googleRows))
 	}
@@ -357,7 +385,13 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 						FixHint: "wait for the cooldown to elapse, then it retries automatically",
 					}}}
 				}
-				res, err := search(providerCtx, location, auxOpts)
+				query := location
+				if id == "booking" {
+					query = textQuery
+				}
+				providerOpts := auxOpts
+				providerOpts.pageCoverage = &hotelPageCoverage{}
+				res, err := search(providerCtx, query, providerOpts)
 				if ctxErr := providerCtx.Err(); ctxErr != nil {
 					slog.Warn(id+" search failed", "error", logredact.Err(ctxErr))
 					return hotelAuxOutcome{
@@ -380,9 +414,14 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 				if source != "" {
 					res = tagHotelSource(res, source)
 				}
+				status := hotelProviderStatusFromResults(id, name, len(res))
+				if reason := providerOpts.pageCoverage.reason; reason != "" {
+					status.Status, status.Reason = models.StatusPartial, reason
+					status.Error = "Ranking covers only the retrieved subset of " + name + " listings."
+				}
 				return hotelAuxOutcome{
 					results:       res,
-					statuses:      []models.ProviderStatus{hotelProviderStatusFromResults(id, name, len(res))},
+					statuses:      []models.ProviderStatus{status},
 					breakerAction: hotelAuxBreakerSuccess,
 				}
 			},
@@ -538,7 +577,10 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 				Bounds:            resolvedBounds(location),
 				MaxPages:          opts.MaxPages,
 			}
-			res, statuses, err := eprt.SearchHotels(providerCtx, location, lat, lon,
+			if opts.propertyQuery != "" {
+				filters.Place = location
+			}
+			res, statuses, err := eprt.SearchHotels(providerCtx, textQuery, lat, lon,
 				auxOpts.CheckIn, auxOpts.CheckOut, auxOpts.Currency, auxOpts.Guests, filters)
 			if providerCtx.Err() != nil {
 				return hotelAuxOutcome{statuses: []models.ProviderStatus{hotelProviderStatusFromError("external", "Configured hotel providers", providerCtx.Err())}}
@@ -556,6 +598,23 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 
 	auxTasks = selectedHotelAuxTasks(auxTasks, opts.Sources)
 	auxTasks = scopedAuxTasks(auxTasks, opts.Scope)
+	eligible := auxTasks[:0]
+	monthly := allowsMonthly(opts)
+	for _, task := range auxTasks {
+		switch {
+		case !monthly && MonthlyOnlyProvider(task.id):
+			reason := "nightly_only"
+			if opts.StayTerm == StayIncludeMonthly || opts.StayTerm == StayAuto {
+				reason = "below_calendar_month"
+			}
+			addProviderStatus(models.ProviderStatus{ID: task.id, Name: task.name, Status: models.StatusSkipped, Reason: reason})
+		case task.id == "booking" && consent.CookiesDeclined() && consent.Tier2Declined():
+			addProviderStatus(models.ProviderStatus{ID: task.id, Name: task.name, Status: models.StatusNotConfigured, Reason: "direct_search_unavailable", Error: "Direct Booking search is unavailable with browser access disabled."})
+		default:
+			eligible = append(eligible, task)
+		}
+	}
+	auxTasks = eligible
 	auxOutcomes := collectHotelAuxTasks(ctx, hotelAuxProviderTimeout, auxTasks)
 	auxTasks = append(auxTasks, bridgeTasks...)
 	auxOutcomes = append(auxOutcomes, (<-bridgeDone)...)
@@ -590,7 +649,11 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 	// surface the Google error — there is genuinely nothing to show. Otherwise
 	// the search degrades gracefully to whatever providers did succeed.
 	if len(hotels) == 0 && googlePrimaryErr != nil {
-		return nil, googlePrimaryErr
+		statuses := coalesceProviderStatuses(providerStatuses)
+		return &models.HotelSearchResult{
+			Hotels: []models.HotelResult{}, ProviderStatuses: statuses,
+			Completeness: models.ComputeCompleteness(statuses),
+		}, googlePrimaryErr
 	}
 
 	// Monthly rents are not nightly prices: every search leaves them out before
@@ -598,6 +661,7 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 	// a hotel list for a stay of a month or more (StayAuto, #802), so no caller
 	// that multiplies by nights ever sees a monthly rent.
 	hotels, monthlyOmitted := applyStayTerm(hotels, opts)
+	models.PrepareHotelStayPrices(hotels, opts.CheckIn, opts.CheckOut, hotelAdults(opts), opts.ChildrenAges, opts.Rooms)
 	models.FinalizeHotelPriceTrust(hotels, opts.Currency, time.Now(), trustConverter(ctx))
 	// FinalizeHotelPriceTrust may refresh Price/Currency from a source, so
 	// re-assert ComparablePrice for any headline already in the target currency.
@@ -607,8 +671,9 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 	// Resolve city center coordinates. Used for distance filter/sort and
 	// for computing DistanceKm on every hotel (useful info for the user
 	// even when no distance filter is active).
-	// A property search has no city to centre on.
-	if opts.CenterLat == 0 && opts.CenterLon == 0 && opts.Scope != SearchScopeProperty {
+	// A name lookup has its own town and radius checks. In particular,
+	// choosing among matches must not discard a sole exact-name match.
+	if len(hotels) > 0 && opts.CenterLat == 0 && opts.CenterLon == 0 && opts.Scope != SearchScopeProperty && opts.propertyQuery == "" {
 		lat, lon, err := ResolveLocation(ctx, location)
 		if err == nil {
 			opts.CenterLat = lat
@@ -639,7 +704,7 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 	hotels, farther := filterHotelsCounted(hotels, opts)
 	// The cap is only applied when the centre is known (same test as the filter).
 	appliedCapKm := 0.0
-	if opts.CenterLat != 0 {
+	if opts.CenterLat != 0 || opts.CenterLon != 0 {
 		appliedCapKm = opts.MaxDistanceKm
 	}
 
@@ -664,7 +729,7 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 	}
 
 	// Enrich top hotels with full amenity data from detail pages.
-	if opts.EnrichAmenities && sources.Allows(opts.Sources, "google_hotels") {
+	if opts.EnrichAmenities && call.refusal() == nil && sources.Allows(opts.Sources, "google_hotels") {
 		hotels = enrichHotelAmenities(ctx, hotels, opts.EnrichLimit)
 	}
 
@@ -673,17 +738,20 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 	// annotation so the verified room price is scored.
 	if opts.EnrichRooms {
 		hotels = enrichBridgeHotelResults(ctx, hotels, location, opts)
-		if sources.Allows(opts.Sources, "google_hotels") || sources.Allows(opts.Sources, "booking") || sources.Allows(opts.Sources, "agoda") {
-			hotels = enrichHotelRooms(ctx, hotels, opts)
+		if (call.refusal() == nil && sources.Allows(opts.Sources, "google_hotels")) || sources.Allows(opts.Sources, "booking") || sources.Allows(opts.Sources, "agoda") {
+			hotels = enrichHotelRoomsAt(ctx, hotels, opts, location)
 		}
 		// Enrichment appends verified room prices as new sources after the
 		// initial finalize+sort, so re-run both: the verified room price wins
 		// the headline (verified leads) and re-ranks ahead of cheaper teasers.
+		models.PrepareHotelStayPrices(hotels, opts.CheckIn, opts.CheckOut, hotelAdults(opts), opts.ChildrenAges, opts.Rooms)
 		models.FinalizeHotelPriceTrust(hotels, opts.Currency, time.Now(), trustConverter(ctx))
 		// Enrichment may have adopted a verified price in the target currency;
 		// re-assert ComparablePrice so ranking stays cross-currency honest.
 		ensureComparableInTargetCurrency(hotels, opts.Currency)
 		annotateMonthlyRows(hotels, opts)
+		// A new verified price can cross a requested budget boundary.
+		hotels, _ = filterHotelsCounted(hotels, opts)
 		sortHotels(hotels, opts.Sort, opts.CenterLat, opts.CenterLon)
 	}
 

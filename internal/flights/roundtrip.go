@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/MikkoParkkola/trvl/internal/batchexec"
@@ -35,13 +36,8 @@ import (
 // the summed price for a single bookable fare; native fares are FareRoundTrip.
 
 const (
-	// roundTripLegCandidates bounds how many of the cheapest priced one-way
-	// options from each direction are considered when pairing, capping the
-	// N(outbound) x N(inbound) combinatorial blow-up.
-	roundTripLegCandidates = 8
-	// roundTripMaxResults bounds the number of composed itineraries returned,
-	// sorted cheapest-total first. When more pairings exist than this, the
-	// composer reports the truncation in its provider status (never silently).
+	// Only retain the best combinations in memory. The per-leg search
+	// must not discard cheaper, faster or earlier matches before pairing.
 	roundTripMaxResults = 12
 )
 
@@ -51,6 +47,41 @@ const (
 // contributes; the two sub-searches have distinct singleflight keys (their
 // ReturnDate differs from this call's), so there is no self-deadlock.
 func searchRoundTripComposed(ctx context.Context, client *batchexec.Client, origin, destination, date string, opts SearchOptions) (*models.FlightSearchResult, error) {
+	return searchRoundTripAndLegs(ctx, client, origin, destination, date, opts, nil)
+}
+
+// PlanFares keeps standalone directions and native returns separate. A failed
+// leg never discards the other direction or a successful native quote.
+type PlanFares struct {
+	Outbound, Inbound       *models.FlightSearchResult
+	OutboundErr, InboundErr error
+	Native                  []models.FlightResult
+}
+
+// SearchPlanFares requests each leg once, with standalone provider coverage.
+// Plans consume fares only, so no savings detector searches are needed.
+func SearchPlanFares(ctx context.Context, client *batchexec.Client, origin, destination, date string, opts SearchOptions) PlanFares {
+	var fares PlanFares
+	opts.NoHacks = true
+	if opts.ReturnDate == "" {
+		fares.Outbound, fares.OutboundErr = SearchFlightsWithClient(ctx, client, origin, destination, date, opts)
+		return fares
+	}
+	opts.defaults()
+	var err error
+	ctx, opts.Sources, err = sources.Bind(ctx, opts.Sources, sources.Flights)
+	if err != nil || client == nil || origin == "" || destination == "" || date == "" {
+		if err == nil {
+			err = errors.New("client, origin, destination, and date are required")
+		}
+		fares.OutboundErr, fares.InboundErr = err, err
+		return fares
+	}
+	_, _ = searchRoundTripAndLegs(ctx, client, origin, destination, date, opts, &fares)
+	return fares
+}
+
+func searchRoundTripAndLegs(ctx context.Context, client *batchexec.Client, origin, destination, date string, opts SearchOptions, plan *PlanFares) (*models.FlightSearchResult, error) {
 	returnDate := opts.ReturnDate
 	// Independent MCP return fares do not share Google's rate budget. Start
 	// them beside leg searches so three polling budgets do not add serially.
@@ -72,7 +103,10 @@ func searchRoundTripComposed(ctx context.Context, client *batchexec.Client, orig
 	// suppressed: Skiplagged is queried once as a native round-trip instead (see
 	// searchNativeRoundTrip), so two redundant one-way Skiplagged calls would
 	// only waste its rate budget.
-	legCtx := disableSkiplaggedOneWay(searchctx.SuppressSavingsPass(ctx))
+	legCtx := searchctx.SuppressSavingsPass(ctx)
+	if plan == nil {
+		legCtx = disableSkiplaggedOneWay(legCtx)
+	}
 
 	statuses := make([]models.ProviderStatus, 0, 8)
 
@@ -107,6 +141,10 @@ func searchRoundTripComposed(ctx context.Context, client *batchexec.Client, orig
 		inbound, inErr = SearchFlightsWithClient(legCtx, client, destination, origin, returnDate, legOpts)
 	}()
 	legsWG.Wait()
+	if plan != nil {
+		plan.Outbound, plan.Inbound = outbound, inbound
+		plan.OutboundErr, plan.InboundErr = outErr, inErr
+	}
 
 	var outFlights, inFlights []models.FlightResult
 	if outbound != nil {
@@ -119,15 +157,6 @@ func searchRoundTripComposed(ctx context.Context, client *batchexec.Client, orig
 	}
 
 	composed, truncated := composeRoundTrips(outFlights, inFlights, opts)
-	if opts.MaxPrice > 0 {
-		withinBudget := composed[:0]
-		for _, candidate := range composed {
-			if candidate.Price <= float64(opts.MaxPrice) {
-				withinBudget = append(withinBudget, candidate)
-			}
-		}
-		composed = withinBudget
-	}
 
 	// Native round-trip pass (Skiplagged, then the Google fares fetched above, then
 	// Kiwi): providers that price a return as a single fare can beat the sum of two
@@ -170,7 +199,7 @@ func searchRoundTripComposed(ctx context.Context, client *batchexec.Client, orig
 	// "AFKLM only"; this path only augments the default Google+Kiwi+Skiplagged.
 	var afklmRT []models.FlightResult
 	var afklmSt []models.ProviderStatus
-	if sources.Allows(opts.Sources, "afklm") {
+	if !opts.suppressAFKLM && sources.Allows(opts.Sources, "afklm") {
 		afklmRT, afklmSt = searchAFKLMNativeRoundTrip(ctx, origin, destination, date, returnDate, opts)
 	}
 	statuses = append(statuses, afklmSt...)
@@ -190,16 +219,23 @@ func searchRoundTripComposed(ctx context.Context, client *batchexec.Client, orig
 	// bounded to the cheapest few and reported in status so nothing is silently
 	// dropped. Native fares that already carry both legs are left untouched.
 	if len(nativeRT) > 0 {
+		nativeRT = mergeConfirmedReturns(nativeRT, opts)
 		var enrichStatus models.ProviderStatus
 		nativeRT, enrichStatus = enrichNativeReturnLegs(nativeRT, inFlights, roundTripNativeReturnCandidates)
 		statuses = append(statuses, enrichStatus)
 	}
 
+	if plan != nil {
+		// Independent caps in PlanTrip. Cheap split tickets must not consume
+		// the native section's slots in the merged round-trip display.
+		plan.Native = nativeRT
+		return nil, nil
+	}
 	if len(nativeRT) > 0 {
 		merged := make([]models.FlightResult, 0, len(nativeRT)+len(composed))
 		merged = append(merged, nativeRT...)
 		merged = append(merged, composed...)
-		sortFlightResults(merged, opts.SortBy)
+		SortFlightResults(merged, opts.SortBy, opts.Currency)
 		if len(merged) > roundTripMaxResults {
 			// #472: window-aware truncation — keep the cheapest window-compliant
 			// native round-trip even if it falls beyond the price cutoff, so the
@@ -208,6 +244,7 @@ func searchRoundTripComposed(ctx context.Context, client *batchexec.Client, orig
 			// departure-time window is requested at the search layer this is a
 			// plain cheapest-max truncation.
 			merged = retainCompliantNativeRoundTrip(merged, opts.DepartAfter, opts.DepartBefore, roundTripMaxResults)
+			SortFlightResults(merged, opts.SortBy, opts.Currency)
 			truncated = true
 		}
 		composed = merged
@@ -261,45 +298,93 @@ func searchRoundTripComposed(ctx context.Context, client *batchexec.Client, orig
 	// Round-trip-level savings pass (split / throwaway / hidden-city become
 	// applicable once ReturnDate is known). Uses the original ctx so it is not
 	// suppressed by the leg-level disable above.
-	attachFlightHackSaving(ctx, result, origin, destination, date, opts)
+	attachFlightHackSaving(ctx, result, origin, destination, date, opts, flightSavingsInput{client: client, outbound: outbound, inbound: inbound})
 	return result, nil
 }
 
-// composeRoundTrips pairs the cheapest priced outbound options with the cheapest
-// priced inbound options into combined itineraries, summing prices and
-// concatenating legs. It is a pure function (no I/O) so the pairing logic is
-// unit-tested deterministically. The returned slice is sorted cheapest-total
-// first and bounded to roundTripMaxResults; truncated reports whether more
-// pairings existed than were returned.
-func composeRoundTrips(outbound, inbound []models.FlightResult, opts SearchOptions) (composed []models.FlightResult, truncated bool) {
-	out := topPricedFlights(outbound, roundTripLegCandidates)
-	in := topPricedFlights(inbound, roundTripLegCandidates)
-	if len(out) == 0 || len(in) == 0 {
-		return nil, false
-	}
-
-	all := make([]models.FlightResult, 0, len(out)*len(in))
-	for _, o := range out {
-		for _, i := range in {
-			// Only pair like-priced legs. Both directions are normalised to the
-			// session currency upstream, so a mismatch means one leg could not be
-			// converted; summing across currencies would fabricate a total.
-			if o.Currency != i.Currency {
-				continue
+// mergeConfirmedReturns runs before truncation. A pair of separate tickets,
+// or a shell with a suggested inbound, has a different booking contract even
+// when its displayed legs happen to match a provider's confirmed return.
+func mergeConfirmedReturns(rows []models.FlightResult, opts SearchOptions) []models.FlightResult {
+	var confirmed, other []models.FlightResult
+	for _, f := range rows {
+		paired := f.FareType == models.FareRoundTrip && len(f.Legs) >= 2 &&
+			f.Legs[0].Direction == "outbound" && flightHasInboundLeg(f)
+		for _, w := range f.Warnings {
+			if strings.HasPrefix(w, suggestedReturnPrefix) {
+				paired = false
 			}
-			all = append(all, composeItinerary(o, i))
+		}
+		if paired {
+			confirmed = append(confirmed, f)
+		} else {
+			other = append(other, f)
 		}
 	}
-	if len(all) == 0 {
-		return nil, false
-	}
+	confirmed = models.ResolveFlightSources(confirmed)
+	// Select a matching quote inside each group. Both legs were already
+	// checked against the per-direction filters, so do not apply those to
+	// the sum of the two durations and stops.
+	confirmed = filterFlightResults(confirmed, SearchOptions{
+		RequireCheckedBag: opts.RequireCheckedBag, MaxPrice: opts.MaxPrice,
+		Currency: opts.Currency, Airlines: opts.Airlines, Alliances: opts.Alliances,
+	})
+	return append(confirmed, other...)
+}
 
-	sortFlightResults(all, opts.SortBy)
-
-	if len(all) > roundTripMaxResults {
-		return all[:roundTripMaxResults], true
+// composeRoundTrips ranks every eligible pair before applying the result
+// limit. Keep only indices for the top pairs, so full seller and leg details
+// are cloned at most roundTripMaxResults times even for large inputs.
+func composeRoundTrips(outbound, inbound []models.FlightResult, opts SearchOptions) (composed []models.FlightResult, truncated bool) {
+	type pair struct {
+		out, in int
+		rank    flightRank
 	}
-	return all, false
+	best := make([]pair, 0, roundTripMaxResults+1)
+	returnRanks := make([]flightRank, len(inbound))
+	for j, f := range inbound {
+		returnRanks[j] = rankFlight(f)
+	}
+	for i, o := range outbound {
+		if o.Price <= 0 || o.Currency == "" || opts.MaxPrice > 0 && opts.Currency != "" && !strings.EqualFold(o.Currency, opts.Currency) {
+			continue
+		}
+		out := rankFlight(o)
+		for j, in := range returnRanks {
+			if inbound[j].Price <= 0 || !strings.EqualFold(out.currency, in.currency) {
+				continue
+			}
+			if opts.MaxPrice > 0 && o.Price+inbound[j].Price > float64(opts.MaxPrice) {
+				continue
+			}
+			rank := flightRank{price: out.price + in.price, currency: out.currency, duration: combinedDuration(out.duration, in.duration), departure: out.departure, arrival: in.arrival}
+			if len(best) == roundTripMaxResults {
+				truncated = true
+				if rank.compare(best[len(best)-1].rank, opts.SortBy, opts.Currency) >= 0 {
+					continue
+				}
+			}
+			at := sort.Search(len(best), func(k int) bool { return rank.compare(best[k].rank, opts.SortBy, opts.Currency) < 0 })
+			best = append(best, pair{})
+			copy(best[at+1:], best[at:])
+			best[at] = pair{i, j, rank}
+			if len(best) > roundTripMaxResults {
+				best = best[:roundTripMaxResults]
+			}
+		}
+	}
+	for _, p := range best {
+		composed = append(composed, composeItinerary(outbound[p.out], inbound[p.in]))
+	}
+	SortFlightResults(composed, opts.SortBy, opts.Currency)
+	return composed, truncated
+}
+
+func combinedDuration(out, in int) int {
+	if out <= 0 || in <= 0 {
+		return 0
+	}
+	return out + in
 }
 
 // composeItinerary combines one outbound and one inbound one-way option into a
@@ -325,7 +410,7 @@ func composeItinerary(out, in models.FlightResult) models.FlightResult {
 		ComparablePrice: out.PriceForRanking() + in.PriceForRanking(),
 		Price:           out.Price + in.Price,
 		Currency:        out.Currency,
-		Duration:        out.Duration + in.Duration,
+		Duration:        combinedDuration(out.Duration, in.Duration),
 		Stops:           out.Stops + in.Stops,
 		Provider:        composedProviderLabel(out.Provider, in.Provider),
 		FareType:        models.FareSplitTickets,
@@ -414,7 +499,7 @@ func roundTripComposerStatus(outCount, inCount, composedCount int, truncated, up
 		return status
 	}
 	if truncated {
-		status.FixHint = fmt.Sprintf("showing cheapest %d composed round-trips; more pairings exist (search one-way for the full per-direction list)", roundTripMaxResults)
+		status.FixHint = fmt.Sprintf("showing %d round-trips in requested order; more pairings exist (search one-way for the full per-direction list)", roundTripMaxResults)
 	}
 	return status
 }

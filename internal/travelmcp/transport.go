@@ -84,6 +84,7 @@ func searchGo2Trip(ctx context.Context, c *mcpbridge.Client, req FlightRequest) 
 		}
 		if req.Currency != f.Currency && f.Currency != "" {
 			f.Warnings = append(f.Warnings, "source_market_currency_differs_from_request")
+			f.Sources[0].Warnings = append([]string(nil), f.Warnings...)
 		}
 		flights = append(flights, f)
 	}
@@ -112,6 +113,7 @@ func go2TripLegs(direction map[string]any, label string) []models.FlightLeg {
 		r := object(v)
 		l := models.FlightLeg{DepartureAirport: models.AirportInfo{Code: text(r, "from")}, ArrivalAirport: models.AirportInfo{Code: text(r, "to")},
 			DepartureTime: text(r, "departure_local"), ArrivalTime: text(r, "arrival_local"), FlightNumber: text(r, "flight_number"), Duration: int(number(r["duration_minutes"])), Direction: label,
+			Airline: text(r, "airline"), AirlineCode: flightAirlineCode(first(text(r, "airline_code"), text(r, "carrier_code")), text(r, "flight_number")),
 			Cabin: text(r, "cabin"), FareBrand: text(r, "brand"), CheckedBagIncluded: boolean(r["checked_bag_included"]), DepartureTerminal: text(r, "terminal_from"), ArrivalTerminal: text(r, "terminal_to")}
 		l.SeatsRemaining = optionalInt(r["seats_remaining"])
 		legs = append(legs, l)
@@ -199,39 +201,64 @@ func virailTrips(ctx context.Context, req GroundRequest) ([]any, error) {
 	return entry.rows, entry.err
 }
 
-func modes(m map[string]any) []string {
-	var values []string
-	for _, v := range stringsList(m["transport"]) {
-		switch strings.ToLower(v) {
-		case "plane", "airplane", "flight", "flights":
-			v = "flight"
-		case "bus", "coach":
-			v = "bus"
-		case "train", "rail":
-			v = "train"
-		case "boat", "ferry":
-			v = "ferry"
-		case "carpool", "rideshare", "carsharing":
-			v = "carpool"
-		}
-		values = append(values, v)
+func transportMode(raw string) string {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "plane", "airplane", "flight", "flights", "fly", "air", "avia":
+		return "flight"
+	case "coach", "bus":
+		return "bus"
+	case "train", "rail":
+		return "train"
+	case "boat", "ferry":
+		return "ferry"
+	case "carpool", "rideshare", "carsharing":
+		return "carpool"
+	case "minivan", "van":
+		return "van"
 	}
-	return values
+	return v
+}
+
+// Modes are service types, not a count of legs. Two flights are still air.
+func distinctModes(raw []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, v := range raw {
+		mode := transportMode(v)
+		if mode != "" && !seen[mode] {
+			out = append(out, mode)
+			seen[mode] = true
+		}
+	}
+	return out
+}
+
+func modes(m map[string]any) []string {
+	return distinctModes(stringsList(m["transport"]))
+}
+
+// A generic mixed label (or an unknown mode next to a flight) does not
+// establish a ground segment.
+func groundMode(types []string) string {
+	for _, mode := range types {
+		switch mode {
+		case "bus", "train", "ferry", "carpool", "van", "taxi", "charter", "transfer", "tram", "metro", "car":
+			if len(types) > 1 {
+				return "mixed"
+			}
+			return mode
+		}
+	}
+	return ""
 }
 
 func mapVirailGround(rows []any, req GroundRequest) []models.GroundRoute {
 	var routes []models.GroundRoute
 	for _, v := range rows {
 		m := object(v)
-		types := modes(m)
-		if len(types) == 0 {
-			continue
-		}
-		kind := types[0]
-		if len(types) > 1 {
-			kind = "mixed"
-		}
-		if kind == "flight" {
+		kind := groundMode(modes(m))
+		if kind == "" {
 			continue
 		}
 		if req.Type != "" && req.Type != "all" && req.Type != kind {
@@ -285,7 +312,8 @@ func mapVirailFlights(rows []any, req FlightRequest) []models.FlightResult {
 		f := models.FlightResult{Provider: "virail", Price: q.Price / float64(req.Adults), Currency: q.Currency, Duration: int(number(m["durationMin"])), Stops: int(number(m["transfers"])),
 			BookingURL: q.BookingURL, Sources: []models.PriceSource{q}, SourceRefs: q.SourceRefs, Warnings: q.Warnings, PriceProvenance: q.Provenance,
 			Legs: []models.FlightLeg{{DepartureAirport: models.AirportInfo{Name: text(m, "departureName")}, ArrivalAirport: models.AirportInfo{Name: text(m, "arrivalName")},
-				DepartureTime: text(m, "departureTime"), ArrivalTime: text(m, "arrivalTime"), Airline: text(m, "carrier")}}}
+				DepartureTime: text(m, "departureTime"), ArrivalTime: text(m, "arrivalTime"), Airline: text(m, "carrier"),
+				AirlineCode: flightAirlineCode(first(text(m, "airlineCode"), text(m, "carrierCode")), text(m, "flightNumber")), FlightNumber: text(m, "flightNumber")}}}
 		if f.Price <= 0 || f.Currency == "" {
 			f.Price = 0
 			f.PriceProvenance = models.PriceUnavailable

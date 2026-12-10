@@ -32,12 +32,14 @@ func TestGetRoomAvailability_MixedSourceRowDoesNotSettle(t *testing.T) {
 	orig := fetchHotelPageFullFn
 	t.Cleanup(func() { fetchHotelPageFullFn = orig })
 	fetchHotelPageFullFn = func(context.Context, *batchexec.Client, string, HotelSearchOptions, int, string) (parseResult, error) {
-		return parseResult{Hotels: []models.HotelResult{{Name: "Hotel Sacher Vienna", HotelID: sacherPlaceIDRooms, Lat: sacherLat, Lon: sacherLon}}, TotalAvailable: 1}, nil
+		// A previously merged row can carry a partner price. Supply it
+		// directly, as the Google fallback no longer runs Booking itself.
+		return parseResult{Hotels: []models.HotelResult{{
+			Name: "Hotel Sacher Vienna", HotelID: sacherPlaceIDRooms, Lat: sacherLat, Lon: sacherLon,
+			Price: 480, Currency: "USD",
+			Sources: []models.PriceSource{{Provider: "booking", Price: 480, Currency: "USD"}},
+		}}, TotalAvailable: 1}, nil
 	}
-	withBookingResult(t, models.HotelResult{
-		Name: "Hotel Sacher Vienna", HotelID: "4711", Price: 480, Currency: "USD", Lat: sacherLat, Lon: sacherLon,
-		Sources: []models.PriceSource{{Provider: "booking", Price: 480, Currency: "USD"}},
-	})
 
 	res := lookupSacherRooms(t)
 	if len(res.Rooms) == 0 {

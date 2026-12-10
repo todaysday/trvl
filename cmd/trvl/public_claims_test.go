@@ -146,36 +146,7 @@ func registeredMCPToolCount(t *testing.T) int {
 func registeredMCPCompatibilityAliasCount(t *testing.T) int {
 	t.Helper()
 
-	serverValue := reflect.ValueOf(trvlmcp.NewServer())
-	if serverValue.Kind() != reflect.Pointer || serverValue.IsNil() {
-		t.Fatal("mcp.NewServer should return a non-nil server pointer")
-	}
-
-	handlers := serverValue.Elem().FieldByName("handlers")
-	if !handlers.IsValid() {
-		t.Fatal("mcp.Server should expose an internal handlers field")
-	}
-
-	// Exclude the primary travel smart router and any non-alias smart
-	// capabilities (e.g. plan_journey) — these are reachable via the travel
-	// router intent but are NOT in the legacy-compatible-capability set, so they must not
-	// inflate the marketed "legacy-compatible capabilities" count.
-	nonAliasCapabilities := map[string]bool{
-		"travel":           true, // the smart router itself
-		"plan_journey":     true, // Leave-By Scheduler capability (MIK-5734 B)
-		"plan_natural":     true, // NL travel-planner supertool (innovation #7)
-		"arbitrage_report": true, // unified arbitrage aggregator (innovation #8) — new capability, not a legacy alias
-		"plan_multimodal":  true, // Multimodal composer capability (innovation #2)
-		"coalesce_trip":    true, // unified trip coalescer (innovation #5) — new capability, not a legacy alias
-		"travel_nudges":    true, // personal travel-graph nudges — new capability reachable via the smart router, not a legacy alias
-	}
-	count := 0
-	for _, key := range handlers.MapKeys() {
-		if !nonAliasCapabilities[key.String()] {
-			count++
-		}
-	}
-	return count
+	return trvlmcp.CompatibilityAliasCount()
 }
 
 func TestPublicDocsAdvertiseCurrentCounts(t *testing.T) {

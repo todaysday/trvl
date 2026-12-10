@@ -258,18 +258,20 @@ type distribusionData struct {
 
 // distribusionConnectionAttrs holds the attributes of a connection resource.
 type distribusionConnectionAttrs struct {
-	DepartureTime        string `json:"departure_time"` // ISO 8601
-	ArrivalTime          string `json:"arrival_time"`   // ISO 8601
-	DurationInMinutes    int    `json:"duration_in_minutes"`
-	LowestPrice          int    `json:"lowest_price"` // price in cents
-	Currency             string `json:"currency"`
-	TrafficType          string `json:"traffic_type"` // "bus", "train", "ferry"
-	MarketingCarrierCode string `json:"marketing_carrier_code"`
-	DepartureStationCode string `json:"departure_station_code"`
-	ArrivalStationCode   string `json:"arrival_station_code"`
-	BookingURL           string `json:"booking_url,omitempty"`
-	Available            bool   `json:"available"`
-	SeatsAvailable       *int   `json:"seats_available,omitempty"`
+	Segments             []distribusionConnectionAttrs `json:"segments,omitempty"`
+	Transfers            *int                          `json:"transfers,omitempty"`
+	DepartureTime        string                        `json:"departure_time"` // ISO 8601
+	ArrivalTime          string                        `json:"arrival_time"`   // ISO 8601
+	DurationInMinutes    int                           `json:"duration_in_minutes"`
+	LowestPrice          int                           `json:"lowest_price"` // price in cents
+	Currency             string                        `json:"currency"`
+	TrafficType          string                        `json:"traffic_type"` // "bus", "train", "ferry"
+	MarketingCarrierCode string                        `json:"marketing_carrier_code"`
+	DepartureStationCode string                        `json:"departure_station_code"`
+	ArrivalStationCode   string                        `json:"arrival_station_code"`
+	BookingURL           string                        `json:"booking_url,omitempty"`
+	Available            bool                          `json:"available"`
+	SeatsAvailable       *int                          `json:"seats_available,omitempty"`
 }
 
 // distribusionIncluded holds related resources (stations, carriers) included
@@ -371,6 +373,7 @@ func SearchDistribusion(ctx context.Context, from, to, date, currency string) ([
 	// Build a lookup map from included resources (stations and carriers) so
 	// we can enrich connection data with human-readable names.
 	stationNames := make(map[string]string) // code -> city name
+	stationLabels := make(map[string]string)
 	carrierNames := make(map[string]string) // code -> trade name
 	for _, inc := range envelope.Included {
 		switch inc.Type {
@@ -380,6 +383,7 @@ func SearchDistribusion(ctx context.Context, from, to, date, currency string) ([
 				city = inc.Attributes.Name
 			}
 			stationNames[inc.ID] = city
+			stationLabels[inc.ID] = inc.Attributes.Name
 		case "marketing_carrier":
 			name := inc.Attributes.TradeNameEn
 			if name == "" {
@@ -389,6 +393,13 @@ func SearchDistribusion(ctx context.Context, from, to, date, currency string) ([
 		}
 	}
 
+	stop := func(id, city, stamp string) models.GroundStop {
+		s := models.GroundStop{City: city, Time: stamp}
+		if id != "" {
+			s.ID, s.IDNamespace, s.Station = id, "distribusion", stationLabels[id]
+		}
+		return s
+	}
 	routes := make([]models.GroundRoute, 0, len(envelope.Data))
 	for _, conn := range envelope.Data {
 		a := conn.Attributes
@@ -425,30 +436,62 @@ func SearchDistribusion(ctx context.Context, from, to, date, currency string) ([
 		}
 
 		route := models.GroundRoute{
-			Provider:        "distribusion",
-			Type:            transportType,
-			Price:           priceFloat,
-			PriceProvenance: livePrice(priceFloat), // quoted per connection
-			Currency:        strings.ToUpper(a.Currency),
-			Duration:        a.DurationInMinutes,
-			Departure: models.GroundStop{
-				City: depCity,
-				Time: a.DepartureTime,
-			},
-			Arrival: models.GroundStop{
-				City: arrCity,
-				Time: a.ArrivalTime,
-			},
-			Transfers:  0,
-			BookingURL: bookingURL,
+			Provider:         "distribusion",
+			Type:             transportType,
+			Price:            priceFloat,
+			PriceProvenance:  livePrice(priceFloat), // quoted per connection
+			Currency:         strings.ToUpper(a.Currency),
+			Duration:         a.DurationInMinutes,
+			Departure:        stop(a.DepartureStationCode, depCity, a.DepartureTime),
+			Arrival:          stop(a.ArrivalStationCode, arrCity, a.ArrivalTime),
+			TransfersUnknown: len(a.Segments) == 0 && a.Transfers == nil,
+			BookingURL:       bookingURL,
 		}
 
 		if a.SeatsAvailable != nil {
 			route.SeatsLeft = a.SeatsAvailable
 		}
 
+		if conn.ID != "" {
+			route.SourceRefs = []models.SourceRef{{Source: "distribusion", ID: conn.ID, URL: bookingURL}}
+		}
 		if carrier != "" {
+			// Retain the legacy display label alongside structured fields.
 			route.Amenities = []string{carrier}
+		}
+		if a.Transfers != nil {
+			route.Transfers = max(0, *a.Transfers)
+		}
+		if len(a.Segments) > 0 {
+			route.Transfers = len(a.Segments) - 1
+			for i, seg := range a.Segments {
+				op := carrierNames[seg.MarketingCarrierCode]
+				if op == "" {
+					op = seg.MarketingCarrierCode
+				}
+				leg := models.GroundLeg{Provider: op, Duration: seg.DurationInMinutes,
+					Departure: stop(seg.DepartureStationCode, stationNames[seg.DepartureStationCode], seg.DepartureTime),
+					Arrival:   stop(seg.ArrivalStationCode, stationNames[seg.ArrivalStationCode], seg.ArrivalTime)}
+				if seg.TrafficType != "" {
+					leg.Type = normaliseDistribusionType(seg.TrafficType)
+					if i == 0 {
+						route.Type = leg.Type
+					} else if route.Type != leg.Type {
+						route.Type = "mixed"
+					}
+				}
+				route.Legs = append(route.Legs, leg)
+			}
+		} else if carrier != "" && route.Transfers == 0 {
+			// A summary is not proof of direct service. TransfersUnknown
+			// keeps it out of cross-provider identity resolution.
+			route.Legs = []models.GroundLeg{{Type: route.Type, Provider: carrier, Departure: route.Departure, Arrival: route.Arrival, Duration: route.Duration}}
+		}
+		models.EnsureGroundSourceQuotes(&route)
+		route.Sources[0].Seller = carrier
+		route.Sources[0].PriceBasis = "per_person"
+		if route.TransfersUnknown {
+			route.Sources[0].Warnings = []string{"provider_summary_without_segments"}
 		}
 
 		routes = append(routes, route)

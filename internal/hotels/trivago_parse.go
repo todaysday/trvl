@@ -170,35 +170,9 @@ func mapTrivagoAccommodations(accoms []trivagoAccommodation, defaultCurrency str
 			continue
 		}
 
-		// Determine price — new API uses formatted price_per_night string,
-		// legacy uses price.amount and bookingLinks.
-		var price float64
-		cur := defaultCurrency
-
-		if a.PricePerNight != "" {
-			// New API format: parse formatted string like "€211".
-			price = trivagoParsePrice(a.PricePerNight)
-			if a.Currency != "" {
-				cur = a.Currency
-			}
-		} else {
-			// Legacy format: numeric price object + booking links.
-			price = a.Price.Amount
-			if a.Price.Currency != "" {
-				cur = a.Price.Currency
-			}
-			for _, link := range a.BookingLinks {
-				if link.Price <= 0 {
-					continue
-				}
-				if price == 0 || link.Price < price {
-					price = link.Price
-					if link.Currency != "" {
-						cur = link.Currency
-					}
-				}
-			}
-		}
+		// Keep each seller's price, currency and URL together. The card's
+		// headline is independent of the order in which links appeared.
+		quotes, headline := trivagoQuotes(a, defaultCurrency)
 
 		// Determine rating.
 		rating := a.Rating
@@ -215,21 +189,6 @@ func mapTrivagoAccommodations(accoms []trivagoAccommodation, defaultCurrency str
 		// Determine review count.
 		reviewCount := int(a.ReviewCount)
 
-		// Determine booking URL.
-		bookingURL := sanitizeBookingURL(a.BookingURL)
-		if bookingURL == "" {
-			bookingURL = sanitizeBookingURL(a.AccommodationURL)
-		}
-		// Legacy: check bookingLinks for URL.
-		if bookingURL == "" {
-			for _, link := range a.BookingLinks {
-				if u := sanitizeBookingURL(link.URL); u != "" {
-					bookingURL = u
-					break
-				}
-			}
-		}
-
 		// Determine address.
 		address := a.Address
 		if address == "" && a.CountryCity != "" {
@@ -241,22 +200,98 @@ func mapTrivagoAccommodations(accoms []trivagoAccommodation, defaultCurrency str
 			Rating:      rating,
 			ReviewCount: reviewCount,
 			Stars:       stars,
-			Price:       price,
-			Currency:    strings.ToUpper(cur),
+			Price:       headline.Price,
+			Currency:    headline.Currency,
 			Address:     address,
 			Lat:         a.Lat,
 			Lon:         a.Lon,
-			BookingURL:  bookingURL,
-			Sources: []models.PriceSource{{
-				Provider:   "trivago",
-				Price:      price,
-				Currency:   strings.ToUpper(cur),
-				BookingURL: bookingURL,
-			}},
+			BookingURL:  headline.BookingURL,
+			Sources:     quotes,
+		}
+		if a.AccommodationID != "" {
+			h.SourceRefs = []models.SourceRef{{Source: "trivago", Namespace: "trivago_accommodation", ID: a.AccommodationID, URL: sanitizeBookingURL(a.AccommodationURL)}}
+		}
+		if rating > 0 {
+			h.RatingScale = 10
+		}
+		for _, value := range strings.Split(a.TopAmenities, ",") {
+			if amenity := strings.TrimSpace(value); amenity != "" {
+				h.Amenities = append(h.Amenities, amenity)
+			}
+		}
+		// Never turn a stay total into an additional competing nightly quote.
+		// A published total can differ from the rounded nightly rate × nights.
+		if a.PricePerStay != "" || a.Advertisers != "" {
+			payload, _ := json.Marshal(map[string]string{"price_per_stay": a.PricePerStay, "price_per_night": a.PricePerNight, "currency": headline.Currency, "advertisers": a.Advertisers})
+			detail := models.HotelSourceDetails{Source: "trivago", Details: payload, Amenities: h.Amenities}
+			if rating > 0 {
+				detail.Rating, detail.RatingScale, detail.ReviewCount = &h.Rating, &h.RatingScale, &h.ReviewCount
+			}
+			h.SourceDetails = []models.HotelSourceDetails{detail}
 		}
 
 		results = append(results, h)
 	}
 
 	return results
+}
+
+func trivagoQuotes(a trivagoAccommodation, currency string) ([]models.PriceSource, models.PriceSource) {
+	url := sanitizeBookingURL(a.BookingURL)
+	if url == "" {
+		url = sanitizeBookingURL(a.AccommodationURL)
+	}
+	price := a.Price.Amount
+	if a.Price.Currency != "" {
+		currency = a.Price.Currency
+	}
+	if a.Currency != "" {
+		currency = a.Currency
+	}
+	if a.PricePerNight != "" {
+		price = trivagoParsePrice(a.PricePerNight)
+	}
+	base := models.PriceSource{Provider: "trivago", Price: price, Currency: strings.ToUpper(currency), BookingURL: url, CheckIn: a.Arrival, CheckOut: a.Departure}
+	if seller := strings.TrimSpace(a.Advertisers); !strings.ContainsAny(seller, ",;|") {
+		base.Seller = seller
+	}
+	if perStay := trivagoParsePrice(a.PricePerStay); perStay > 0 {
+		base.TotalPrice = perStay
+		base.Price, base.PriceBasis = perStay, models.PriceBasisRoomTotal
+	}
+	if a.PricePerNight != "" && price > 0 {
+		base.NightlyPrice = price
+		base.Price, base.PriceBasis = price, models.PriceBasisRoomNightly
+	}
+	best := base
+	quotes := make([]models.PriceSource, 0, len(a.BookingLinks)+1)
+	for _, link := range a.BookingLinks {
+		if link.Price <= 0 {
+			continue
+		}
+		q := models.PriceSource{Provider: "trivago", Seller: link.Provider, Price: link.Price, Currency: base.Currency, BookingURL: sanitizeBookingURL(link.URL), CheckIn: a.Arrival, CheckOut: a.Departure}
+		if link.Currency != "" {
+			q.Currency = strings.ToUpper(link.Currency)
+		}
+		quotes = append(quotes, q)
+		if best.Price <= 0 || q.Currency == best.Currency && (q.Price < best.Price || q.Price == best.Price && best.BookingURL == "") {
+			best = q
+		}
+	}
+	// An anonymous summary amount equal to a listed seller's price carries
+	// no new offer. Preserve a stand-alone amount or a separate booking link.
+	keepBase := len(quotes) == 0 || base.Seller != "" || a.BookingURL != "" || a.PricePerNight != ""
+	if !keepBase && base.Price > 0 {
+		keepBase = true
+		for _, q := range quotes {
+			if q.Price == base.Price && q.Currency == base.Currency {
+				keepBase = false
+				break
+			}
+		}
+	}
+	if keepBase {
+		quotes = append(quotes, base)
+	}
+	return quotes, best
 }

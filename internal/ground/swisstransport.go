@@ -116,7 +116,11 @@ func SearchSwissTransport(ctx context.Context, from, to, date string) ([]models.
 	if err != nil {
 		return nil, err
 	}
-	return parseSwissTransportConnections(body, from, to)
+	rows, err := parseSwissTransportConnections(body, from, to)
+	if err == nil && len(rows) >= 8 {
+		return rows, &models.ProviderNotice{Reason: groundPageLimit, FixHint: "Swiss Transport returned the first eight timetable connections from 08:00. Other departures may exist."}
+	}
+	return rows, err
 }
 
 func parseSwissTransportConnections(body []byte, from, to string) ([]models.GroundRoute, error) {

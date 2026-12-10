@@ -42,6 +42,29 @@ const minSegmentNights = 2
 // (optionally) 3-way splits, returning the best split that beats the baseline
 // by at least 15% and saves at least EUR 50 after accounting for moving costs.
 func DetectAccommodationSplit(ctx context.Context, in AccommodationSplitInput) []Hack {
+	return detectAccommodationSplit(ctx, in, searchBestHotel)
+}
+
+type splitHotelSearch func(context.Context, string, string, string, int, string, *preferences.Preferences) *models.HotelResult
+
+// One invocation has a fixed city, occupancy, currency and preference set.
+// Only dates vary between segments. Concurrent lookups and later repeats
+// share the same read-only result, including an unavailable segment.
+func cachedSplitHotelSearch(search splitHotelSearch) splitHotelSearch {
+	var entries sync.Map
+	return func(ctx context.Context, city, start, end string, guests int, currency string, prefs *preferences.Preferences) *models.HotelResult {
+		if ctx.Err() != nil {
+			return nil
+		}
+		load := sync.OnceValue(func() *models.HotelResult {
+			return search(ctx, city, start, end, guests, currency, prefs)
+		})
+		value, _ := entries.LoadOrStore([2]string{start, end}, load)
+		return value.(func() *models.HotelResult)()
+	}
+}
+
+func detectAccommodationSplit(ctx context.Context, in AccommodationSplitInput, search splitHotelSearch) []Hack {
 	// Normalise inputs.
 	if in.City == "" || in.CheckIn == "" || in.CheckOut == "" {
 		return nil
@@ -93,14 +116,19 @@ func DetectAccommodationSplit(ctx context.Context, in AccommodationSplitInput) [
 	prefs, _ := preferences.Load()
 
 	// 1. Baseline: single stay for the full duration.
-	baseline := searchBestHotel(ctx, in.City, in.CheckIn, in.CheckOut, in.Guests, currency, prefs)
+	ctx = hotels.WithHotelSearchCache(ctx)
+	search = cachedSplitHotelSearch(search)
+	baseline := search(ctx, in.City, in.CheckIn, in.CheckOut, in.Guests, currency, prefs)
 	if baseline == nil || baseline.Price <= 0 {
 		return nil
 	}
-	baselineTotal := baseline.Price * float64(totalNights)
+	_, baselineTotal := baseline.StayPrices(totalNights)
+	if baselineTotal <= 0 {
+		return nil
+	}
 
 	// 2. Find the best split (2-way first, 3-way if MaxSplits >= 3).
-	best := findBestSplit(ctx, in, checkIn, totalNights, currency, movingCost, minSavings, baselineTotal, prefs)
+	best := findBestSplit(ctx, in, checkIn, totalNights, currency, movingCost, minSavings, baselineTotal, prefs, search)
 	if best == nil {
 		return nil
 	}
@@ -128,6 +156,7 @@ func findBestSplit(
 	minSavings float64,
 	baselineTotal float64,
 	prefs *preferences.Preferences,
+	search splitHotelSearch,
 ) *Hack {
 	type candidate struct {
 		segments  []splitSegment
@@ -168,10 +197,14 @@ func findBestSplit(
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			sem <- struct{}{}
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
 			defer func() { <-sem }()
 
-			segments, ok := evaluateSplit(ctx, in.City, in.CheckIn, checkIn, j.splitPoints, totalNights, in.Guests, currency, prefs)
+			segments, ok := evaluateSplit(ctx, in.City, in.CheckIn, checkIn, j.splitPoints, totalNights, in.Guests, currency, prefs, search)
 			if !ok {
 				return
 			}
@@ -221,7 +254,12 @@ func evaluateSplit(
 	guests int,
 	currency string,
 	prefs *preferences.Preferences,
+	lookups ...splitHotelSearch,
 ) ([]splitSegment, bool) {
+	search := searchBestHotel
+	if len(lookups) > 0 {
+		search = lookups[0]
+	}
 	// Build segment date pairs.
 	boundaries := append([]int{0}, splitPoints...)
 	boundaries = append(boundaries, totalNights)
@@ -255,9 +293,14 @@ func evaluateSplit(
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			h := searchBestHotel(ctx, city, d.checkIn, d.checkOut, guests, currency, prefs)
+			h := search(ctx, city, d.checkIn, d.checkOut, guests, currency, prefs)
 			if h == nil || h.Price <= 0 {
 				results <- result{idx: i, segment: nil}
+				return
+			}
+			_, total := h.StayPrices(d.nights)
+			if total <= 0 {
+				results <- result{idx: i}
 				return
 			}
 			results <- result{idx: i, segment: &splitSegment{
@@ -265,15 +308,15 @@ func evaluateSplit(
 				CheckIn:   d.checkIn,
 				CheckOut:  d.checkOut,
 				Nights:    d.nights,
-				TotalCost: h.Price * float64(d.nights),
+				TotalCost: total,
 			}}
 		}()
 	}
 
-	go func() {
-		wg.Wait()
-		close(results)
-	}()
+	// The channel has capacity for all segments. Join every worker before
+	// returning a miss so a failed candidate never leaves searches running.
+	wg.Wait()
+	close(results)
 
 	segments := make([]splitSegment, len(dates))
 	for r := range results {
@@ -306,7 +349,7 @@ func searchBestHotel(ctx context.Context, city, checkIn, checkOut string, guests
 	}
 
 	result, err := hotels.SearchHotels(ctx, city, opts)
-	if err != nil || !result.Success || len(result.Hotels) == 0 {
+	if err != nil || result == nil || !result.Success || len(result.Hotels) == 0 {
 		return nil
 	}
 
@@ -320,17 +363,16 @@ func searchBestHotel(ctx context.Context, city, checkIn, checkOut string, guests
 	// requested currency. A hotel priced in something else would silently
 	// corrupt the split-cost sum and get mislabeled with the wrong currency,
 	// so skip it and keep looking rather than trust it.
-	for _, h := range filtered {
-		if h.Price <= 0 {
-			continue
-		}
-		if h.Currency != "" && !strings.EqualFold(h.Currency, currency) {
-			continue
-		}
-		hCopy := h
-		return &hCopy
+	start, errIn := time.Parse(time.DateOnly, checkIn)
+	end, errOut := time.Parse(time.DateOnly, checkOut)
+	if errIn != nil || errOut != nil || !end.After(start) {
+		return nil
 	}
-	return nil
+	best := models.CheapestHotelStay(filtered, int(end.Sub(start).Hours()/24), currency)
+	if best.Price <= 0 {
+		return nil
+	}
+	return &best
 }
 
 // buildAccommodationHack assembles the Hack from evaluated segments.
@@ -358,14 +400,16 @@ func buildAccommodationHack(city string, segments []splitSegment, moves int, net
 		if name == "" {
 			name = "hotel"
 		}
+		nightly, _ := s.Hotel.StayPrices(s.Nights)
 		steps = append(steps, fmt.Sprintf(
 			"%s to %s (%d nights): %s — %s %.0f/night = %s %.0f",
 			formatDate(s.CheckIn), formatDate(s.CheckOut), s.Nights,
-			name, currency, s.Hotel.Price, currency, roundSavings(s.TotalCost),
+			name, currency, nightly, currency, roundSavings(s.TotalCost),
 		))
 	}
 
 	splitCost := baselineTotal - netSavings
+
 	steps = append(steps, fmt.Sprintf(
 		"Total: %s %.0f vs baseline %s %.0f",
 		currency, roundSavings(splitCost), currency, roundSavings(baselineTotal),

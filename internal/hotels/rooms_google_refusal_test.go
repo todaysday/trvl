@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -149,13 +148,10 @@ func TestGetRoomAvailability_GoogleRefusalInNotice(t *testing.T) {
 	}{
 		{"entity page 429", googleRoutes{answer(429), answer(404), noSacherPage}, false, false},
 		{"partner prices 429", googleRoutes{shortEntity, answer(429), noSacherPage}, false, false},
-		// Booking supplies the rooms; the refusal exists only in the search's
-		// google_hotels status row.
-		{"search page 429 with Booking rooms", googleRoutes{shortEntity, answer(404), answer(429)}, false, true},
-		// The price RPC has no partner prices, so its fallback search runs;
-		// Google refuses it and Booking prices the hotel. That price is not
-		// Google's.
-		{"empty prices, search 429, Booking match", googleRoutes{shortEntity, emptyPriceRPC(t), answer(429)}, false, true},
+		// Even when Booking would answer, a Google-only fallback must
+		// leave the direct Booking search alone and preserve the refusal.
+		{"search page 429 with Booking available", googleRoutes{shortEntity, answer(404), answer(429)}, false, true},
+		{"empty prices, search 429, Booking available", googleRoutes{shortEntity, emptyPriceRPC(t), answer(429)}, false, true},
 		// The city search is blocked; a later candidate fails for another
 		// reason. That failure is not a Google answer and must not erase the
 		// recorded block.
@@ -169,8 +165,8 @@ func TestGetRoomAvailability_GoogleRefusalInNotice(t *testing.T) {
 				withBookingResult(t, sacherBookingUSD)
 			}
 			res := lookupSacherRooms(t)
-			if tc.booking && len(res.Rooms) == 0 {
-				t.Fatal("precondition: want Booking's rooms from the search fallback")
+			if tc.booking && len(res.Rooms) != 0 {
+				t.Fatal("Google fallback started an independent Booking search")
 			}
 			g, a := strings.Index(res.Notice, googleClause), strings.Index(res.Notice, agodaClause)
 			if g < 0 || a < 0 || g > a {
@@ -239,10 +235,10 @@ func TestSearchHotelByName_GoogleRefusalIsAnError(t *testing.T) {
 	}
 }
 
-// TestGetRoomAvailability_CityHintKeepsTheFanOut (preservation): a bare city
-// hint is a place, so both room fallbacks still search it everywhere.
-func TestGetRoomAvailability_CityHintKeepsTheFanOut(t *testing.T) {
-	roomLookupWorld(t, googleRoutes{shortEntity, emptyPriceRPC(t), noSacherPage}, false)
+// A city supports a dedicated Agoda room lookup, but the Google
+// fallback must not run any other city's sources.
+func TestGetRoomAvailability_CityHintSkipsCityFanout(t *testing.T) {
+	agodaHits := roomLookupWorld(t, googleRoutes{shortEntity, emptyPriceRPC(t), noSacherPage}, false)
 	paths := countBlueground(t)
 	if _, err := GetRoomAvailabilityWithOpts(context.Background(), RoomSearchOptions{
 		HotelID: sacherPlaceIDRooms, CheckIn: lookupCheckIn, CheckOut: lookupCheckOut,
@@ -250,8 +246,8 @@ func TestGetRoomAvailability_CityHintKeepsTheFanOut(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("room lookup: %v", err)
 	}
-	if got := paths(); !slices.Contains(got, "/furnished-apartments-vienna-at") {
-		t.Fatalf("Blueground paths = %q, want the Vienna city page", got)
+	if got := paths(); len(got) != 0 || agodaHits() == 0 {
+		t.Fatalf("Blueground paths = %q, dedicated Agoda requests = %d", got, agodaHits())
 	}
 }
 

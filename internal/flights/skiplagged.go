@@ -532,26 +532,46 @@ func SearchSkiplagged(ctx context.Context, origin, destination, departureDate st
 	}
 
 	slog.Debug("skiplagged results", "count", len(flights))
+	status := models.ProviderStatus{ID: "skiplagged", Name: "Skiplagged", Status: okOrNoHit(len(flights)), Results: len(flights)}
+	var page struct {
+		Pagination struct {
+			HasMore *bool
+			Total   int
+		}
+	}
+	if json.Unmarshal(raw, &page) == nil && (page.Pagination.Total > len(flights) || page.Pagination.HasMore != nil && *page.Pagination.HasMore || len(flights) >= skiplaggedMaxFlights && page.Pagination.HasMore == nil && page.Pagination.Total == 0) {
+		markLimitedFlights(&status, "Skiplagged returned a limited selection")
+	}
 	return &models.FlightSearchResult{
-		Success:  true,
-		Count:    len(flights),
-		TripType: tripType,
-		Flights:  flights,
+		Success:          true,
+		Count:            len(flights),
+		TripType:         tripType,
+		Flights:          flights,
+		ProviderStatuses: []models.ProviderStatus{status},
+		Completeness:     models.ComputeCompleteness([]models.ProviderStatus{status}),
 	}, nil
 }
 
-// buildSkiplaggedFlightSearchArgs maps trvl's SearchOptions into the
-// argument shape expected by sk_flights_search. Only fields that
-// trvl currently exposes through SearchOptions are passed; the
-// caller relies on Skiplagged's documented defaults
-// (limit=12, sort=value, fareClass=economy, includeHiddenCity=true,
-// includeVirtualInterlining=true, adults=1) for anything we don't
-// override.
+// Skiplagged limits offset + limit to 100. One request covers this window.
+const skiplaggedMaxFlights = 100
+
 func buildSkiplaggedFlightSearchArgs(origin, destination, departureDate string, opts SearchOptions) map[string]any {
 	args := map[string]any{
 		"origin":        origin,
 		"destination":   destination,
 		"departureDate": departureDate,
+		"limit":         skiplaggedMaxFlights,
+	}
+	if opts.Currency != "" {
+		args["currency"] = strings.ToUpper(opts.Currency)
+	}
+	if opts.MaxDuration > 0 && opts.ReturnDate == "" {
+		args["maxFlightDuration"] = opts.MaxDuration
+	}
+	for key, value := range map[string]string{"departureTimeEarliest": opts.DepartAfter, "departureTimeLatest": opts.DepartBefore} {
+		if at, err := time.Parse("15:04", value); err == nil {
+			args[key] = at.Hour()*60 + at.Minute()
+		}
 	}
 	if opts.ReturnDate != "" {
 		args["returnDate"] = opts.ReturnDate

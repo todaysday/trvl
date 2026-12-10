@@ -40,6 +40,7 @@ var trvlHomeWriters = map[string]string{
 	"internal/probecache/probecache.go":    "cached cookies and provider tokens",
 	"internal/profile/profile.go":          "preferences and traveller profile",
 	"internal/providers/cookie_cache.go":   "cached cookies and provider tokens",
+	"internal/providers/fork_sources.go":   "provider-state.json",
 	"internal/providers/health_log.go":     "a provider health log",
 	"internal/providers/registry.go":       "upgrade and provider self-heal bookkeeping",
 	"internal/selfupdate/check.go":         "upgrade and provider self-heal bookkeeping",

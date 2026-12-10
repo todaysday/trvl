@@ -21,6 +21,7 @@ func cloneGroundSearchResult(shared *models.GroundSearchResult) *models.GroundSe
 		return nil
 	}
 	cp := *shared
+	cp.AlternativeDates = slices.Clone(shared.AlternativeDates)
 	if shared.Routes != nil {
 		cp.Routes = make([]models.GroundRoute, len(shared.Routes))
 		for i, route := range shared.Routes {

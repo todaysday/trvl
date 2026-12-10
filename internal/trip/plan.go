@@ -273,63 +273,28 @@ func PlanTrip(ctx context.Context, input PlanInput) (*PlanResult, error) {
 		}
 	}
 
-	// Search all three in parallel, sharing one HTTP client for connection
-	// reuse and shared rate limiting across the 3 parallel goroutines.
+	// Flights and hotels share a client. The planner uses the two legs
+	// directly and keeps native returns outside the split-ticket cap.
 	client := newCompoundSearchClient()
-
-	var (
-		outResult   *models.FlightSearchResult
-		retResult   *models.FlightSearchResult
-		rtResult    *models.FlightSearchResult
-		hotelResult *models.HotelSearchResult
-		outErr      error
-		retErr      error
-		rtErr       error
-		hotelErr    error
-		wg          sync.WaitGroup
-	)
-
-	wg.Add(1)
+	var fares flights.PlanFares
+	var hotelResult *models.HotelSearchResult
+	var hotelErr error
+	var wg sync.WaitGroup
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		outResult, outErr = flights.SearchFlightsWithClient(ctx, client, input.Origin, input.Destination, input.DepartDate, flights.SearchOptions{
-			SortBy: models.SortCheapest,
-			Adults: input.Guests,
+		fares = flights.SearchPlanFares(ctx, client, input.Origin, input.Destination, input.DepartDate, flights.SearchOptions{
+			SortBy: models.SortCheapest, Adults: input.Guests, Currency: input.Currency, ReturnDate: input.ReturnDate,
 		})
 	}()
-	// Return leg and native single-ticket round-trip fares are only searched for
-	// a round trip. A one-way plan skips both — no return is fabricated.
-	if roundTrip {
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			retResult, retErr = flights.SearchFlightsWithClient(ctx, client, input.Destination, input.Origin, input.ReturnDate, flights.SearchOptions{
-				SortBy: models.SortCheapest,
-				Adults: input.Guests,
-			})
-		}()
-		go func() {
-			defer wg.Done()
-			// Native single-ticket round-trip fares. Passing ReturnDate routes this
-			// through searchRoundTripComposed, which queries providers' genuine
-			// round-trip fares (FareRoundTrip) alongside composed one-way pairs. The
-			// leg sub-searches share the same singleflight cache keys as the outbound
-			// and return goroutines above, so only the native-RT passes are net-new
-			// network — no extra fan-out beyond this single call.
-			rtResult, rtErr = flights.SearchFlightsWithClient(ctx, client, input.Origin, input.Destination, input.DepartDate, flights.SearchOptions{
-				SortBy:     models.SortCheapest,
-				Adults:     input.Guests,
-				ReturnDate: input.ReturnDate,
-			})
-		}()
-	}
-	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		hotelLocation := models.ResolveHotelCity(input.Destination)
 		hotelResult, hotelErr = hotels.SearchHotelsWithClient(ctx, client, hotelLocation, hotelOpts)
 	}()
 	wg.Wait()
+	outResult, outErr := fares.Outbound, fares.OutboundErr
+	retResult, retErr := fares.Inbound, fares.InboundErr
 
 	// Apply preference-based post-filtering (dormitories, ensuite, districts).
 	if hotelErr == nil && hotelResult != nil && hotelResult.Success && prefs != nil {
@@ -347,14 +312,7 @@ func PlanTrip(ctx context.Context, input PlanInput) (*PlanResult, error) {
 		result.ReturnFlights = extractTopFlights(retResult.Flights, 5)
 	}
 
-	// Extract native single-ticket round-trip fares (up to 5). Keep ONLY
-	// FareRoundTrip results — the composed one-way pairs that searchRoundTripComposed
-	// also returns are already represented by the split outbound/return view above,
-	// so including them here would double-count. Each kept fare is one bookable
-	// ticket whose Price is the full round-trip total per person.
-	if rtErr == nil && rtResult != nil && rtResult.Success {
-		result.RoundTripFares = extractTopRoundTripFares(rtResult.Flights, 5)
-	}
+	result.RoundTripFares = extractTopRoundTripFares(fares.Native, 5)
 
 	// Extract top hotels (up to 5).
 	if hotelErr == nil && hotelResult != nil && hotelResult.Success {

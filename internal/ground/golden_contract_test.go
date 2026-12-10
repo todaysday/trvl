@@ -49,7 +49,7 @@ const goldenGroundSearchResult = `{
         "time": "2026-07-15T18:15:00+03:00"
       },
       "booking_url": "https://www.ferryhopper.com/en/booking/results?golden=1",
-      "cheapest_source": "fast ferries",
+      "cheapest_source": "ferryhopper",
       "comparable_price": 48,
       "confidence": {
         "basis": "82% likely bookable — live price, 1-source corroboration",
@@ -69,21 +69,88 @@ const goldenGroundSearchResult = `{
         "time": "2026-07-15T07:00:00+03:00"
       },
       "duration_minutes": 675,
-      "legs": null,
+      "legs": [
+        {
+          "arrival": {
+            "city": "Santorini (Thira)",
+            "station": "Santorini (Thira)",
+            "time": "2026-07-15T18:15:00+03:00"
+          },
+          "departure": {
+            "city": "Piraeus, Athens",
+            "station": "Piraeus, Athens",
+            "time": "2026-07-15T07:00:00+03:00"
+          },
+          "duration_minutes": 675,
+          "provider": "FAST FERRIES",
+          "type": "ferry"
+        }
+      ],
       "price": 48,
       "price_provenance": "live",
-      "provider": "fast ferries",
+      "provider": "ferryhopper",
       "sources": [
         {
           "booking_url": "https://www.ferryhopper.com/en/booking/results?golden=1",
+          "class": "LOUNGE_DECK",
           "comparable_currency": "EUR",
           "comparable_price": 48,
           "currency": "EUR",
           "freshness": "live",
+          "ground_legs": [
+            {
+              "arrival": {
+                "city": "Santorini (Thira)",
+                "station": "Santorini (Thira)",
+                "time": "2026-07-15T18:15:00+03:00"
+              },
+              "departure": {
+                "city": "Piraeus, Athens",
+                "station": "Piraeus, Athens",
+                "time": "2026-07-15T07:00:00+03:00"
+              },
+              "duration_minutes": 675,
+              "provider": "FAST FERRIES",
+              "type": "ferry"
+            }
+          ],
           "price": 48,
+          "price_basis": "per_person",
           "price_provenance": "live",
-          "provider": "fast ferries",
-          "retrieved_at": "RETRIEVED_AT"
+          "provider": "ferryhopper",
+          "retrieved_at": "RETRIEVED_AT",
+          "seller": "FAST FERRIES"
+        },
+        {
+          "booking_url": "https://www.ferryhopper.com/en/booking/results?golden=1",
+          "class": "CABIN_FULL",
+          "comparable_currency": "EUR",
+          "comparable_price": 79,
+          "currency": "EUR",
+          "freshness": "live",
+          "ground_legs": [
+            {
+              "arrival": {
+                "city": "Santorini (Thira)",
+                "station": "Santorini (Thira)",
+                "time": "2026-07-15T18:15:00+03:00"
+              },
+              "departure": {
+                "city": "Piraeus, Athens",
+                "station": "Piraeus, Athens",
+                "time": "2026-07-15T07:00:00+03:00"
+              },
+              "duration_minutes": 675,
+              "provider": "FAST FERRIES",
+              "type": "ferry"
+            }
+          ],
+          "price": 79,
+          "price_basis": "per_person",
+          "price_provenance": "live",
+          "provider": "ferryhopper",
+          "retrieved_at": "RETRIEVED_AT",
+          "seller": "FAST FERRIES"
         }
       ],
       "transfers": 0,

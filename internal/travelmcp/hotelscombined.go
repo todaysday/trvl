@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/scraper"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 	"golang.org/x/net/html"
 )
 
@@ -27,18 +29,7 @@ var combinedSearchPath = regexp.MustCompile(`^/hotels/([^/]+)-[cp]([0-9]+)(?:-h[
 var combinedSlugChars = regexp.MustCompile(`[^A-Za-z0-9]+`)
 var combinedNumericID = regexp.MustCompile(`^[0-9]+$`)
 
-var combinedAmenities = map[string]string{
-	"air-conditioned": "ac", "air conditioning": "ac", "ac": "ac",
-	"non-smoking rooms": "nosmokerooms", "hairdryer": "hairdryer", "parking": "parking",
-	"24hr front desk": "24hfrontdesk", "elevator": "elevator", "restaurant": "restaurant",
-	"kitchen": "kitchenette", "kitchen/kitchenette": "kitchenette", "kitchenette": "kitchenette",
-	"pool": "pool", "towels": "towels", "linens": "linens", "increased accessibility": "facilitiesfordisabledguests",
-	"hot tub": "hottub", "terrace/patio": "terracepatio", "adults only": "adultsonly",
-	"ev charging station": "evcharger", "rooftop": "rooftop", "grill": "grill", "fireplace": "fireplace",
-	"soap and shampoo provided": "soapshampooprovided", "wifi": "wifi", "wi-fi": "wifi", "internet": "internet",
-	"airport shuttle": "shuttle", "spa": "spa", "business center": "bizcenter", "fitness": "fitness",
-	"golf": "golf", "game room": "gameroom", "casino": "casino", "pet friendly": "pets",
-}
+const combinedHotelNamespace = "hotelscombined_hotel"
 
 type combinedDestination struct {
 	ID          string `json:"id"`
@@ -118,20 +109,25 @@ func combinedParseRendered(data []combinedRendered, target string, req HotelRequ
 		if basis == "" {
 			basis = models.PriceBasisRoomNightly
 		}
-		nightly := price
-		if basis == models.PriceBasisRoomTotal {
-			in, e1 := time.Parse("2006-01-02", req.CheckIn)
-			out, e2 := time.Parse("2006-01-02", req.CheckOut)
-			if e1 != nil || e2 != nil || !out.After(in) {
-				continue
-			}
-			nightly = price / (out.Sub(in).Hours() / 24)
+		nightly, total := models.NormalizeHotelPrice(price, basis, req.CheckIn, req.CheckOut)
+		if nightly <= 0 {
+			continue
+		}
+		derived := ""
+		switch {
+		case basis == models.PriceBasisRoomTotal:
+			derived = "nightly_price"
+		case total > 0:
+			derived = "total_price"
 		}
 		bookingURL := target
-		if row.DetailURL != "" {
-			bookingURL = row.DetailURL
+		detailURL := combinedDetailReference(row.DetailURL)
+		if detailURL != "" {
+			bookingURL = detailURL
 		}
-		source := models.PriceSource{Provider: "hotelscombined", Seller: row.Seller, Price: price, Currency: "USD", Provenance: models.PriceLive, PriceBasis: basis, PriceConfidence: models.PriceConfidenceUnverified, BookingURL: bookingURL, CheckIn: req.CheckIn, CheckOut: req.CheckOut, RequestedCheckIn: req.CheckIn, RequestedCheckOut: req.CheckOut, Adults: &req.Adults, Rooms: &req.Rooms, Warnings: []string{"hotelscombined_fees_included_taxes_excluded"}, RetrievedAt: time.Now().UTC()}
+		source := models.PriceSource{
+			NightlyPrice: nightly, TotalPrice: total, PriceDerived: derived, PriceScope: "per_room",
+			Provider: "hotelscombined", Seller: row.Seller, Price: price, Currency: "USD", Provenance: models.PriceLive, PriceBasis: basis, PriceConfidence: models.PriceConfidenceUnverified, BookingURL: bookingURL, CheckIn: req.CheckIn, CheckOut: req.CheckOut, RequestedCheckIn: req.CheckIn, RequestedCheckOut: req.CheckOut, Adults: &req.Adults, Rooms: &req.Rooms, Warnings: []string{"hotelscombined_fees_included_taxes_excluded"}, RetrievedAt: time.Now().UTC()}
 		if strings.Contains(strings.ToLower(row.PriceTerms), "includes taxes") {
 			source.Warnings = []string{"hotelscombined_price_marked_tax_inclusive"}
 		}
@@ -141,8 +137,12 @@ func combinedParseRendered(data []combinedRendered, target string, req HotelRequ
 			source.CancellationPolicy = "Free cancellation"
 		}
 		var refs []models.SourceRef
-		if row.DetailURL != "" {
-			refs = append(refs, models.SourceRef{Source: "hotelscombined", ID: row.Name, Namespace: "search_name", URL: row.DetailURL})
+		if detailURL != "" {
+			// Only an HC property link, validated above, establishes identity.
+			u, _ := url.Parse(detailURL)
+			id := combinedDetailPath.FindStringSubmatch(u.Path)[1]
+			refs = []models.SourceRef{{Source: "hotelscombined", ID: id, Namespace: combinedHotelNamespace, URL: detailURL}}
+			source.SourceRefs = refs
 		}
 		image := ""
 		if len(row.Images) > 0 {
@@ -156,7 +156,8 @@ func combinedParseRendered(data []combinedRendered, target string, req HotelRequ
 			}
 			quote := source
 			quote.Seller, quote.Price, quote.BookingURL = offer.Seller, amount, offer.URL
-			quote.PriceBasis = ""
+			quote.PriceBasis, quote.PriceScope, quote.PriceDerived = "", "", ""
+			quote.NightlyPrice, quote.TotalPrice = 0, 0
 			quote.Warnings = []string{"hotelscombined_offer_price_basis_unverified"}
 			quote.Refundable, quote.CancellationPolicy = nil, ""
 			if strings.Contains(strings.ToLower(offer.Terms), "free cancellation") {
@@ -170,7 +171,20 @@ func combinedParseRendered(data []combinedRendered, target string, req HotelRequ
 		if basis == models.PriceBasisRoomTotal {
 			warnings = append(warnings, "nightly_average_calculated_from_stay_total")
 		}
-		out = append(out, models.HotelResult{Name: row.Name, ImageURL: image, SourceRefs: refs, SourceDetails: []models.HotelSourceDetails{{Source: "hotelscombined", ImageURLs: row.Images}}, Price: nightly, Currency: "USD", Rating: row.Rating, RatingScale: 10, ReviewCount: row.ReviewCount, Stars: row.Stars, Neighborhood: row.Neighborhood, PropertyType: req.PropertyType, Amenities: append([]string(nil), req.Amenities...), BookingURL: bookingURL, PriceProvenance: models.PriceLive, PriceBasis: models.PriceBasisRoomNightly, PriceWarnings: warnings, PriceConfidence: models.PriceConfidenceUnverified, Sources: sources})
+		// A server-side filter is a request, not evidence on this card.
+		detail := models.HotelSourceDetails{Source: "hotelscombined", ImageURLs: row.Images}
+		if row.Rating > 0 {
+			scale := 10.0
+			detail.Rating, detail.RatingScale, detail.ReviewCount = &row.Rating, &scale, &row.ReviewCount
+		}
+		out = append(out, models.HotelResult{
+			Name: row.Name, ImageURL: image, SourceRefs: refs, SourceDetails: []models.HotelSourceDetails{detail},
+			Price: price, NightlyPrice: nightly, TotalPrice: total, PriceDerived: derived, PriceScope: "per_room",
+			Currency: "USD", Rating: row.Rating, RatingScale: 10, ReviewCount: row.ReviewCount,
+			Stars: row.Stars, Neighborhood: row.Neighborhood, UnverifiedAmenities: models.UnverifiedAmenities(nil, req.Amenities),
+			BookingURL: bookingURL, PriceProvenance: models.PriceLive, PriceBasis: basis,
+			PriceWarnings: warnings, PriceConfidence: models.PriceConfidenceUnverified, Sources: sources,
+		})
 		if req.Limit > 0 && len(out) >= req.Limit {
 			break
 		}
@@ -300,7 +314,18 @@ func combinedFilterRows(rows []models.HotelResult, req HotelRequest) []models.Ho
 			continue
 		}
 		if req.Currency == "" || strings.EqualFold(req.Currency, "USD") {
-			if req.MinPrice > 0 && row.Price < req.MinPrice || req.MaxPrice > 0 && row.Price > req.MaxPrice {
+			if row.NightlyPrice == 0 {
+				basis := row.PriceBasis
+				if basis == "" {
+					basis = models.PriceBasisRoomNightly
+				} // pre-unit HC cards contained nightly prices
+				row.NightlyPrice, _ = models.NormalizeHotelPrice(row.Price, basis, req.CheckIn, req.CheckOut)
+			}
+			nightly := row.NightlyPrice
+			if row.PriceScope == "per_room" {
+				nightly *= float64(max(1, req.Rooms))
+			}
+			if req.MinPrice > 0 && nightly < req.MinPrice || req.MaxPrice > 0 && (nightly <= 0 || nightly > req.MaxPrice) {
 				continue
 			}
 		}
@@ -378,14 +403,11 @@ func combinedSearchOptions(target string, req HotelRequest) (string, error) {
 	}
 	var amenities []string
 	for _, amenity := range req.Amenities {
-		name := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(amenity)), "_", " ")
-		if name == "free wifi" || name == "free wi-fi" || name == "wi fi" {
-			name = "wifi"
-		}
-		freebieCodes := map[string]string{"free internet": "freeinternet", "free parking": "freeparking", "free cancellation": "freecancellation", "free breakfast": "freebreakfast", "breakfast": "freebreakfast", "pay later": "postpay", "free airport shuttle": "freeairportshuttle", "all-inclusive": "allinclusive"}
-		if code, ok := freebieCodes[name]; ok {
-			freebies = append(freebies, code)
-		} else if code, ok := combinedAmenities[name]; ok {
+		if code := sources.HotelsCombinedFreebie(amenity); code != "" {
+			if !slices.Contains(freebies, code) {
+				freebies = append(freebies, code)
+			}
+		} else if code := sources.AmenityCode("hotelscombined", amenity); code != "" && !slices.Contains(amenities, code) {
 			amenities = append(amenities, code)
 		}
 	}

@@ -98,7 +98,7 @@ func TestMoreMonthlyProvidersTagMonthlyPrices(t *testing.T) {
 // Spotahome serving its fixture through SearchHotelsWithClient. By default
 // (StayNightly, which every caller but search_accommodations uses: CLI, MCP
 // hotel tools, trip planning, prices, rooms, watches) the monthly rentals are
-// left out and counted. StayIncludeMonthly keeps them, labelled monthly.
+// are skipped before dispatch. A month-long accommodation search keeps them.
 func TestCoreSearchLeavesMonthlyRentalsOutByDefault(t *testing.T) {
 	const lisLat, lisLon = 38.7223, -9.1393
 	stubGoogleHotels(t, []models.HotelResult{{Name: "Hotel Nightly", HotelID: "/g/nightly", Price: 90, Currency: "EUR", Lat: lisLat + 0.005, Lon: lisLon}})
@@ -122,7 +122,7 @@ func TestCoreSearchLeavesMonthlyRentalsOutByDefault(t *testing.T) {
 		t.Helper()
 		freshHotelBreaker(t)
 		res, err := SearchHotelsWithClient(context.Background(), offlineSearchClient(t), "Lisbon", HotelSearchOptions{
-			CheckIn: "2027-05-10", CheckOut: "2027-05-12", Currency: "EUR", MaxPages: 1,
+			CheckIn: "2027-05-10", CheckOut: "2027-06-10", Currency: "EUR", MaxPages: 1,
 			CenterLat: lisLat, CenterLon: lisLon, StayTerm: term,
 		})
 		if err != nil {
@@ -151,8 +151,8 @@ func TestCoreSearchLeavesMonthlyRentalsOutByDefault(t *testing.T) {
 			t.Errorf("default search kept monthly rental %q", h.Name)
 		}
 	}
-	if nightly.MonthlyOmitted != spot || !slices.Contains(sortedHotelNames(nightly.Hotels), "Hotel Nightly") {
-		t.Errorf("default search: monthly_omitted = %d (want %d), hotels = %v", nightly.MonthlyOmitted, spot, sortedHotelNames(nightly.Hotels))
+	if nightly.MonthlyOmitted != 0 || !slices.Contains(sortedHotelNames(nightly.Hotels), "Hotel Nightly") {
+		t.Errorf("default search: monthly_omitted = %d (want 0 before dispatch), hotels = %v", nightly.MonthlyOmitted, sortedHotelNames(nightly.Hotels))
 	}
 }
 

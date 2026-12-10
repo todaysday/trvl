@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/MikkoParkkola/trvl/internal/hotels"
+	"github.com/MikkoParkkola/trvl/internal/models"
 )
 
 // hotelRoomsResponse is the hotel_rooms reply: room availability, the
@@ -16,19 +17,6 @@ type hotelRoomsResponse struct {
 	BookingReadiness        string   `json:"booking_readiness,omitempty"`
 	BookingReadinessReasons []string `json:"booking_readiness_reasons,omitempty"`
 	BudgetOmitted           int      `json:"budget_omitted,omitempty"`
-}
-
-// summaryCheapestRoom is the room the hotel_rooms summary names as cheapest:
-// the lowest positive headline price, else the first room. rooms must not be
-// empty.
-func summaryCheapestRoom(rooms []hotels.RoomType) hotels.RoomType {
-	cheapest := rooms[0]
-	for _, r := range rooms[1:] {
-		if r.Price > 0 && (cheapest.Price == 0 || r.Price < cheapest.Price) {
-			cheapest = r
-		}
-	}
-	return cheapest
 }
 
 // cheapestRoomAt is the index of the first room with the lowest
@@ -83,7 +71,16 @@ func roomNightlyIn(r hotels.RoomType, currency string, nights int) float64 {
 		p = r.TotalPrice / float64(max(nights, 1))
 	}
 	if p <= 0 {
-		p = r.Price
+		switch r.PriceBasis {
+		case models.PriceBasisRoomTotal, models.PriceBasisTaxInclusiveTotal:
+			p, _ = models.NormalizeHotelPriceForNights(r.Price, r.PriceBasis, nights)
+		case models.PriceBasisRoomNightly:
+			p = r.Price
+		case "":
+			if r.MatchConfidence != models.RoomInventoryMatchPropertyLevelOnly {
+				p = r.Price
+			}
+		}
 	}
 	if p <= 0 {
 		return math.Inf(1)

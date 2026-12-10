@@ -37,11 +37,13 @@ package hotels
 //   minStayMonths    -> Description note       (detail hop)
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -139,9 +141,21 @@ func SearchBlueground(ctx context.Context, location string, opts HotelSearchOpti
 		return nil, fmt.Errorf("blueground parse: %w", err)
 	}
 
+	// Only coordinates and listing metadata exist before the detail hop.
+	// Use them before the cap, without pretending to know unseen rents.
+	if opts.Sort == "distance" && (opts.CenterLat != 0 || opts.CenterLon != 0) {
+		distance := func(p bluegroundProperty) float64 {
+			if p.Address.Lat == 0 && p.Address.Lng == 0 {
+				return math.Inf(1)
+			}
+			return Haversine(opts.CenterLat, opts.CenterLon, p.Address.Lat, p.Address.Lng)
+		}
+		slices.SortStableFunc(props, func(a, b bluegroundProperty) int { return cmp.Compare(distance(a), distance(b)) })
+	}
 	results := make([]models.HotelResult, 0, len(props))
 	for i, p := range props {
 		if i >= bluegroundDetailLimit {
+			opts.markLimited("detail_limit")
 			slog.Debug("blueground detail-hop limit reached", "limit", bluegroundDetailLimit, "dropped", len(props)-i)
 			break
 		}

@@ -56,7 +56,7 @@ func launchProvider(wg *sync.WaitGroup, results chan<- providerResult, name stri
 		// toward tripping. Timeouts and every other error do.
 		var notice *models.ProviderNotice
 		healthy := err == nil || isProviderNotApplicable(err) ||
-			(errors.As(err, &notice) && len(routes) > 0)
+			(errors.As(err, &notice) && (len(routes) > 0 || notice.Reason == groundPageLimit))
 		if healthy {
 			groundBreaker.RecordSuccess(name)
 		} else {
@@ -65,6 +65,8 @@ func launchProvider(wg *sync.WaitGroup, results chan<- providerResult, name stri
 		results <- providerResult{routes: routes, err: err, name: name}
 	}()
 }
+
+const groundPageLimit = "page_limit"
 
 // collectGroundResults drains the provider fan-out into the merged routes, the
 // error messages of providers that failed, and one status row per provider.
@@ -103,6 +105,11 @@ func collectGroundResults(results <-chan providerResult) ([]models.GroundRoute, 
 			row.Status = models.StatusCircuitBroken
 			row.Error = errCircuitBroken.Error()
 			row.FixHint = "wait for the cooldown to elapse, then it retries automatically"
+			statuses = append(statuses, row)
+		case errors.As(r.err, &notice) && notice.Reason == groundPageLimit:
+			row.Status, row.Results = models.StatusPartial, len(r.routes)
+			row.Reason, row.FixHint = notice.Reason, notice.FixHint
+			routes = append(routes, r.routes...)
 			statuses = append(statuses, row)
 		case errors.As(r.err, &notice) && len(r.routes) > 0:
 			// Routes with a caveat: an answer, with the reason and the fix. No

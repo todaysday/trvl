@@ -13,7 +13,6 @@ import (
 
 	"github.com/MikkoParkkola/trvl/internal/logredact"
 	"github.com/MikkoParkkola/trvl/internal/models"
-	"github.com/MikkoParkkola/trvl/internal/providers"
 	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
@@ -65,131 +64,28 @@ func SearchHotelsByName(ctx context.Context, name, location, checkIn, checkOut, 
 		MaxPages: 1,
 	}
 
-	// Run Google Hotels + Trivago + external providers in parallel.
-	// Google Hotels is always primary; others are non-fatal.
-	type providerResult struct {
-		hotels   []models.HotelResult
-		statuses []models.ProviderStatus
+	// One dispatch per provider. A city-scoped adapter should never be
+	// asked to geocode the name, then be called again with the same city.
+	area := strings.TrimSpace(location)
+	if area == "" {
+		area, opts.Scope = query, SearchScopeProperty
+	} else {
+		opts.propertyQuery = query
 	}
-
-	resultCh := make(chan providerResult, 3)
-	var wg sync.WaitGroup
-	// googleErr is written by the Google goroutine and read after wg.Wait.
+	res, call, err := searchHotelsCall(ctx, DefaultClient(), area, opts)
+	if err != nil {
+		var statuses []models.ProviderStatus
+		if call.primaryErr() != nil {
+			statuses = append(statuses, hotelProviderStatusFromError("google_hotels", "Google Hotels", call.primaryErr()))
+		}
+		return nil, statuses, fmt.Errorf("hotel name search: %w", err)
+	}
 	var googleErr error
-
-	// Google Hotels — use the full "name + location" query so the algorithm
-	// surfaces the specific property.
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		res, call, err := searchHotelsCall(ctx, DefaultClient(), query, opts)
-		if err != nil {
-			slog.Warn("search_by_name: google hotels failed", "error", logredact.Err(err))
-			googleErr = fmt.Errorf("google hotels: %w", err)
-			resultCh <- providerResult{statuses: []models.ProviderStatus{
-				hotelProviderStatusFromError("google_hotels", "Google Hotels", err),
-			}}
-			return
-		}
-		// When another provider returned hotels, the search succeeds; Google's
-		// own failure is the run's first request, kept as the original error.
-		if err := call.primaryErr(); err != nil {
-			googleErr = fmt.Errorf("google hotels: %w", err)
-		}
-		resultCh <- providerResult{hotels: res.Hotels, statuses: res.ProviderStatuses}
-	}()
-
-	// Trivago — location-only query (Trivago's API resolves by area, name
-	// search is not supported server-side).
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		if location == "" || !sources.Selected(ctx, "trivago") {
-			return
-		}
-		res, err := SearchTrivago(ctx, location, opts)
-		if err != nil {
-			slog.Warn("search_by_name: trivago failed", "error", logredact.Err(err))
-			resultCh <- providerResult{statuses: []models.ProviderStatus{
-				hotelProviderStatusFromError("trivago", "Trivago", err),
-			}}
-			return
-		}
-		resultCh <- providerResult{hotels: res, statuses: []models.ProviderStatus{
-			hotelProviderStatusFromResults("trivago", "Trivago", len(res)),
-		}}
-	}()
-
-	// External providers (Booking, Airbnb, Hostelworld, …).
-	if eprt := getExternalProviderRuntime(); eprt != nil && sources.AnyRuntime(sources.From(ctx)) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			searchLoc := location
-			if searchLoc == "" {
-				searchLoc = name
-			}
-			lat, lon, err := ResolveLocation(ctx, searchLoc)
-			if err != nil {
-				slog.Warn("search_by_name: geocode failed", "error", logredact.Err(err))
-				return
-			}
-			res, statuses, err := eprt.SearchHotels(ctx, query, lat, lon, checkIn, checkOut, currency, 2,
-				&providers.HotelFilterParams{Bounds: resolvedBounds(searchLoc), Place: searchLoc, MaxPages: opts.MaxPages})
-			if err != nil {
-				slog.Warn("search_by_name: external providers failed", "error", logredact.Err(err))
-				resultCh <- providerResult{statuses: statuses}
-				return
-			}
-			resultCh <- providerResult{hotels: res, statuses: statuses}
-		}()
+	if err := call.primaryErr(); err != nil {
+		googleErr = fmt.Errorf("google hotels: %w", err)
 	}
-
-	wg.Wait()
-	close(resultCh)
-
-	// Collect and merge all provider results.
-	var batches [][]models.HotelResult
-	var statuses []models.ProviderStatus
-	for pr := range resultCh {
-		if pr.hotels != nil {
-			batches = append(batches, pr.hotels)
-		}
-		statuses = append(statuses, pr.statuses...)
-	}
-	// The Google search already runs Trivago and the external providers, so
-	// the same provider can report twice; keep its best answer.
-	statuses = coalesceProviderStatuses(statuses)
+	merged, statuses := res.Hotels, res.ProviderStatuses
 	slices.SortFunc(statuses, func(a, b models.ProviderStatus) int { return strings.Compare(a.ID, b.ID) })
-
-	// Normalize before merge so headline adoption is cross-currency safe.
-	// Use provided currency (already defaulted to USD by caller) or first observed.
-	normTarget := strings.TrimSpace(currency)
-	if normTarget == "" {
-		for _, b := range batches {
-			for _, h := range b {
-				if c := strings.TrimSpace(h.Currency); c != "" {
-					normTarget = c
-					break
-				}
-			}
-			if normTarget != "" {
-				break
-			}
-		}
-	}
-	if normTarget != "" {
-		conv := hotelCurrencyConverter()
-		for _, b := range batches {
-			normalizeHotelCurrencies(ctx, b, normTarget, conv)
-		}
-	}
-
-	merged := models.MergeHotelResults(batches...)
-	// The merge finalizes without a requested currency; finalize again so the
-	// headline is the selected quote converted into the caller's currency.
-	models.FinalizeHotelPriceTrust(merged, currency, time.Now(), trustConverter(ctx))
-	ensureComparableInTargetCurrency(merged, currency)
 	// Zero candidates is a failed or empty search, not a name miss: nothing
 	// was matched against, so report the provider outcome instead.
 	if len(merged) == 0 {
@@ -428,9 +324,9 @@ func SearchHotelByName(ctx context.Context, query string, checkIn, checkOut, cur
 		// hotel and returns it with its place ID. A query already searched as
 		// a property would only repeat that answer; building it from a
 		// candidate doubled the name (#812).
-		if !searchedProperty[query] {
+		if !searchedProperty[query] && sources.Selected(ctx, "google_hotels") {
 			opts.Scope = SearchScopeProperty
-			targeted, tCall, tErr := searchHotelsCall(ctx, DefaultClient(), query, opts)
+			targeted, tCall, tErr := googleFallbackSearch(ctx, query, opts)
 			if tErr == nil {
 				// A Google-ID row must pass the same name and town rules as
 				// the match it replaces.
@@ -753,7 +649,10 @@ func tagHotelSource(hotels []models.HotelResult, provider string) []models.Hotel
 	for i := range tagged {
 		if len(tagged[i].Sources) == 0 {
 			tagged[i].Sources = []models.PriceSource{{
-				Provider:   provider,
+				Provider:     provider,
+				NightlyPrice: tagged[i].NightlyPrice, TotalPrice: tagged[i].TotalPrice,
+				PriceDerived: tagged[i].PriceDerived, PriceScope: tagged[i].PriceScope,
+				PriceBasis: tagged[i].PriceBasis, PriceConfidence: tagged[i].PriceConfidence,
 				Price:      tagged[i].Price,
 				Currency:   tagged[i].Currency,
 				BookingURL: tagged[i].BookingURL,

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MikkoParkkola/trvl/internal/models"
@@ -83,7 +84,33 @@ func (c twelveGoClient) get(ctx context.Context, path string, query url.Values, 
 	}
 	return nil
 }
+
+type twelveGoLocationsKey struct{}
+
+// WithTwelveGoLocations confines place lookup reuse to this request.
+func WithTwelveGoLocations(ctx context.Context) context.Context {
+	if ctx.Value(twelveGoLocationsKey{}) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, twelveGoLocationsKey{}, new(sync.Map))
+}
+
 func (c twelveGoClient) place(ctx context.Context, query string) (twelveGoPlace, error) {
+	query = strings.TrimSpace(query)
+	cache, _ := ctx.Value(twelveGoLocationsKey{}).(*sync.Map)
+	if cache == nil {
+		return c.fetchPlace(ctx, query)
+	}
+	key := [2]string{c.base, strings.ToLower(query)}
+	get, _ := cache.LoadOrStore(key, sync.OnceValues(func() (twelveGoPlace, error) { return c.fetchPlace(ctx, query) }))
+	place, err := get.(func() (twelveGoPlace, error))()
+	if err != nil {
+		cache.Delete(key)
+	}
+	return place, err
+}
+
+func (c twelveGoClient) fetchPlace(ctx context.Context, query string) (twelveGoPlace, error) {
 	var rows []twelveGoPlace
 	if err := c.get(ctx, "/api/nuxt/en/typeahead/fetch", url.Values{"query": {query}}, &rows); err != nil {
 		return twelveGoPlace{}, err
@@ -127,30 +154,76 @@ func (c twelveGoClient) search(ctx context.Context, req GroundRequest) ([]models
 func mapTwelveGo(trips []twelveGoTrip, req GroundRequest, link string) []models.GroundRoute {
 	var routes []models.GroundRoute
 	for _, t := range trips {
-		mode := "mixed"
-		if len(t.Modes) == 1 {
-			mode = t.Modes[0]
-			if mode == "avia" {
-				continue
+		mode := groundMode(distinctModes(t.Modes))
+		if mode == "" || (req.Type != "" && req.Type != "all" && req.Type != mode) {
+			continue
+		}
+		// A mode summary can establish a mixed trip but cannot supply
+		// stations, timestamps, connections or a through-ticket guarantee.
+		var legs []models.GroundLeg
+		var carriers []string
+		for _, op := range t.Operators {
+			if name := strings.TrimSpace(op.Name); name != "" {
+				carriers = append(carriers, name)
 			}
 		}
-		operator := "12go"
-		if len(t.Operators) > 0 && t.Operators[0].Name != "" {
-			operator = t.Operators[0].Name
+		for i, raw := range t.Modes {
+			if transportMode(raw) == "" {
+				continue
+			}
+			leg := models.GroundLeg{Type: transportMode(raw)}
+			if len(t.Modes) == len(t.Operators) {
+				leg.Provider = t.Operators[i].Name
+			}
+			legs = append(legs, leg)
 		}
+		operator := strings.Join(carriers, " + ")
+		// The native API groups fare options under one trip. Preserve that
+		// grouping only when their actual departure and arrival also agree.
+		times := make(map[[2]string]int)
 		for _, o := range t.Options {
 			if !o.Bookable || !strings.HasPrefix(o.Departure, req.Date+" ") || o.Arrival == "" || o.Price.Value <= 0 || o.Price.Currency == "" {
 				continue
 			}
-			if req.Type != "" && req.Type != "all" && req.Type != mode {
+			if o.Seats != nil && *o.Seats < max(1, req.Adults) {
 				continue
 			}
-			dep := models.GroundStop{ID: fmt.Sprint(t.From.ID), IDNamespace: "12go", City: req.From, Station: t.From.FullName, Time: strings.Replace(o.Departure, " ", "T", 1)}
-			arr := models.GroundStop{ID: fmt.Sprint(t.To.ID), IDNamespace: "12go", City: req.To, Station: t.To.FullName, Time: strings.Replace(o.Arrival, " ", "T", 1)}
+			dep := twelveGoGroundStop(t.From, req.From, o.Departure)
+			arr := twelveGoGroundStop(t.To, req.To, o.Arrival)
 			ref := models.SourceRef{Source: "12go", ID: t.ID, URL: link}
-			price := models.PriceSource{Provider: "12go", Seller: operator, Price: o.Price.Value, Currency: o.Price.Currency, Provenance: models.PriceLive, PriceBasis: "unverified", PriceConfidence: "unverified", BookingURL: link, Class: o.Class.Name, SeatsLeft: o.Seats, SourceRefs: []models.SourceRef{ref}, Warnings: []string{"Price basis and final booking terms require confirmation on 12Go."}}
-			routes = append(routes, models.GroundRoute{Provider: "12go", Type: mode, Price: o.Price.Value, Currency: o.Price.Currency, PriceProvenance: models.PriceLive, Duration: t.Duration, Departure: dep, Arrival: arr, TransfersUnknown: true, BookingURL: link, SourceRefs: []models.SourceRef{ref}, Sources: []models.PriceSource{price}, SeatsLeft: o.Seats})
+			price := models.PriceSource{
+				Provider: "12go", Seller: operator, Passengers: ptr(max(1, req.Adults)), RateID: o.Key,
+				GroundLegs: legs, Price: o.Price.Value, Currency: o.Price.Currency, Provenance: models.PriceLive,
+				PriceBasis: "unverified", PriceConfidence: "unverified", BookingURL: link,
+				Class: o.Class.Name, SeatsLeft: o.Seats, SourceRefs: []models.SourceRef{ref},
+				RetrievedAt: time.Now().UTC(), Freshness: models.FreshnessLive,
+				Warnings: []string{"Price basis and final booking terms require confirmation on 12Go.", "provider_summary_without_segments"},
+			}
+			key := [2]string{dep.Time, arr.Time}
+			if at, ok := times[key]; ok {
+				routes[at].Sources = append(routes[at].Sources, price)
+				// The seat count is specific to each fare.
+				routes[at].SeatsLeft = nil
+				continue
+			}
+			times[key] = len(routes)
+			routes = append(routes, models.GroundRoute{
+				Provider: "12go", Type: mode, Price: o.Price.Value, Currency: o.Price.Currency, PriceProvenance: models.PriceLive,
+				Duration: t.Duration, Departure: dep, Arrival: arr, TransfersUnknown: true, Legs: legs, BookingURL: link,
+				SourceRefs: []models.SourceRef{ref}, Sources: []models.PriceSource{price}, SeatsLeft: o.Seats,
+			})
 		}
 	}
 	return routes
+}
+
+func twelveGoGroundStop(stop twelveGoStop, city, stamp string) models.GroundStop {
+	s := models.GroundStop{City: city, Station: stop.FullName, Time: strings.Replace(stamp, " ", "T", 1)}
+	if s.Station == "" {
+		s.Station = stop.Name
+	}
+	if stop.ID > 0 {
+		s.ID, s.IDNamespace = fmt.Sprint(stop.ID), "12go"
+	}
+	return s
 }

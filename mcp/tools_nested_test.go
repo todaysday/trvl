@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -37,6 +39,10 @@ func TestOptimizeNestedRT_SavingsScenario(t *testing.T) {
 	res, ok := raw.(nestedRTResult)
 	if !ok {
 		t.Fatalf("unexpected result type %T", raw)
+	}
+	data, err := json.Marshal(res)
+	if err != nil || res.Currency != "USD" || strings.Contains(strings.ToLower(string(data)), "eur") {
+		t.Fatalf("unexpected currency: %s", data)
 	}
 	if len(res.Pairings) == 0 {
 		t.Fatal("no pairings returned")

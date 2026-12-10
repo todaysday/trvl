@@ -187,16 +187,18 @@ func weekendGetawayOutputSchema() interface{} {
 			"destinations": schemaArray(map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
-					"destination":    schemaString(),
-					"airport_code":   schemaString(),
-					"flight_price":   schemaNum(),
-					"hotel_estimate": schemaNum(),
-					"total_estimate": schemaNum(),
-					"currency":       schemaString(),
-					"stops":          schemaInt(),
-					"airline_name":   schemaString(),
+					"destination":         schemaString(),
+					"airport_code":        schemaString(),
+					"flight_price":        schemaNum(),
+					"hotel_price":         schemaNumDesc("Hotel cost for the full requested stay."),
+					"hotel_nightly_price": schemaNumDesc("Hotel price per night when available."),
+					"hotel_name":          schemaString(),
+					"total":               schemaNumDesc("Round-trip flight plus the full hotel stay, in the reported currency."),
+					"currency":            schemaString(),
+					"stops":               schemaInt(),
+					"airline_name":        schemaString(),
 				},
-				"required": []string{"destination", "airport_code", "total_estimate", "currency"},
+				"required": []string{"destination", "airport_code", "flight_price", "hotel_price", "total", "currency"},
 			}),
 			"error": schemaString(),
 		},
@@ -208,13 +210,13 @@ func weekendGetawayTool() ToolDef {
 	return ToolDef{
 		Name:        "weekend_getaway",
 		Title:       "Weekend Getaway Finder",
-		Description: "Find cheap weekend getaway destinations from an airport. Returns top 10 cheapest destinations ranked by total estimated cost (round-trip flight + estimated hotel).",
+		Description: "Find weekend getaways from an airport. Check hotels for up to ten of the cheapest round-trip flights and rank the available combinations by total cost in the Explore market currency.",
 		InputSchema: InputSchema{
 			Type: "object",
 			Properties: map[string]Property{
 				"origin":     {Type: "string", Description: "Departure airport IATA code (e.g., HEL, JFK)"},
 				"month":      {Type: "string", Description: "Month to search (e.g., july-2026, 2026-07)"},
-				"max_budget": {Type: "number", Description: "Maximum total budget in EUR (0 = no limit)"},
+				"max_budget": {Type: "number", Description: "Maximum round-trip flight and hotel cost in the Explore market currency. Zero means no limit."},
 				"nights":     {Type: "integer", Description: "Number of nights (default: 2)"},
 			},
 			Required: []string{"origin", "month"},
@@ -279,8 +281,11 @@ func weekendSummary(result *trip.WeekendResult) string {
 
 	if len(result.Destinations) > 0 {
 		d := result.Destinations[0]
-		parts = append(parts, fmt.Sprintf("Cheapest: %s (%s) - EUR %.0f total (flight %.0f + hotel est. %.0f)",
-			d.Destination, d.AirportCode, d.Total, d.FlightPrice, d.HotelPrice))
+		currency := strings.TrimSpace(d.Currency)
+		if currency != "" {
+			parts = append(parts, fmt.Sprintf("The lowest estimate is %s %.0f for %s (%s), including %.0f for the flight and %.0f for the hotel stay",
+				currency, d.Total, d.Destination, d.AirportCode, d.FlightPrice, d.HotelPrice))
+		}
 	}
 
 	return strings.Join(parts, ". ") + "."

@@ -225,6 +225,7 @@ type ferryhopperPort struct {
 // ferryhopperAccommodation holds a fare class with a price in cents. It supports
 // both the legacy price field and the current expectedPrice.totalPriceInCents.
 type ferryhopperAccommodation struct {
+	Type          string `json:"type"`
 	Name          string `json:"name"`
 	PriceCents    int    `json:"price"` // legacy: EUR cents
 	ExpectedPrice struct {
@@ -469,10 +470,22 @@ func ferryhopperBuildRoutes(itineraries []ferryhopperItinerary) []models.GroundR
 		arrTime := last.ArrivalDateTime
 		duration := computeDurationMinutes(depTime, arrTime)
 
-		// Use the cheapest fare across all segments (worst-case: add segment prices).
+		// A partial sum is never the price of the whole trip.
+		legs := make([]models.GroundLeg, 0, len(itin.Segments))
 		var totalPrice float64
+		complete := true
 		for _, seg := range itin.Segments {
-			totalPrice += ferryhopperCheapestPrice(seg.Accommodations)
+			price := ferryhopperCheapestPrice(seg.Accommodations)
+			complete = complete && price > 0
+			totalPrice += price
+			legs = append(legs, models.GroundLeg{Type: "ferry", Provider: seg.operatorName(),
+				Departure: ferryhopperStop(seg.DeparturePort, seg.DepartureDateTime),
+				Arrival:   ferryhopperStop(seg.ArrivalPort, seg.ArrivalDateTime),
+				Duration:  computeDurationMinutes(seg.DepartureDateTime, seg.ArrivalDateTime),
+			})
+		}
+		if !complete {
+			totalPrice = 0
 		}
 
 		// Determine the provider name from the first segment's carrier.
@@ -488,23 +501,60 @@ func ferryhopperBuildRoutes(itineraries []ferryhopperItinerary) []models.GroundR
 			PriceProvenance: livePrice(totalPrice),
 			Currency:        "EUR", // Ferryhopper always returns EUR
 			Duration:        duration,
-			Departure: models.GroundStop{
-				City:    first.DeparturePort.Name,
-				Station: first.DeparturePort.Name,
-				Time:    depTime,
-			},
-			Arrival: models.GroundStop{
-				City:    last.ArrivalPort.Name,
-				Station: last.ArrivalPort.Name,
-				Time:    arrTime,
-			},
+			Departure:       legs[0].Departure, Arrival: legs[len(legs)-1].Arrival, Legs: legs,
 			Transfers:  len(itin.Segments) - 1,
 			BookingURL: ferryhopperSanitizeURL(itin.DeepLink),
 		}
 
+		if len(legs) > 1 && route.Price > 0 {
+			route.PriceProvenance = models.PriceEstimated
+		}
+		models.EnsureGroundSourceQuotes(&route)
+		base := route.Sources[0]
+		base.Provider = "ferryhopper"
+		base.PriceBasis = "per_person"
+		var fares []models.PriceSource
+		for i, seg := range itin.Segments {
+			for _, fare := range seg.Accommodations {
+				if fare.cents() <= 0 {
+					continue
+				}
+				option := base
+				option.GroundLegs = legs[i : i+1]
+				option.Seller = seg.operatorName()
+				option.Price = float64(fare.cents()) / 100
+				option.Provenance = models.PriceLive
+				option.Class = fare.Name
+				if option.Class == "" {
+					option.Class = fare.Type
+				}
+				fares = append(fares, option)
+			}
+		}
+		if len(legs) == 1 && len(fares) > 0 {
+			route.Sources = fares
+		} else {
+			if len(legs) > 1 {
+				// These prices are individual leg options. Combining every
+				// cabin with every seat would invent through-fares.
+				base.SegmentSources = fares
+				base.Warnings = []string{"through_ticket_not_confirmed"}
+			} else {
+				base.Seller = first.operatorName()
+			}
+			route.Sources = []models.PriceSource{base}
+		}
 		routes = append(routes, route)
 	}
 	return routes
+}
+
+func ferryhopperStop(port ferryhopperPort, stamp string) models.GroundStop {
+	s := models.GroundStop{City: port.Name, Station: port.Name, Time: stamp}
+	if port.ID != "" {
+		s.ID, s.IDNamespace = port.ID, "ferryhopper"
+	}
+	return s
 }
 
 // ferryhopperSanitizeURL returns rawURL if it has an http or https scheme,

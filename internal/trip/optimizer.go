@@ -140,16 +140,13 @@ func buildDateOptions(dates []models.DatePriceResult, input OptimizeTripDatesInp
 		}
 		returnDate := departDate.AddDate(0, 0, input.TripLength)
 
-		currency := input.Currency
-		if currency == "" {
-			currency = dp.Currency
-		}
-
+		// CalendarGraph quotes are market-specific. The requested currency
+		// cannot change the unit of a returned amount.
 		options = append(options, DateOption{
 			DepartDate: dp.Date,
 			ReturnDate: returnDate.Format("2006-01-02"),
 			FlightCost: dp.Price * float64(input.Guests),
-			Currency:   currency,
+			Currency:   dp.Currency,
 		})
 	}
 	return options

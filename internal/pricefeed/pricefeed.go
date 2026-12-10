@@ -335,7 +335,7 @@ func CheapestHotel(hotels []models.HotelResult) models.HotelResult {
 	// "cheapest per night" line.
 	nightly := make([]models.HotelResult, 0, len(hotels))
 	for _, h := range hotels {
-		if h.PriceBasis != models.PriceBasisMonthly {
+		if perNight, _ := h.StayPrices(0); perNight > 0 && h.Price > 0 {
 			nightly = append(nightly, h)
 		}
 	}
@@ -353,7 +353,7 @@ func CheapestHotel(hotels []models.HotelResult) models.HotelResult {
 			if h.Price <= 0 || h.ComparablePrice <= 0 {
 				continue
 			}
-			if best.ComparablePrice == 0 || h.ComparablePrice < best.ComparablePrice {
+			if best.ComparablePrice == 0 || hotelNightlyRank(h) < hotelNightlyRank(best) {
 				best = h
 			}
 		}
@@ -368,11 +368,19 @@ func CheapestHotel(hotels []models.HotelResult) models.HotelResult {
 		if cohort != "" && h.Currency != cohort {
 			continue
 		}
-		if best.Price == 0 || h.Price < best.Price {
+		if best.Price == 0 || hotelNightlyRank(h) < hotelNightlyRank(best) {
 			best = h
 		}
 	}
 	return best
+}
+
+func hotelNightlyRank(h models.HotelResult) float64 {
+	nightly, _ := h.StayPrices(0)
+	if h.Price > 0 && h.ComparablePrice > 0 {
+		return nightly * (h.ComparablePrice / h.Price)
+	}
+	return nightly
 }
 
 // dominantHotelCurrency returns the most frequently occurring non-empty

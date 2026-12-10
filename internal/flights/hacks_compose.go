@@ -2,8 +2,10 @@ package flights
 
 import (
 	"context"
+	"strings"
 	"time"
 
+	"github.com/MikkoParkkola/trvl/internal/batchexec"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/searchctx"
 )
@@ -40,11 +42,11 @@ func RegisterHackComposer(fn func(ctx context.Context, req HackComposeRequest) *
 }
 
 // cheapestFlightPrice returns the lowest strictly-positive headline price across
-// the naive flights, or 0 when none are priced.
-func cheapestFlightPrice(flights []models.FlightResult) float64 {
+// the naive flights in the comparison currency, or 0 when none are priced.
+func cheapestFlightPrice(flights []models.FlightResult, currency string) float64 {
 	best := 0.0
 	for _, f := range flights {
-		if f.Price <= 0 {
+		if f.Price <= 0 || !strings.EqualFold(f.Currency, currency) {
 			continue
 		}
 		if best == 0 || f.Price < best {
@@ -61,7 +63,7 @@ func flightHackCurrency(flights []models.FlightResult, optCurrency string) strin
 		return optCurrency
 	}
 	for _, f := range flights {
-		if f.Currency != "" {
+		if f.Price > 0 && f.Currency != "" {
 			return f.Currency
 		}
 	}
@@ -76,14 +78,16 @@ func flightHackCurrency(flights []models.FlightResult, optCurrency string) strin
 // hacks are opted out (opts.NoHacks), when the search is a nested
 // detector-initiated search (re-entrancy guard), when the result is not a
 // successful priced search, or when the naive cheapest price is unknown.
-func attachFlightHackSaving(ctx context.Context, result *models.FlightSearchResult, origin, destination, date string, opts SearchOptions) {
+func attachFlightHackSaving(ctx context.Context, result *models.FlightSearchResult, origin, destination, date string, opts SearchOptions, inputs ...flightSavingsInput) {
 	if composeHackSaving == nil || result == nil || !result.Success {
 		return
 	}
 	if searchctx.SavingsOff(ctx, opts.NoHacks) {
 		return
 	}
-	naive := cheapestFlightPrice(result.Flights)
+	opts.defaults()
+	currency := flightHackCurrency(result.Flights, opts.Currency)
+	naive := cheapestFlightPrice(result.Flights, currency)
 	if naive <= 0 {
 		return
 	}
@@ -93,7 +97,7 @@ func attachFlightHackSaving(ctx context.Context, result *models.FlightSearchResu
 		Destination: destination,
 		Date:        date,
 		ReturnDate:  opts.ReturnDate,
-		Currency:    flightHackCurrency(result.Flights, opts.Currency),
+		Currency:    currency,
 		CarryOnOnly: opts.CarryOnBags > 0 && opts.CheckedBags == 0,
 		NaivePrice:  naive,
 		Passengers:  opts.Adults,
@@ -104,9 +108,36 @@ func attachFlightHackSaving(ctx context.Context, result *models.FlightSearchResu
 	// pass of their own, and share one memo whose calls run within the budget.
 	tctx, cancel := context.WithTimeout(ctx, hackComposeTimeout)
 	defer cancel()
-	hctx := searchctx.StartSavingsPass(tctx)
+	input := flightSavingsInput{client: DefaultClient()}
+	if len(inputs) > 0 {
+		input = inputs[0]
+	}
+	scope := flightSavingsScope{client: input.client, origin: origin, destination: destination, date: date, opts: opts}
+	hctx := searchctx.StartSavingsPass(context.WithValue(tctx, flightSavingsScopeKey{}, scope))
+	// The memo owns snapshots. Detectors may finish after the caller has
+	// attached savings or started applying display filters to the originals.
+	seed := func(from, to, depart string, options SearchOptions, rows *models.FlightSearchResult) {
+		if rows == nil || !rows.Success {
+			return
+		}
+		ctx := scope.legContext(hctx, from, to, depart, options)
+		key := flightQueryKey(ctx, input.client, from, to, depart, options)
+		searchctx.Seed(hctx, key, cloneFlightSearchResult(rows))
+	}
+	seed(origin, destination, date, opts, result)
+	if opts.ReturnDate != "" {
+		leg := opts
+		leg.ReturnDate, leg.FirstResult = "", false
+		seed(origin, destination, date, leg, input.outbound)
+		seed(destination, origin, opts.ReturnDate, leg, input.inbound)
+	}
 
 	if saving := composeHackSaving(hctx, req); saving != nil {
 		result.HackSaving = saving
 	}
+}
+
+type flightSavingsInput struct {
+	client            *batchexec.Client
+	outbound, inbound *models.FlightSearchResult
 }

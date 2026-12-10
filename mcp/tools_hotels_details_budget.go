@@ -42,7 +42,7 @@ func fitHotelDetailsReply(req hotelSearchRequest, result *models.HotelSearchResu
 		for i := range shown {
 			if h := &shown[i]; h.RoomsOmitted > 0 {
 				h.AccommodationOffers = accommodationOffersFromRooms(h.HotelResult, h.RoomTypes, need, h.checkedAt)
-				h.VerifiedRate = verifiedRateFromRooms(h.HotelResult, h.RoomTypes, h.checkedAt)
+				h.VerifiedRate = verifiedRateFromOffers(h.AccommodationOffers)
 			}
 		}
 		resp := newResp(shown)

@@ -201,11 +201,10 @@ func tryPriceFallback(ctx context.Context, opts HotelPriceOpts) (*models.HotelPr
 			MaxPages: 1,
 		}
 
-		client := DefaultClient()
 		candidates := buildLocationCandidates(opts.Location)
 		var result *models.HotelSearchResult
 		for _, loc := range candidates {
-			r, call, err := searchHotelsCall(ctx, client, loc, searchOpts)
+			r, call, err := googleFallbackSearch(ctx, loc, searchOpts)
 			if err == nil && len(r.Hotels) > 0 {
 				result = r
 				hotel := searchPageFallbackHotel(result, opts)

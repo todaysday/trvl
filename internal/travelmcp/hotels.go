@@ -3,11 +3,13 @@ package travelmcp
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
 	"github.com/MikkoParkkola/trvl/internal/mcpbridge"
 	"github.com/MikkoParkkola/trvl/internal/models"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 func searchOpenBNB(ctx context.Context, client *mcpbridge.Client, req HotelRequest) ([]models.HotelResult, error) {
@@ -31,8 +33,8 @@ func searchOpenBNB(ctx context.Context, client *mcpbridge.Client, req HotelReque
 	if amenities := openBNBAmenityFilters(req.Amenities); len(amenities) > 0 {
 		args["amenities"] = amenities
 	}
-	if req.MinRating > 0 && req.MinRating <= 5 {
-		args["minRating"] = req.MinRating
+	if req.MinRating > 0 && req.MinRating <= 10 {
+		args["minRating"] = req.MinRating / 2
 	}
 	switch req.PropertyType {
 	case "house", "apartment", "guesthouse", "hotel", "cabin", "villa":
@@ -42,9 +44,34 @@ func searchOpenBNB(ctx context.Context, client *mcpbridge.Client, req HotelReque
 	case "private_room", "shared_room", "hotel_room", "entire_home":
 		args["propertyType"] = req.PropertyType
 	}
-	if req.Limit > 0 {
-		args["targetResults"] = min(req.Limit, 100)
-		args["maxPages"] = 5
+	switch req.RoomType {
+	case "private_room", "shared_room", "hotel_room", "entire_home":
+		args["propertyType"] = req.RoomType
+	}
+	// OpenBNB sorts fetched cards locally after pagination. A display
+	// limit must not stop discovery before the best cards are fetched.
+	pages := req.MaxPages
+	if pages <= 0 {
+		pages = 5
+	}
+	args["targetResults"], args["maxPages"] = 100, min(pages, 5)
+	if req.Superhost {
+		args["superhost"] = true
+	}
+	if req.InstantBook {
+		args["instantBook"] = true
+	}
+	switch strings.ToLower(strings.TrimSpace(req.Sort)) {
+	case "", "price", "cheapest":
+		args["sortBy"], args["sortOrder"] = "nightly_price", "asc"
+	case "expensive":
+		args["sortBy"], args["sortOrder"] = "nightly_price", "desc"
+	case "rating":
+		args["sortBy"], args["sortOrder"] = "rating", "desc"
+	case "review_count":
+		args["sortBy"], args["sortOrder"] = "review_count", "desc"
+	default:
+		args["sortBy"] = "recommended"
 	}
 	r, err := client.Call(ctx, "airbnb_search", args)
 	if err != nil {
@@ -66,6 +93,9 @@ func searchOpenBNB(ctx context.Context, client *mcpbridge.Client, req HotelReque
 		}
 	}
 	if pagination := object(m["autoPagination"]); len(pagination) > 0 {
+		if text(pagination, "nextCursor") != "" && text(pagination, "stopReason") == "target_reached" {
+			return hotels, fmt.Errorf("OpenBNB reached its result target with more pages available; ranked only the fetched pages")
+		}
 		switch text(pagination, "stopReason") {
 		case "page_failed", "time_limit", "page_limit", "repeated_cursor":
 			return hotels, fmt.Errorf("OpenBNB pagination incomplete: %s", text(pagination, "stopReason"))
@@ -82,28 +112,17 @@ func searchOpenBNB(ctx context.Context, client *mcpbridge.Client, req HotelReque
 
 // openBNBAmenityFilters forwards only filters supported by the Airbnb connector.
 func openBNBAmenityFilters(requested []string) []string {
-	supported := map[string]bool{}
-	for _, key := range strings.Fields("wifi kitchen washer dryer air_conditioning heating dedicated_workspace tv hair_dryer iron pool hot_tub free_parking ev_charger crib king_bed gym bbq_grill breakfast indoor_fireplace self_check_in smoking_allowed smoke_alarm carbon_monoxide_alarm waterfront step_free_access wide_guest_entrance disabled_parking step_free_bedroom wide_bedroom_entrance step_free_bathroom wide_bathroom_entrance ceiling_or_mobile_hoist shower_grab_bar toilet_grab_bar step_free_shower shower_or_bath_chair") {
-		supported[key] = true
+	return sources.AmenityValues("openbnb", requested)
+}
+
+// Use only the dates of this offer. OpenBNB can return a shorter stay or
+// both a displayed nightly rate and a stay total which differ due to fees.
+func completeHotelOffer(q *models.PriceSource, scope string, nightly, total float64) {
+	q.PriceScope = scope
+	q.NightlyPrice, q.TotalPrice = nightly, total
+	if q.Availability != "date_mismatch" {
+		q.NightlyPrice, q.TotalPrice, q.PriceDerived = models.CompleteRoomPrices(nightly, total, q.PriceBasis, "", q.CheckIn, q.CheckOut)
 	}
-	var result []string
-	seen := map[string]bool{}
-	for _, value := range requested {
-		key := strings.NewReplacer(" ", "_", "-", "_").Replace(strings.ToLower(strings.TrimSpace(value)))
-		switch key {
-		case "free_wifi", "wi_fi", "free_wi_fi", "wireless_internet":
-			key = "wifi"
-		case "washing_machine":
-			key = "washer"
-		case "workspace", "work_desk":
-			key = "dedicated_workspace"
-		}
-		if supported[key] && !seen[key] {
-			result = append(result, key)
-			seen[key] = true
-		}
-	}
-	return result
 }
 
 func mapOpenBNB(m map[string]any, req HotelRequest) (models.HotelResult, bool) {
@@ -136,7 +155,9 @@ func mapOpenBNB(m map[string]any, req HotelRequest) (models.HotelResult, bool) {
 	} else if q.Availability != "exact_dates" && q.Availability != "partial_stay" {
 		q.Availability = "unknown_dates"
 	}
+	completeHotelOffer(&q, "entire_party", number(pricing["displayedNightlyRate"]), number(pricing["stayTotal"]))
 	h := models.HotelResult{Name: name, HotelID: id, BookingURL: u,
+		NightlyPrice: q.NightlyPrice, TotalPrice: q.TotalPrice, PriceScope: q.PriceScope, PriceDerived: q.PriceDerived,
 		Lat: number(m["latitude"]), Lon: number(m["longitude"]), Price: q.Price, Currency: q.Currency,
 		PriceBasis: q.PriceBasis, PriceConfidence: q.PriceConfidence, HeadlineProvider: "openbnb", Sources: []models.PriceSource{q}, SourceRefs: q.SourceRefs,
 		Rating: number(m["rating"]), RatingScale: 5, ReviewCount: int(number(m["reviewCount"])), Description: text(m, "layout"), PriceWarnings: q.Warnings}
@@ -150,15 +171,18 @@ func mapOpenBNB(m map[string]any, req HotelRequest) (models.HotelResult, bool) {
 
 func searchGHotels(ctx context.Context, client *mcpbridge.Client, req HotelRequest) ([]models.HotelResult, error) {
 	args := map[string]any{"query": req.Location, "check_in": req.CheckIn, "check_out": req.CheckOut,
-		"adults": req.Adults, "children": len(req.ChildrenAges), "child_ages": req.ChildrenAges, "currency": req.Currency, "max_results": 25}
-	if req.Limit > 0 {
-		args["max_results"] = min(req.Limit, 25)
-	}
-	switch req.Sort {
-	case "price", "cheapest":
+		"adults": req.Adults, "children": len(req.ChildrenAges), "child_ages": req.ChildrenAges, "currency": req.Currency, "max_results": nil}
+	// Explicit null disables the Python wrapper's local result slice.
+	// Filtering, deduplication and final truncation belong to the caller.
+	switch strings.ToLower(strings.TrimSpace(req.Sort)) {
+	case "", "price", "cheapest":
 		args["sort_by"] = "LOWEST_PRICE"
 	case "rating":
 		args["sort_by"] = "HIGHEST_RATING"
+	case "review_count":
+		args["sort_by"] = "MOST_REVIEWED"
+	default:
+		args["sort_by"] = "RELEVANCE"
 	}
 	switch req.PropertyType {
 	case "apartment", "vacation_rental", "villa", "entire_apartment":
@@ -171,6 +195,9 @@ func searchGHotels(ctx context.Context, client *mcpbridge.Client, req HotelReque
 		}
 		args["hotel_class"] = stars
 	}
+	if req.EcoCertified {
+		args["eco_certified"] = true
+	}
 	if req.RefundableRequired {
 		args["free_cancellation"] = true
 	}
@@ -178,7 +205,17 @@ func searchGHotels(ctx context.Context, client *mcpbridge.Client, req HotelReque
 		args["price_min"] = int(req.MinPrice)
 	}
 	if req.MaxPrice > 0 {
-		args["price_max"] = int(req.MaxPrice)
+		args["price_max"] = int(math.Ceil(req.MaxPrice))
+	}
+	if codes := sources.AmenityValues("ghotels", req.Amenities); len(codes) > 0 {
+		args["amenities"] = codes
+	}
+	// The public scale is 0–10. Never round a provider floor up and lose valid results.
+	for _, floor := range []float64{4.5, 4, 3.5} {
+		if req.MinRating >= 2*floor {
+			args["min_guest_rating"] = floor
+			break
+		}
 	}
 	r, err := client.Call(ctx, "search_hotels", args)
 	if err != nil {
@@ -221,6 +258,11 @@ func mapGHotel(m map[string]any, req HotelRequest) (models.HotelResult, bool) {
 	datedQuote(&q, req)
 	q.SourceRefs = refs
 	q.CheckIn, q.CheckOut = text(price, "check_in"), text(price, "check_out")
+	// PriceSnapshot.amount has no unit guarantee. Only provider room rates
+	// in ghotels' detail parser explicitly represent a price per night.
+	if q.Price > 0 {
+		q.Warnings = append(q.Warnings, "ghotels_display_price_unit_unverified")
+	}
 	h := models.HotelResult{Name: name, HotelID: id, SourceRefs: refs, Sources: []models.PriceSource{q}, Price: q.Price, Currency: q.Currency,
 		PriceBasis: q.PriceBasis, PriceConfidence: q.PriceConfidence, HeadlineProvider: "ghotels", Lat: number(m["latitude"]), Lon: number(m["longitude"]),
 		Stars: int(number(m["star_class"])), Rating: number(rating["score"]), RatingScale: 5, ReviewCount: int(number(rating["review_count"])),
@@ -236,6 +278,7 @@ func mapGHotel(m map[string]any, req HotelRequest) (models.HotelResult, bool) {
 			rate := object(rateValue)
 			p := quote("ghotels", text(rate, "provider"), id, link(rate["booking_url"]), number(rate["price"]), text(rate, "currency"), "room_nightly")
 			datedQuote(&p, req)
+			completeHotelOffer(&p, "per_room", p.Price, 0)
 			p.SourceRefs = refs
 			p.Warnings = []string{"provider_minimum_rate_room_type_unknown"}
 			cancel := object(rate["cancellation"])
@@ -260,7 +303,7 @@ func mapGHotel(m map[string]any, req HotelRequest) (models.HotelResult, bool) {
 			// ghotels synthesizes "Standard Room". Keep the actual offer without
 			// claiming that synthetic room is a verified room category.
 			h.RoomTypes = append(h.RoomTypes, models.Room{Name: "", Source: "ghotels", Provider: p.Seller, ProviderURL: p.BookingURL,
-				Price: p.Price, NightlyPrice: p.Price, Currency: p.Currency, PriceBasis: p.PriceBasis, PriceConfidence: "unverified",
+				Price: p.Price, NightlyPrice: p.NightlyPrice, TotalPrice: p.TotalPrice, PriceScope: p.PriceScope, PriceDerived: p.PriceDerived, Currency: p.Currency, PriceBasis: p.PriceBasis, PriceConfidence: "unverified",
 				Refundable: p.Refundable, CancellationPolicy: p.CancellationPolicy, Board: p.Board, TaxesFeesIncluded: p.TaxesFeesIncluded,
 				SourceRefs: refs, Description: "Provider minimum offer; room type was not supplied"})
 		}
@@ -282,7 +325,7 @@ func EnrichHotel(ctx context.Context, source string, h models.HotelResult, req H
 			valid = ref.Namespace == "booking" || ref.Namespace == "opentravel"
 		}
 		if source == "hotelscombined" {
-			valid = ref.Namespace == "search_name"
+			valid = ref.Namespace == combinedHotelNamespace || ref.Namespace == "search_name"
 		}
 		if ref.Source == source && valid {
 			id, u, namespace = ref.ID, ref.URL, ref.Namespace
@@ -293,6 +336,9 @@ func EnrichHotel(ctx context.Context, source string, h models.HotelResult, req H
 		return h, fmt.Errorf("%w: no original source identifier", ErrUnsupported)
 	}
 	params := map[string]any{"id": id, "url": u, "namespace": namespace, "check_in": req.CheckIn, "check_out": req.CheckOut, "adults": req.Adults, "children_ages": req.ChildrenAges, "rooms": req.Rooms, "currency": req.Currency}
+	if namespace == combinedHotelNamespace {
+		params["name"] = h.Name
+	}
 	data, err := Details(ctx, source, "rooms", params)
 	if err != nil {
 		return h, err

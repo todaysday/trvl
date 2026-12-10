@@ -18,6 +18,9 @@ import (
 )
 
 type HotelRequest struct {
+	Superhost, InstantBook                                                                                           bool
+	RoomType                                                                                                         string
+	EcoCertified                                                                                                     bool
 	HotelsCombinedStyles, HotelsCombinedDeals, HotelsCombinedTypes, HotelsCombinedSites, HotelsCombinedExcludedSites []string
 	Location, CheckIn, CheckOut, Currency, Sort, PropertyType                                                        string
 	Adults, Rooms, Limit, MaxPages, Stars, MinBedrooms, MinBeds, MinBathrooms                                        int

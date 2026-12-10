@@ -133,10 +133,12 @@ func normalizedProviders(input []string) []string {
 		return []string{ProviderSkyscanner}
 	}
 	out := make([]string, 0, len(input))
+	seen := make(map[string]bool)
 	for _, raw := range input {
 		for _, part := range strings.Split(raw, ",") {
 			part = strings.ToLower(strings.TrimSpace(part))
-			if part != "" {
+			if part != "" && !seen[part] {
+				seen[part] = true
 				out = append(out, part)
 			}
 		}
@@ -170,6 +172,11 @@ func searchSkyscanner(ctx context.Context, opts SearchOptions) ([]models.CarOffe
 		return nil, status
 	}
 	offers, err := pollSkyscannerSession(ctx, key, session, opts)
+	if err != nil && len(offers) > 0 {
+		status := models.ProviderStatus{ID: ProviderSkyscanner, Name: "Skyscanner Car Hire", Status: models.StatusPartial, Error: err.Error(), Results: len(offers)}
+		logCarProviderHealth(status, start, len(offers))
+		return offers, status
+	}
 	if err != nil {
 		status := carProviderError(ProviderSkyscanner, "Skyscanner Car Hire", err)
 		logCarProviderHealth(status, start, 0)
@@ -239,6 +246,43 @@ func createSkyscannerSession(ctx context.Context, key string, opts SearchOptions
 }
 
 func pollSkyscannerSession(ctx context.Context, key, session string, opts SearchOptions) ([]models.CarOffer, error) {
+	// Each poll is a snapshot, not an extra page. Only an explicit pending
+	// state requests another poll. Never turn an unfinished search into a
+	// definitive empty result or a claim that the cheapest offer was found.
+	var latest []models.CarOffer
+	for attempt := 0; attempt < 5; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return latest, ctx.Err()
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
+		payload, err := pollSkyscannerSnapshot(ctx, key, session)
+		if err != nil {
+			return latest, err
+		}
+		rows, err := parseSkyscannerOffers(payload, opts)
+		if err != nil {
+			return latest, err
+		}
+		var envelope struct{ Status string }
+		_ = json.Unmarshal(payload, &envelope)
+		switch strings.ToLower(strings.TrimSpace(envelope.Status)) {
+		case "pending", "processing", "incomplete", "in_progress", "running", "result_status_incomplete":
+			if len(rows) > 0 {
+				latest = rows
+			}
+		case "error", "failed", "result_status_failed":
+			return latest, fmt.Errorf("car search did not complete")
+		default:
+			return rows, nil
+		}
+	}
+	return latest, fmt.Errorf("car search still pending at the polling limit")
+}
+
+func pollSkyscannerSnapshot(ctx context.Context, key, session string) ([]byte, error) {
 	u := strings.TrimRight(skyscannerBaseURL, "/") + "/search/poll/" + session
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -258,7 +302,7 @@ func pollSkyscannerSession(ctx context.Context, key, session string, opts Search
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("poll session HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(payload)))
 	}
-	return parseSkyscannerOffers(payload, opts)
+	return payload, nil
 }
 
 func readProviderPayload(resp *http.Response) ([]byte, error) {
@@ -381,17 +425,50 @@ func endpointFrom(location, date, clock string, m map[string]any, prefix string)
 func filterAndSortOffers(offers []models.CarOffer, opts SearchOptions) []models.CarOffer {
 	filtered := offers[:0]
 	wantClass := strings.ToLower(strings.TrimSpace(opts.VehicleClass))
+	wantCurrency := strings.ToUpper(strings.TrimSpace(opts.Currency))
+	// Freshness timestamps describe this fetch. Preserve separate sellers,
+	// booking links, policies and prices, including unknown policy values.
+	type offerKey struct {
+		models.CarOffer
+		cancel, mileage int
+	}
+	flag := func(p *bool) int {
+		if p == nil {
+			return -1
+		}
+		if *p {
+			return 1
+		}
+		return 0
+	}
+	seen := map[offerKey]bool{}
 	for _, offer := range offers {
-		if opts.MaxPrice > 0 && offer.Price > opts.MaxPrice {
+		offer.Currency = strings.ToUpper(strings.TrimSpace(offer.Currency))
+		if offer.Price <= 0 || offer.Seats > 0 && offer.Seats < opts.Passengers {
+			continue
+		}
+		if opts.MaxPrice > 0 && (offer.Price > opts.MaxPrice || wantCurrency != "" && offer.Currency != wantCurrency) {
 			continue
 		}
 		if wantClass != "" && !strings.Contains(strings.ToLower(offer.VehicleClass+" "+offer.VehicleName), wantClass) {
 			continue
 		}
-		filtered = append(filtered, offer)
+		key := offerKey{offer, flag(offer.FreeCancellation), flag(offer.UnlimitedMileage)}
+		key.Freshness, key.FreeCancellation, key.UnlimitedMileage = "", nil, nil
+		if !seen[key] {
+			seen[key] = true
+			filtered = append(filtered, offer)
+		}
 	}
 	sort.SliceStable(filtered, func(i, j int) bool {
-		return filtered[i].Price < filtered[j].Price
+		a, b := filtered[i], filtered[j]
+		if a.Currency != b.Currency {
+			if a.Currency == wantCurrency || b.Currency == wantCurrency {
+				return a.Currency == wantCurrency
+			}
+			return a.Currency < b.Currency
+		}
+		return a.Price < b.Price
 	})
 	return filtered
 }

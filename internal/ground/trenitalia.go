@@ -524,5 +524,9 @@ func SearchTrenitalia(ctx context.Context, from, to, date, currency string) ([]m
 	}
 
 	slog.Debug("trenitalia results", "routes", len(routes))
+	// The raw page can be full even after many non-saleable rows disappear.
+	if len(apiResp.Solutions) >= payload.Criteria.Limit {
+		return routes, &models.ProviderNotice{Reason: groundPageLimit, FixHint: "Trenitalia returned the first ten departures from midnight. Later fares may be cheaper."}
+	}
 	return routes, nil
 }

@@ -20,6 +20,11 @@ import (
 // outcome rather than appending to a shared slice — which is what makes the
 // concurrent execution race-free.
 
+func markLimitedFlights(status *models.ProviderStatus, reason string) {
+	status.Status = models.StatusPartial
+	status.Error = reason + "; only the received fares could be ranked"
+}
+
 func runKiwiProvider(ctx context.Context, client *batchexec.Client, origin, destination, date, currency string, opts SearchOptions) providerOutcome {
 	if !kiwiSearchEligible(client, opts) {
 		return providerOutcome{status: models.ProviderStatus{
@@ -31,7 +36,8 @@ func runKiwiProvider(ctx context.Context, client *batchexec.Client, origin, dest
 			FixHint: "drop unsupported options or call Kiwi directly via provider=kiwi (when supported)",
 		}}
 	}
-	flights, err := SearchKiwiFlights(ctx, origin, destination, date, currency, opts)
+	var limited bool
+	flights, err := searchKiwiFlights(ctx, origin, destination, date, currency, opts, &limited)
 	if err != nil {
 		slog.Warn("kiwi flight search failed", "origin", origin, "destination", destination, "date", date, "error", logredact.Err(err))
 		return providerOutcome{err: err, status: models.ProviderStatus{
@@ -41,12 +47,11 @@ func runKiwiProvider(ctx context.Context, client *batchexec.Client, origin, dest
 			Error:  err.Error(),
 		}}
 	}
-	return providerOutcome{flights: flights, succeeded: true, status: models.ProviderStatus{
-		ID:      "kiwi",
-		Name:    "Kiwi",
-		Status:  okOrNoHit(len(flights)),
-		Results: len(flights),
-	}}
+	status := models.ProviderStatus{ID: "kiwi", Name: "Kiwi", Status: okOrNoHit(len(flights)), Results: len(flights)}
+	if limited {
+		markLimitedFlights(&status, "Kiwi returned only part of the result set")
+	}
+	return providerOutcome{flights: flights, succeeded: true, status: status}
 }
 
 func runSkiplaggedProvider(ctx context.Context, client *batchexec.Client, origin, destination, date string, opts SearchOptions) providerOutcome {
@@ -86,6 +91,9 @@ func runSkiplaggedProvider(ctx context.Context, client *batchexec.Client, origin
 	var flights []models.FlightResult
 	if result != nil {
 		flights = result.Flights
+		if len(result.ProviderStatuses) > 0 {
+			return providerOutcome{flights: flights, succeeded: true, status: result.ProviderStatuses[0]}
+		}
 	}
 	return providerOutcome{flights: flights, succeeded: true, status: models.ProviderStatus{
 		ID:      "skiplagged",
@@ -149,12 +157,11 @@ func runWizzairProvider(ctx context.Context, client *batchexec.Client, origin, d
 		// version-rotation gets a WIZZ_VERSION_ROTATED fix hint.
 		return providerOutcome{err: err, status: wizzairFailureStatus(opts.wizzBaseHost(), err)}
 	}
-	return providerOutcome{flights: flights, succeeded: true, status: models.ProviderStatus{
-		ID:      "wizzair",
-		Name:    "Wizz Air",
-		Status:  okOrNoHit(len(flights)),
-		Results: len(flights),
-	}}
+	status := models.ProviderStatus{ID: "wizzair", Name: "Wizz Air", Status: okOrNoHit(len(flights)), Results: len(flights)}
+	if opts.SortBy != models.SortCheapest && len(flights) > 0 {
+		markLimitedFlights(&status, "Wizz Air timetable offers only the daily lowest fare")
+	}
+	return providerOutcome{flights: flights, succeeded: true, status: status}
 }
 
 func runTransaviaProvider(ctx context.Context, client *batchexec.Client, origin, destination, date, currency string, opts SearchOptions) providerOutcome {

@@ -114,6 +114,7 @@ func enrichOpenBNB(h models.HotelResult, m map[string]any, req HotelRequest) (mo
 	}
 	q := quote("openbnb", "Airbnb", id, u, amount, text(pricing, "currency"), basis)
 	datedQuote(&q, req)
+	completeHotelOffer(&q, "entire_party", number(pricing["displayedNightlyRate"]), number(pricing["stayTotal"]))
 	q.SourceRefs, q.Availability, q.PriceConfidence = refs, "available", models.PriceConfidenceRoomLevel
 	q.CancellationPolicy = text(object(booking["cancellationPolicy"]), "summary")
 	q.Warnings = append(stringsList(pricing["notes"]), stringsList(booking["notes"])...)
@@ -130,11 +131,7 @@ func enrichOpenBNB(h models.HotelResult, m map[string]any, req HotelRequest) (mo
 		CheckIn: q.CheckIn, CheckOut: q.CheckOut, RequestedCheckIn: q.RequestedCheckIn, RequestedCheckOut: q.RequestedCheckOut,
 		Adults: q.Adults, ChildrenAges: q.ChildrenAges, Rooms: q.Rooms, TaxesFeesIncluded: q.TaxesFeesIncluded, CancellationPolicy: q.CancellationPolicy,
 		Description: detail.Description, Amenities: amenities}
-	if basis == models.PriceBasisRoomTotal {
-		room.TotalPrice = amount
-	} else {
-		room.NightlyPrice = amount
-	}
+	room.NightlyPrice, room.TotalPrice, room.PriceScope, room.PriceDerived = q.NightlyPrice, q.TotalPrice, q.PriceScope, q.PriceDerived
 	h.RoomTypes = append(h.RoomTypes, room)
 	return h, nil
 }
@@ -177,6 +174,7 @@ func enrichOpenTravel(h models.HotelResult, m map[string]any, req HotelRequest) 
 		q.RateID = text(row, "ratePlanId")
 		q.CheckIn, q.CheckOut = text(m, "checkIn"), text(m, "checkOut")
 		q.Adults = ptr(int(number(m["adults"])))
+		completeHotelOffer(&q, "per_room", 0, amount)
 		if validContext && number(row["availableCount"]) > 0 && number(row["adultsMax"]) >= float64(req.Adults) && number(row["childrenMax"]) >= float64(len(req.ChildrenAges)) {
 			q.Availability, q.PriceConfidence = "available", models.PriceConfidenceRoomLevel
 		} else {
@@ -188,7 +186,7 @@ func enrichOpenTravel(h models.HotelResult, m map[string]any, req HotelRequest) 
 		}
 		h.Sources = append(h.Sources, q)
 		h.RoomTypes = append(h.RoomTypes, models.Room{Name: text(row, "title"), Source: "pricewin", Provider: "OpenTravel", ProviderURL: q.BookingURL,
-			SourceRefs: q.SourceRefs, RateID: q.RateID, Price: amount, TotalPrice: amount, Currency: currency, PriceBasis: q.PriceBasis, PriceConfidence: q.PriceConfidence,
+			SourceRefs: q.SourceRefs, RateID: q.RateID, Price: amount, TotalPrice: amount, NightlyPrice: q.NightlyPrice, PriceScope: q.PriceScope, PriceDerived: q.PriceDerived, Currency: currency, PriceBasis: q.PriceBasis, PriceConfidence: q.PriceConfidence,
 			CheckIn: q.CheckIn, CheckOut: q.CheckOut, RequestedCheckIn: q.RequestedCheckIn, RequestedCheckOut: q.RequestedCheckOut, Adults: q.Adults, ChildrenAges: q.ChildrenAges, Rooms: q.Rooms,
 			Description: text(row, "description"), Amenities: stringsList(row["facilities"])})
 	}

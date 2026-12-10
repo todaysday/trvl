@@ -345,10 +345,10 @@ func TestComposeRoundTrips_EmptyInputs(t *testing.T) {
 }
 
 func TestComposeRoundTrips_BoundsAndReportsTruncation(t *testing.T) {
-	// roundTripLegCandidates each side -> up to candidates^2 pairings, bounded to
+	// More than roundTripMaxResults pairings are bounded to
 	// roundTripMaxResults with truncated=true.
 	var out, in []models.FlightResult
-	for i := 0; i < roundTripLegCandidates+4; i++ {
+	for i := 0; i < roundTripMaxResults; i++ {
 		out = append(out, owFlight("A", "EUR", float64(100+i), "HEL", "BCN"))
 		in = append(in, owFlight("C", "EUR", float64(50+i), "BCN", "HEL"))
 	}

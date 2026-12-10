@@ -45,24 +45,35 @@ func applyFlightProfileHints(opts flights.SearchOptions, args map[string]any, hi
 	return opts
 }
 
-// dispatchFlightSearch routes a search_flights call to the right
-// provider based on the optional `provider` argument. Empty (or one
-// of the legacy aliases) goes through the default Google Flights +
-// Kiwi + Skiplagged merge in `flights.SearchFlights` (AFKLM is
-// opportunistically merged for round-trips when a credential is
-// present via the standard resolution; see searchRoundTripComposed).
-// `provider="skiplagged"` dispatches Skiplagged solo;
-// `provider="afklm"` (aliases...) forces AFKLM only (still requires
-// credential and errors if absent). New providers must explicitly
-// register here so the dispatcher remains the single switchboard.
+// A legacy provider is a single-source restriction within the caller's scope.
+// Validate it before resolving an implicit origin or contacting any provider.
+func bindFlightSelection(ctx context.Context, raw string, selected []string) (context.Context, []string, string, error) {
+	ctx, names, err := sources.Bind(ctx, selected, sources.Flights)
+	if err != nil {
+		return ctx, nil, "", err
+	}
+	provider := strings.ToLower(strings.TrimSpace(raw))
+	if provider == "" || provider == "default" {
+		return ctx, names, "", nil
+	}
+	solo, err := sources.Normalize([]string{provider}, sources.Flights)
+	if err != nil || len(solo) != 1 {
+		return ctx, nil, "", fmt.Errorf("unsupported provider %q (valid: %s, or default)", raw, strings.Join(sources.Valid(sources.Flights), ", "))
+	}
+	if !sources.Allows(names, solo[0]) {
+		return ctx, nil, "", fmt.Errorf("provider %q conflicts with the requested sources", raw)
+	}
+	ctx, names, err = sources.Bind(ctx, solo, sources.Flights)
+	return ctx, names, solo[0], err
+}
+
 func dispatchFlightSearch(ctx context.Context, args map[string]any, origin, dest, date string, opts flights.SearchOptions) (*models.FlightSearchResult, error) {
-	var err error
-	ctx, opts.Sources, err = sources.Bind(ctx, opts.Sources, sources.Flights)
+	ctx, selected, provider, err := bindFlightSelection(ctx, argString(args, "provider"), opts.Sources)
 	if err != nil {
 		return nil, err
 	}
+	opts.Sources = selected
 
-	provider := strings.ToLower(strings.TrimSpace(argString(args, "provider")))
 	// origin/dest are validated, possibly comma-separated multi-airport lists.
 	// Split them so a search spanning >1 airport on either side fans out via
 	// SearchMultiAirport (the same path the CLI uses), mirroring its routing.
@@ -77,18 +88,16 @@ func dispatchFlightSearch(ctx context.Context, args map[string]any, origin, dest
 			return nil, fmt.Errorf("provider skiplagged supports exactly one origin and one destination")
 		}
 		return flights.SearchSkiplagged(ctx, origins[0], dests[0], date, opts)
-	case "afklm", "af-klm", "airfranceklm":
+	case "afklm":
 		if len(origins) != 1 || len(dests) != 1 {
 			return nil, fmt.Errorf("provider afklm supports exactly one origin and one destination")
 		}
 		return flights.SearchAFKLM(ctx, origins[0], dests[0], date, opts)
-	case "", "default", "google", "google_flights", "kiwi":
+	default:
 		if multiAirportRoute(origins, dests) {
 			return flights.SearchMultiAirport(ctx, origins, dests, date, opts)
 		}
 		return flights.SearchFlights(ctx, origins[0], dests[0], date, opts)
-	default:
-		return nil, fmt.Errorf("unsupported provider %q (valid: skiplagged, afklm, or empty for default Google+Kiwi+Skiplagged merge)", provider)
 	}
 }
 
@@ -157,14 +166,23 @@ func handleSearchDates(ctx context.Context, args map[string]any, elicit ElicitFu
 
 	summary := fmt.Sprintf("Found prices for %d dates from %s to %s (%s to %s).",
 		result.Count, origin, dest, startDate, endDate)
-	if result.Count > 0 {
-		cheapest := result.Dates[0]
-		for _, d := range result.Dates[1:] {
-			if d.Price > 0 && d.Price < cheapest.Price {
-				cheapest = d
-			}
+	var best *models.DatePriceResult
+	for i := range result.Dates {
+		d := &result.Dates[i]
+		if d.Price <= 0 || d.Currency == "" {
+			continue
 		}
-		summary += fmt.Sprintf(" Cheapest: %s %.0f on %s.", cheapest.Currency, cheapest.Price, cheapest.Date)
+		if best != nil && !strings.EqualFold(d.Currency, best.Currency) {
+			// A fallback search can span multiple currencies.
+			best = nil
+			break
+		}
+		if best == nil || d.Price < best.Price {
+			best = d
+		}
+	}
+	if best != nil {
+		summary += fmt.Sprintf(" Cheapest: %s %.0f on %s.", best.Currency, best.Price, best.Date)
 	}
 
 	content, err := buildAnnotatedContentBlocks(summary, result)

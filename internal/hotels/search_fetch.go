@@ -75,6 +75,7 @@ func hotelSearchKey(location string, opts HotelSearchOptions) string {
 	sort.Strings(amenities)
 	key := struct {
 		SourceConfig                string
+		PropertyQuery               string   `json:"property_query,omitempty"`
 		HotelsCombinedSites         []string `json:"hotelscombined_sites,omitempty"`
 		HotelsCombinedExcludedSites []string `json:"hotelscombined_excluded_sites,omitempty"`
 		HotelsCombinedTypes         []string `json:"hotelscombined_types,omitempty"`
@@ -126,6 +127,7 @@ func hotelSearchKey(location string, opts HotelSearchOptions) string {
 		Scope HotelSearchScope `json:"scope"`
 	}{
 		SourceConfig:                sources.ConfigurationKey(),
+		PropertyQuery:               opts.propertyQuery,
 		HotelsCombinedSites:         opts.HotelsCombinedSites,
 		HotelsCombinedExcludedSites: opts.HotelsCombinedExcludedSites,
 		HotelsCombinedTypes:         opts.HotelsCombinedTypes,
@@ -176,7 +178,7 @@ func hotelSearchKey(location string, opts HotelSearchOptions) string {
 	}
 	data, err := json.Marshal(key)
 	if err != nil {
-		return fmt.Sprintf("hotel|%s|%s|%s|%d|%s|stay=%d", location, opts.CheckIn, opts.CheckOut, opts.Guests, opts.Currency, opts.StayTerm)
+		return fmt.Sprintf("hotel|%s|%s|%s|%s|%d|%s|stay=%d", location, opts.propertyQuery, opts.CheckIn, opts.CheckOut, opts.Guests, opts.Currency, opts.StayTerm)
 	}
 	return "hotel|" + string(data)
 }
@@ -256,6 +258,10 @@ func fetchHotelPageFull(ctx context.Context, client *batchexec.Client, location 
 		return parseResult{}, batchexec.ErrBlocked
 	}
 	// A 429 or a 200 quota body armed the client's cooldown.
+	if status == http.StatusTooManyRequests {
+		// Count actual responses only. A local cooldown skip sends no request.
+		HotelRateManager.Record429("google")
+	}
 	if batchexec.QuotaRefusal(status, body) {
 		return parseResult{}, googleCooldownErr(ctx, client, "google hotel search", status)
 	}
@@ -273,6 +279,9 @@ func fetchHotelPageFull(ctx context.Context, client *batchexec.Client, location 
 	if isGoogleConsentPage(body) {
 		slog.Info("google consent page detected, retrying with consent cookies")
 		status2, body2, err2 := client.GetWithCookie(ctx, travelURL, googleConsentCookie)
+		if status2 == http.StatusTooManyRequests {
+			HotelRateManager.Record429("google")
+		}
 		switch {
 		case err2 != nil && errors.Is(err2, batchexec.ErrRefused):
 			return parseResult{}, googleCallErr("hotel search consent retry", err2)
@@ -324,7 +333,7 @@ func buildTravelURL(location string, opts HotelSearchOptions) string {
 	query := url.Values{}
 	query.Set("q", location)
 	query.Set("dates", opts.CheckIn+","+opts.CheckOut)
-	query.Set("adults", strconv.Itoa(opts.Guests))
+	query.Set("adults", strconv.Itoa(hotelAdults(opts)))
 	if len(opts.ChildrenAges) > 0 {
 		query.Set("children", strconv.Itoa(len(opts.ChildrenAges)))
 		query.Set("children_ages", joinInts(opts.ChildrenAges, ","))

@@ -107,7 +107,7 @@ const (
 	// no caller shows or multiplies a monthly rent as a night's price.
 	StayNightly StayTerm = iota
 	// StayIncludeMonthly also returns monthly rentals, labelled with the
-	// monthly price basis, whatever the stay length. Only the long-stay
+	// monthly price basis, when the requested dates fit. Only the long-stay
 	// accommodation search uses it.
 	StayIncludeMonthly
 	// StayAuto is for hotel lists (trvl hotels, search_hotels): nightly, but a
@@ -117,18 +117,34 @@ const (
 	StayAuto
 )
 
-// applyStayTerm applies the stay term to merged results and returns the kept
-// hotels plus how many monthly rentals were left out.
-func applyStayTerm(in []models.HotelResult, opts HotelSearchOptions) ([]models.HotelResult, int) {
-	switch opts.StayTerm {
-	case StayIncludeMonthly:
-		return in, 0
-	case StayAuto:
-		if ci, co, ok := stayDates(opts); ok && !co.Before(addCalendarMonths(ci, 1)) {
-			return longStay(in, ci, co)
-		}
+// MonthlyOnlyProvider identifies adapters that cannot return nightly rates.
+// Flatio publishes both units and must remain eligible for short stays.
+func MonthlyOnlyProvider(id string) bool {
+	switch id {
+	case "anyplace", "wunderflats", "housinganywhere", "uniplaces", "spotahome", "landing", "blueground":
+		return true
 	}
-	// Fail closed: any other term is nightly.
+	return false
+}
+
+// MonthlyStayEligible is the search-wide threshold, not a promise that a
+// particular apartment accepts the stay. Each listing's minimum is checked
+// only when the adapter reports it.
+func MonthlyStayEligible(checkIn, checkOut string) bool {
+	ci, co, ok := stayDates(HotelSearchOptions{CheckIn: checkIn, CheckOut: checkOut})
+	return ok && !co.Before(addCalendarMonths(ci, 1))
+}
+
+func allowsMonthly(opts HotelSearchOptions) bool {
+	return (opts.StayTerm == StayAuto || opts.StayTerm == StayIncludeMonthly) && MonthlyStayEligible(opts.CheckIn, opts.CheckOut)
+}
+
+// applyStayTerm is still needed for mixed-unit sources and per-listing minima.
+func applyStayTerm(in []models.HotelResult, opts HotelSearchOptions) ([]models.HotelResult, int) {
+	if allowsMonthly(opts) {
+		ci, co, _ := stayDates(opts)
+		return longStay(in, ci, co)
+	}
 	return nightlyOnly(in)
 }
 
@@ -195,9 +211,17 @@ var monthlyBilling = map[string]string{
 // per-night key the price filter and sort read. The rent in Price is never
 // changed. Run after each FinalizeHotelPriceTrust, which resets the headline.
 func annotateMonthlyRows(hotels []models.HotelResult, opts HotelSearchOptions) {
+	ci, co, dated := stayDates(opts)
 	for i := range hotels {
 		h := &hotels[i]
 		h.PerNightKey = 0
+		// Keep the original amount and unit on the card. A stay total is
+		// comparable to a nightly budget only for known, positive stays.
+		if h.NightlyPrice > 0 && h.Price > 0 {
+			h.PerNightKey = h.PriceForRanking()
+		} else if dated && h.Price > 0 && (h.PriceBasis == models.PriceBasisRoomTotal || h.PriceBasis == models.PriceBasisTaxInclusiveTotal) {
+			h.PerNightKey, _ = models.NormalizeHotelPriceForNights(h.PriceForRanking(), h.PriceBasis, int(co.Sub(ci).Hours()/24))
+		}
 		if h.PriceBasis != models.PriceBasisMonthly || h.Price <= 0 {
 			continue
 		}
@@ -242,4 +266,13 @@ func appendUnique(list []string, s string) []string {
 		}
 	}
 	return append(list, s)
+}
+
+// Guests is total occupancy. Adapters with a separate child field must not
+// count the children again as adults.
+func hotelAdults(opts HotelSearchOptions) int {
+	if opts.Guests <= 0 {
+		return 2 * max(1, opts.Rooms)
+	}
+	return max(1, opts.Guests-len(opts.ChildrenAges))
 }

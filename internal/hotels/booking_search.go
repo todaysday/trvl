@@ -37,11 +37,8 @@ func defaultSearchBooking(ctx context.Context, location string, opts HotelSearch
 		return nil, fmt.Errorf("booking rate limiter: %w", err)
 	}
 
-	adults := opts.Guests
-	if adults <= 0 {
-		adults = 2
-	}
-	searchURL := buildBookingSearchURL(location, opts.CheckIn, opts.CheckOut, opts.Currency, adults, 0)
+	adults, rooms := hotelAdults(opts), max(1, opts.Rooms)
+	searchURL := buildBookingSearchURL(location, opts.CheckIn, opts.CheckOut, opts.Currency, adults, 0, opts)
 
 	body, err := fetchBookingSearch(ctx, searchURL)
 	if err != nil {
@@ -57,14 +54,23 @@ func defaultSearchBooking(ctx context.Context, location string, opts HotelSearch
 		return nil, perr
 	}
 
+	if len(hotels) >= 25 {
+		opts.markLimited("page_limit")
+	}
+
 	// Apply client-side filters.
 	var filtered []models.HotelResult
 	for _, h := range hotels {
-		if opts.MaxPrice > 0 && h.Price > opts.MaxPrice {
+		if opts.MaxPrice > 0 && h.Price > opts.MaxPrice && (opts.Currency == "" || strings.EqualFold(h.Currency, opts.Currency)) {
 			continue
 		}
 		if opts.MinRating > 0 && h.Rating < opts.MinRating {
 			continue
+		}
+		for i := range h.Sources {
+			src := &h.Sources[i]
+			src.Adults, src.Rooms = &adults, &rooms
+			src.ChildrenAges = append([]int(nil), opts.ChildrenAges...)
 		}
 		filtered = append(filtered, h)
 	}
@@ -78,7 +84,7 @@ func defaultSearchBooking(ctx context.Context, location string, opts HotelSearch
 
 // buildBookingSearchURL builds a Booking.com searchresults.html URL. offset is
 // the pagination offset (rowsPerPage 25); pass 0 for the first page.
-func buildBookingSearchURL(location, checkIn, checkOut, currency string, adults, offset int) string {
+func buildBookingSearchURL(location, checkIn, checkOut, currency string, adults, offset int, options ...HotelSearchOptions) string {
 	q := url.Values{}
 	q.Set("ss", location)
 	if checkIn != "" {
@@ -93,6 +99,22 @@ func buildBookingSearchURL(location, checkIn, checkOut, currency string, adults,
 	q.Set("group_adults", strconv.Itoa(adults))
 	q.Set("group_children", "0")
 	q.Set("no_rooms", "1")
+	if len(options) > 0 {
+		opts := options[0]
+		q.Set("no_rooms", strconv.Itoa(max(1, opts.Rooms)))
+		q.Set("group_children", strconv.Itoa(len(opts.ChildrenAges)))
+		for _, age := range opts.ChildrenAges {
+			q.Add("age", strconv.Itoa(age))
+		}
+		switch opts.Sort {
+		case "price", "cheapest":
+			q.Set("order", "price")
+		case "rating":
+			q.Set("order", "review_score_and_price")
+		case "distance":
+			q.Set("order", "distance")
+		}
+	}
 	if currency != "" {
 		q.Set("selected_currency", strings.ToUpper(currency))
 	}
@@ -277,9 +299,18 @@ func parseBookingApollo(blob, currency string, nights int) ([]models.HotelResult
 		if h.Name == "" {
 			continue
 		}
-		// finalPrice is the stay total; every other provider quotes a night.
-		if nights > 1 && h.Price > 0 {
-			h.Price = math.Round(h.Price/float64(nights)*100) / 100
+		// Keep Booking's original stay total. The parser's legacy headline is
+		// a nightly estimate for local callers and filtering.
+		if h.Price > 0 {
+			h.TotalPrice = h.Price
+			h.NightlyPrice, _ = models.NormalizeHotelPriceForNights(h.Price, models.PriceBasisRoomTotal, nights)
+			h.PriceScope = "entire_party"
+			if h.NightlyPrice > 0 {
+				h.PriceDerived = "nightly_price"
+				h.Price = math.Round(h.NightlyPrice*100) / 100
+			}
+			h.Sources = []models.PriceSource{{Provider: "booking.com", Price: h.TotalPrice, Currency: h.Currency, BookingURL: h.BookingURL,
+				PriceBasis: models.PriceBasisRoomTotal, NightlyPrice: h.NightlyPrice, TotalPrice: h.TotalPrice, PriceScope: h.PriceScope, PriceDerived: h.PriceDerived}}
 		}
 		key := h.Name + "|" + h.BookingURL
 		if seen[key] {

@@ -2,12 +2,13 @@ package travelmcp
 
 import (
 	"context"
-	"github.com/MikkoParkkola/trvl/internal/models"
 	"net/url"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/MikkoParkkola/trvl/internal/models"
 )
 
 func TestCombinedSearchOptions(t *testing.T) {
@@ -139,7 +140,7 @@ func TestCombinedHTMLUsesRenderedPrices(t *testing.T) {
 func TestCombinedStayTotalAndSuggestedResults(t *testing.T) {
 	doc := `<span class="currency-code">USD</span><div class="resultInner"><a class="big-name">Hotel A</a><div class="priceSection"><span class="primary-price">$200</span></div></div><div>Here are some other great options</div><div class="resultInner"><a class="big-name">Unfiltered</a><div class="priceSection"><span class="primary-price">$100</span></div></div><div>Prices are based on the total cost of the stay, including fees but not including taxes</div>`
 	rows, err := combinedParseHTML(strings.NewReader(doc), "https://www.hotelscombined.com/hotels/example", HotelRequest{CheckIn: "2027-02-10", CheckOut: "2027-02-12", Adults: 2, Rooms: 1})
-	if err != nil || len(rows) != 1 || rows[0].Name != "Hotel A" || rows[0].Price != 100 || rows[0].Sources[0].Price != 200 || rows[0].Sources[0].PriceBasis != models.PriceBasisRoomTotal {
+	if err != nil || len(rows) != 1 || rows[0].Name != "Hotel A" || rows[0].Price != 200 || rows[0].NightlyPrice != 100 || rows[0].TotalPrice != 200 || rows[0].PriceDerived != "nightly_price" || rows[0].Sources[0].Price != 200 || rows[0].Sources[0].PriceBasis != models.PriceBasisRoomTotal {
 		t.Fatalf("unexpected stay prices: %#v (%v)", rows, err)
 	}
 }
@@ -285,5 +286,20 @@ func TestCombinedPaginationRejectsEmptyRoutes(t *testing.T) {
 	t.Setenv("TRVL_HOTEL_RENDER_PAGE2_ROUTES", " , ")
 	if _, err := combinedFetchPage(context.Background(), "https://www.hotelscombined.com/", 2); err == nil {
 		t.Fatal("empty pagination routes must not fall back to the first page")
+	}
+}
+
+func TestCombinedNightlyBudgetForWholeParty(t *testing.T) {
+	rows := []models.HotelResult{
+		{Name: "one room", NightlyPrice: 72, PriceScope: "per_room"},
+		{Name: "both rooms", NightlyPrice: 144, PriceScope: "entire_party"},
+	}
+	req := HotelRequest{Currency: "USD", Rooms: 2, MinPrice: 100, MaxPrice: 150}
+	if got := combinedFilterRows(rows, req); len(got) != 2 || got[0].NightlyPrice != 72 {
+		t.Fatalf("per-room amount must be multiplied only for comparison: %+v", got)
+	}
+	req.MinPrice, req.MaxPrice = 0, 100
+	if got := combinedFilterRows(rows, req); len(got) != 0 {
+		t.Fatalf("per-room budget leaked %+v", got)
 	}
 }

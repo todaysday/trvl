@@ -3,11 +3,11 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/MikkoParkkola/trvl/internal/baggage"
 	"github.com/MikkoParkkola/trvl/internal/counterfactual"
 	"github.com/MikkoParkkola/trvl/internal/flights"
 	"github.com/MikkoParkkola/trvl/internal/hacks"
@@ -59,7 +59,7 @@ func searchFlightsTool() ToolDef {
 				"lounge_required":     {Type: "boolean", Description: "Drop flights where a layover airport lacks lounge coverage from user's cards."},
 				"first_result":        {Type: "boolean", Description: "Return only the first result with a valid price after sorting. Combine with sort_by to get e.g. the shortest priced flight (duration) or cheapest. Default: false."},
 				"airline":             {Type: "array", Items: &Property{Type: "string"}, Description: "Restrict results to these airline IATA codes (e.g. AY, AF, KL). Accepts a JSON array or a comma-separated string. Empty = no filter. Mirrors the CLI --airline flag: the codes are passed to the provider and the results are also narrowed post-search to flights with at least one matching leg."},
-				"provider":            {Type: "string", Description: "Flight provider: empty (default) = Google Flights + Kiwi + Skiplagged merge, 'skiplagged' = Skiplagged MCP only (hidden-city + virtual-interlining defaults), 'afklm' (aliases: af-klm, airfranceklm) = Air France-KLM Offers API only (opt-in, native round-trip fares; requires a credential). Use a solo provider when you want to cross-validate candidates."},
+				"provider":            {Type: "string", Description: "Restrict to one flight source within sources. Omit or use default for all selected sources. google selects only google_flights, kiwi only Kiwi. Explicit skiplagged and afklm (af-klm, airfranceklm) require a single airport pair. AF-KLM requires a credential."},
 				"seat_preference":     {Type: "string", Description: "Seat to write onto an existing booking URL: window or aisle. Applied only when the host is kiwi.com (query seat) or klm.com (query seatPreference). An empty URL, and every other host, stays unchanged."},
 			},
 			Required: []string{"destination", "departure_date"},
@@ -108,7 +108,17 @@ func handleSearchFlights(ctx context.Context, args map[string]any, elicit Elicit
 	if err != nil {
 		return nil, nil, err
 	}
+	if selected != nil {
+		// Preserve flight-specific aliases such as google across the shared
+		// request wrapper, where the same alias can refer to a hotel search.
+		args = maps.Clone(args)
+		args["sources"] = selected
+	}
 	ctx, err = withRequestSources(ctx, args)
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx, selected, _, err = bindFlightSelection(ctx, argString(args, "provider"), selected)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -307,8 +317,11 @@ func handleSearchFlights(ctx context.Context, args map[string]any, elicit Elicit
 		}
 	}
 
-	// --first: trim to single best-priced result. Runs last so mental-model
-	// filters narrow candidates before we pick one.
+	// The policy can add fares and adjust comparable prices. Re-rank only
+	// after every eligibility filter, before first_result or reply trimming.
+	if result != nil && result.Success {
+		flights.SortFlightResults(result.Flights, opts.SortBy, opts.Currency)
+	}
 	if opts.FirstResult && result != nil && result.Success {
 		result.Flights = flights.FirstPricedResult(result.Flights)
 		result.Count = len(result.Flights)
@@ -330,16 +343,6 @@ func handleSearchFlights(ctx context.Context, args map[string]any, elicit Elicit
 	}
 	enrichedFlights := make([]enrichedFlight, len(result.Flights))
 	if prefs != nil && result.Success {
-		needCheckedBag := !prefs.CarryOnOnly
-		needCarryOn := true
-		var ffStatuses []baggage.FFStatus
-		for _, fp := range prefs.FrequentFlyerPrograms {
-			ffStatuses = append(ffStatuses, baggage.FFStatus{
-				Alliance: fp.Alliance,
-				Tier:     fp.Tier,
-			})
-		}
-
 		// Determine cabin class for earning estimation.
 		cabinClass := "economy"
 		if cc := argString(args, "cabin_class"); cc != "" {
@@ -352,19 +355,9 @@ func handleSearchFlights(ctx context.Context, args map[string]any, elicit Elicit
 			if len(f.Legs) > 0 {
 				airlineCode = f.Legs[0].AirlineCode
 			}
-			if airlineCode != "" {
-				allIn, breakdown := baggage.AllInCost(f.Price, airlineCode, needCheckedBag, needCarryOn, ffStatuses)
-				if breakdown != "" {
-					enrichedFlights[i].AllInCost = allIn
-					enrichedFlights[i].BagBreakdown = breakdown
-				}
-				// Refine the comparable price with the user's FF benefits +
-				// checked-bag preference (overrides the carry-on baseline set in
-				// the flights layer). MIK-4962.
-				if allIn > 0 {
-					enrichedFlights[i].ComparablePrice = allIn
-					enrichedFlights[i].ComparableBreakdown = breakdown
-				}
+			if f.ComparableBreakdown != "" {
+				enrichedFlights[i].AllInCost = f.ComparablePrice
+				enrichedFlights[i].BagBreakdown = f.ComparableBreakdown
 			}
 
 			// Miles earning estimate per FF programme.
@@ -397,27 +390,13 @@ func handleSearchFlights(ctx context.Context, args map[string]any, elicit Elicit
 	// Run zero-API-call hack detectors for auto-tips.
 	var flightHacks []hacks.Hack
 	if result.Success && len(result.Flights) > 0 {
-		cheapest := result.Flights[0]
-		for _, f := range result.Flights[1:] {
-			if f.Price > 0 && f.Price < cheapest.Price {
-				cheapest = f
-			}
+		if idx := flights.LowestFareIndex(result.Flights, opts.Currency); idx >= 0 {
+			cheapest := result.Flights[idx]
+			flightHacks = hacks.DetectFlightTips(ctx, hacks.DetectorInput{
+				Origin: primaryOrigin, Destination: primaryDest, Date: date, ReturnDate: opts.ReturnDate,
+				Currency: cheapest.Currency, NaivePrice: cheapest.Price, Passengers: max(1, opts.Adults),
+			})
 		}
-		hackCurrency := cheapest.Currency
-		if hackCurrency == "" {
-			hackCurrency = "EUR"
-		}
-
-		hackInput := hacks.DetectorInput{
-			Origin:      primaryOrigin,
-			Destination: primaryDest,
-			Date:        date,
-			ReturnDate:  opts.ReturnDate,
-			Currency:    hackCurrency,
-			NaivePrice:  cheapest.Price,
-			Passengers:  1,
-		}
-		flightHacks = hacks.DetectFlightTips(ctx, hackInput)
 
 		// Fuel surcharge — collect airline codes from results.
 		airlineCodeSet := make(map[string]bool)
@@ -518,7 +497,7 @@ func handleSearchFlights(ctx context.Context, args map[string]any, elicit Elicit
 	for i := range idx {
 		idx[i] = i
 	}
-	if len(result.Flights) > 0 {
+	if len(result.Flights) > 0 && opts.SortBy == models.SortCheapest {
 		cheapest, nonstop := flightSummaryPicks(result.Flights)
 		pinned[cheapest], pinned[nonstop] = true, true
 	}
@@ -532,7 +511,14 @@ func handleSearchFlights(ctx context.Context, args map[string]any, elicit Elicit
 			view.Flights[j] = enrichedFlights[i]
 		}
 		view.Count, view.BudgetOmitted = len(shown), len(enrichedFlights)-len(shown)
-		return summary + budgetNote(len(shown), len(enrichedFlights), "flights", "max_stops, airline, max_price or sort_by"), view
+		shownSummary := summary
+		if opts.SortBy != models.SortCheapest {
+			subset := *result
+			subset.Flights = result.Flights[:len(shown)]
+			subset.Count = len(shown)
+			shownSummary = flightSummary(&subset, origin, dest)
+		}
+		return shownSummary + budgetNote(len(shown), len(enrichedFlights), "flights", "max_stops, airline, max_price or sort_by"), view
 	})
 }
 

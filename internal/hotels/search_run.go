@@ -36,6 +36,9 @@ func searchHotelsCall(ctx context.Context, client *batchexec.Client, location st
 		opts.Guests = 2
 	}
 	if opts.Currency == "" {
+		opts.Currency = sources.RequestCurrency(ctx)
+	}
+	if opts.Currency == "" {
 		opts.Currency = "USD" // Google's default when no currency specified
 	} else {
 		opts.Currency = strings.ToUpper(opts.Currency)
@@ -55,6 +58,7 @@ func searchHotelsCall(ctx context.Context, client *batchexec.Client, location st
 		res, err := searchHotelsCore(sharedCtx, client, location, opts, &call)
 		return hotelSearchRun{result: res, call: call}, err
 	})
+	rememberGoogleListRefusal(ctx, run.call.refusal())
 	return run.result, run.call, err
 }
 

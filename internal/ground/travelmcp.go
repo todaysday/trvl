@@ -39,3 +39,20 @@ func launchTwelveGo(ctx context.Context, wg *sync.WaitGroup, results chan<- prov
 		results <- providerResult{name: "12go", routes: rows, status: &status}
 	}()
 }
+
+type flixLocationsKey struct{}
+type flixLocations struct {
+	names sync.Map // normalized city query -> once-only lookup
+	byID  sync.Map // provider ID -> city from a completed lookup
+}
+
+// WithLocationCache reuses location resolutions between searches in one
+// request, including simultaneous outbound and inbound legs. No fares are
+// cached here and the two providers' IDs are deliberately independent.
+func WithLocationCache(ctx context.Context) context.Context {
+	if ctx.Value(flixLocationsKey{}) != nil {
+		return ctx
+	}
+	ctx = travelmcp.WithTwelveGoLocations(travelmcp.WithRequestCache(ctx))
+	return context.WithValue(ctx, flixLocationsKey{}, new(flixLocations))
+}

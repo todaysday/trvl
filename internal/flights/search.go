@@ -53,11 +53,8 @@ type SearchOptions struct {
 	DepartureFlexDays int
 	ReturnFlexDays    int
 
-	// Currency forces Google Flights to return prices in this currency by
-	// setting the gl= (geolocation) query parameter. When empty, no gl= is
-	// added and Google uses IP-based geolocation (which may return RUB, PLN,
-	// etc. depending on the user's IP). This is used by the optimizer to
-	// ensure all candidates are priced in the same currency (EUR).
+	// Currency requests a display currency. Google can still return a
+	// market-specific quote, so parse and preserve its actual currency.
 	Currency string
 
 	// Server-side filters passed to Google Flights batchexecute.
@@ -404,7 +401,10 @@ func searchFlightsCore(ctx context.Context, client *batchexec.Client, origin, de
 		googleResult, googleErr = searchGoogleFlightsWithClient(ctx, client, origin, destination, date, opts)
 	}
 	googleSucceeded := googleSelected && googleErr == nil
-	currency := flightSearchCurrency(googleResult)
+	currency := opts.Currency
+	if currency == "" {
+		currency = flightSearchCurrency(googleResult)
+	}
 
 	var googleFlights []models.FlightResult
 	if googleSucceeded && googleResult != nil {
@@ -506,9 +506,6 @@ func searchFlightsCore(ctx context.Context, client *batchexec.Client, origin, de
 	// ranking compare like with like (Skiplagged returns USD, Kiwi its own).
 	// Best-effort and offline-safe: same-currency conversions never hit the net.
 	target := currency
-	if opts.Currency != "" {
-		target = opts.Currency
-	}
 	normalizeFlightCurrencies(ctx, googleFlights, target, destinations.ConvertCurrency)
 	normalizeFlightCurrencies(ctx, kiwiFlights, target, destinations.ConvertCurrency)
 	normalizeFlightCurrencies(ctx, skiplaggedFlights, target, destinations.ConvertCurrency)
@@ -544,6 +541,7 @@ func searchFlightsCore(ctx context.Context, client *batchexec.Client, origin, de
 		statuses = append(statuses, xshopStatus)
 		if len(alts) > 0 {
 			mergedFlights = append(mergedFlights, alts...)
+			SortFlightResults(mergedFlights, opts.SortBy, target)
 		}
 	}
 
@@ -560,7 +558,7 @@ func searchFlightsCore(ctx context.Context, client *batchexec.Client, origin, de
 		// Auto-compose the savings engine: surface the single best cheaper
 		// synthesized option (hidden-city, positioning, split, …) alongside the
 		// naive flights, unless opted out or this is a nested detector search.
-		attachFlightHackSaving(ctx, result, origin, destination, date, opts)
+		attachFlightHackSaving(ctx, result, origin, destination, date, opts, flightSavingsInput{client: client})
 		return result, nil
 	}
 
@@ -721,8 +719,12 @@ func searchGoogleFlightsWithClient(ctx context.Context, client *batchexec.Client
 		}, fmt.Errorf("encode filters: %w", err)
 	}
 
-	gl := CurrencyToGL(opts.Currency)
-	status, body, err := client.SearchFlightsGLStealth(ctx, encoded, gl, opts.Stealth)
+	currency := strings.ToUpper(strings.TrimSpace(opts.Currency))
+	gl := CurrencyToGL(currency)
+	if gl == "" {
+		currency = ""
+	}
+	status, body, err := client.SearchFlightsGLCurrStealth(ctx, encoded, gl, currency, opts.Stealth)
 	if err != nil {
 		reqErr := googleRequestError(err)
 		return &models.FlightSearchResult{Error: reqErr.Error()}, reqErr
@@ -782,11 +784,10 @@ func searchGoogleFlightsWithClient(ctx context.Context, client *batchexec.Client
 		return &models.FlightSearchResult{Error: perr.Error()}, perr
 	}
 
-	// Add booking URLs. Prices are in the API's native currency (IP-based).
-	// Currency conversion, if needed, happens in the CLI display layer.
+	// Keep the same request on the booking link without relabelling quotes.
 	for i := range flights {
 		flights[i].Provider = "google_flights"
-		flights[i].BookingURL = buildFlightBookingURL(origin, destination, date, "", "")
+		flights[i].BookingURL = buildFlightBookingURL(origin, destination, date, opts.ReturnDate, currency)
 	}
 
 	return &models.FlightSearchResult{

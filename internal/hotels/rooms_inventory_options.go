@@ -1,6 +1,7 @@
 package hotels
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -77,17 +78,34 @@ func quoteDisplayKey(q models.RoomInventoryQuote) string {
 		q.ProviderRoomName,
 		q.ProviderRateName,
 		q.Currency,
-		strings.TrimRight(strings.TrimRight(strconv.FormatFloat(q.NightlyPrice, 'f', 2, 64), "0"), "."),
-		strings.TrimRight(strings.TrimRight(strconv.FormatFloat(q.TotalPrice, 'f', 2, 64), "0"), "."),
+		strconv.FormatFloat(q.NightlyPrice, 'f', -1, 64),
+		strconv.FormatFloat(q.TotalPrice, 'f', -1, 64),
 		q.CancellationPolicy,
 	}, "|"))
 }
 
-// sameRateTerms: quotes with matching display fields are one rate unless both
-// state a term and the terms differ: rate ID (opaque, compared exactly), board
-// (text, case ignored) or whether breakfast is included. A side that leaves a
-// term out cannot tell the rates apart on it (#890).
+// Same seller and amount alone cannot identify a rate. Preserve each channel,
+// link, party and distinct condition. A verified total can still supersede its
+// unverified twin if the only difference is newly confirmed tax inclusion.
 func sameRateTerms(a, b models.RoomInventoryQuote) bool {
+	sameFlag := func(a, b *bool) bool {
+		return a == b || a != nil && b != nil && *a == *b
+	}
+	if a.PriceScope != b.PriceScope || a.PriceDerived != b.PriceDerived || a.Source != b.Source || a.ProviderURL != b.ProviderURL || a.MatchConfidence != b.MatchConfidence ||
+		a.OccupancyAdults != b.OccupancyAdults || a.Rooms != b.Rooms || !slices.Equal(a.OccupancyChildren, b.OccupancyChildren) ||
+		a.TaxesAndFees != b.TaxesAndFees || !sameFlag(a.Refundable, b.Refundable) || !sameFlag(a.FreeCancellation, b.FreeCancellation) {
+		return false
+	}
+	if a.PriceBasis != b.PriceBasis || !sameFlag(a.TaxesFeesIncluded, b.TaxesFeesIncluded) {
+		verifiedTwin := func(plain, verified models.RoomInventoryQuote) bool {
+			return plain.PriceBasis == models.PriceBasisRoomTotal && plain.TaxesFeesIncluded == nil &&
+				verified.PriceBasis == models.PriceBasisTaxInclusiveTotal && verified.TaxesFeesIncluded != nil &&
+				*verified.TaxesFeesIncluded && verified.PriceConfidence == models.PriceConfidenceVerified
+		}
+		if !verifiedTwin(a, b) && !verifiedTwin(b, a) {
+			return false
+		}
+	}
 	if a.RateID != "" && b.RateID != "" && a.RateID != b.RateID {
 		return false
 	}

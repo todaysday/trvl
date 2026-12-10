@@ -19,6 +19,10 @@ type RoomType struct {
 	Price             float64            `json:"price"`
 	NightlyPrice      float64            `json:"nightly_price,omitempty"`
 	TotalPrice        float64            `json:"total_price,omitempty"`
+	PriceScope        string             `json:"price_scope,omitempty"`
+	PriceDerived      string             `json:"price_derived,omitempty"`
+	PriceBasis        string             `json:"price_basis,omitempty"`
+	PriceConfidence   string             `json:"price_confidence,omitempty"`
 	TaxesAndFees      float64            `json:"taxes_and_fees,omitempty"`
 	TaxesFeesIncluded *bool              `json:"taxes_fees_included,omitempty"`
 	Currency          string             `json:"currency"`
@@ -111,7 +115,16 @@ func GetRoomAvailabilityWithOpts(ctx context.Context, opts RoomSearchOptions) (*
 	if opts.Currency == "" {
 		opts.Currency = "USD"
 	}
+	if cache := hotelCache(ctx); cache != nil {
+		av, err := cachedHotelLookup(ctx, &cache.rooms, roomLookupKey(ctx, opts), func() (*RoomAvailability, error) {
+			return lookupRoomAvailability(ctx, opts)
+		})
+		return cloneRoomAvailability(av), err
+	}
+	return lookupRoomAvailability(ctx, opts)
+}
 
+func lookupRoomAvailability(ctx context.Context, opts RoomSearchOptions) (*RoomAvailability, error) {
 	// Try the entity page first (fast path, works when Google serves inline data).
 	// Also capture any location hint extracted from the entity page so the
 	// search-page fallback can use it when no Location was provided by the caller
@@ -119,7 +132,12 @@ func GetRoomAvailabilityWithOpts(ctx context.Context, opts RoomSearchOptions) (*
 	var rooms []RoomType
 	var hotelName, entityLocation string
 	var entityErr error
-	if sources.Selected(ctx, "google_hotels") {
+	allowGoogle := sources.Selected(ctx, "google_hotels")
+	if allowGoogle {
+		entityErr = googleListRefusal(ctx)
+		allowGoogle = entityErr == nil
+	}
+	if allowGoogle {
 		rooms, hotelName, entityLocation, entityErr = tryEntityPage(ctx, opts)
 	}
 	if opts.Location == "" && entityLocation != "" {
@@ -172,7 +190,7 @@ func GetRoomAvailabilityWithOpts(ctx context.Context, opts RoomSearchOptions) (*
 	var entityCall googleCall
 	entityCall.note(0, entityErr)
 	google.merge(entityCall, len(rooms) > 0)
-	if len(rooms) == 0 && sources.Selected(ctx, "google_hotels") {
+	if len(rooms) == 0 && allowGoogle {
 		rpcRooms, rpcName, rpcErr := tryBatchExecutePrices(ctx, opts)
 		var rpcCall googleCall
 		rpcCall.note(0, rpcErr)
@@ -189,7 +207,7 @@ func GetRoomAvailabilityWithOpts(ctx context.Context, opts RoomSearchOptions) (*
 	// Fallback: search for the hotel on the search page by location extracted
 	// from the hotel ID's geocoded area. The search page still has inline
 	// AF_initDataCallback data. Without a location it asks nobody.
-	if len(rooms) == 0 && opts.Location != "" && sources.Selected(ctx, "google_hotels") {
+	if len(rooms) == 0 && opts.Location != "" && allowGoogle {
 		var name string
 		rooms, name = trySearchPageFallback(ctx, opts, &google)
 		if name != "" {
@@ -206,7 +224,7 @@ func GetRoomAvailabilityWithOpts(ctx context.Context, opts RoomSearchOptions) (*
 	// only when the free Google paths have not already produced a verified room,
 	// and merge so any existing lead-ins stay while the bookability sort leads
 	// with the real room rate.
-	if sources.Selected(ctx, "google_hotels") && googleRoomDetailConfigured() && (len(rooms) == 0 || !hasVerifiedRoom(rooms)) {
+	if allowGoogle && googleRoomDetailConfigured() && (len(rooms) == 0 || !hasVerifiedRoom(rooms)) {
 		detailRooms, detailName, detailCall := tryGoogleRoomDetail(ctx, opts)
 		// Relay rates are Google's data.
 		google.merge(detailCall, len(detailRooms) > 0)
@@ -292,6 +310,15 @@ func GetRoomAvailabilityWithOpts(ctx context.Context, opts RoomSearchOptions) (*
 	// room-level rate. Order by bookability (exact > similar > property-level
 	// lead-in), then cheapest-first within a tier, so the most actionable price
 	// surfaces first and unpriced lead-ins sink to the bottom.
+	for i := range rooms {
+		room := &rooms[i]
+		quoted := roomInventoryQuote(*room)
+		room.PriceBasis, room.PriceConfidence = quoted.PriceBasis, quoted.PriceConfidence
+		room.NightlyPrice, room.TotalPrice, room.PriceDerived = models.CompleteRoomPrices(quoted.NightlyPrice, quoted.TotalPrice, room.PriceBasis, room.PriceDerived, opts.CheckIn, opts.CheckOut)
+		for j := range room.InventoryOptions {
+			room.InventoryOptions[j].CompletePriceUnits(opts.CheckIn, opts.CheckOut)
+		}
+	}
 	sortRoomsByBookability(rooms)
 
 	// Compose the per-room booking-readiness verdict over the now-final trust

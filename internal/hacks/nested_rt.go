@@ -15,17 +15,8 @@ package hacks
 //   trip X: A1 -> B2 -> A1   (long stay)
 //   trip Y: B1 -> A2 -> B1   (anchored at the destination)
 //
-// Both produce the same ground itinerary (presence in B from B1..A1 and
-// B2..A2) but the second pairing typically saves 20-40%. Existing
-// detector handles same-route back-to-back; this one generalises across
-// two arbitrary A<->B visit windows so the optimizer can offer it on
-// any 2-visit query.
-//
-// This file ships the pure ranker only: it consumes a slice of priced
-// PairingOffers and returns the top-K cheapest with savings vs naive
-// baseline. The live-pricing layer + MCP tool / CLI wiring will follow
-// in a separate change so the math here can be unit-tested without any
-// network dependency.
+// nested_live.go supplies the quotes. The ranker never substitutes a
+// regular visit's return fare for a ticket on different dates.
 
 import (
 	"fmt"
@@ -48,9 +39,10 @@ type VisitWindow struct {
 	// (cheaper than two one-ways for many carriers — used as the
 	// per-window naive baseline).
 	RoundTripFromA float64
-	// RoundTripFromB is the priced round-trip B->A->B anchored on the
-	// destination side. Required for the nested option that keeps the
-	// inner stay continuous in B.
+	// OuterRoundTripFromA on the first window spans both visits.
+	OuterRoundTripFromA float64
+	// RoundTripFromB on the second window covers the gap from the
+	// first return date to the second departure date.
 	RoundTripFromB float64
 }
 
@@ -63,7 +55,7 @@ const (
 	// honest (zero savings vs itself).
 	PairingNaive PairingKind = "naive_two_rt"
 	// PairingNestedFromA reshuffles into a long A->B->A surrounding a
-	// shorter B->A->B sequence — both rooted on A.
+	// pair of independent one-ways between visits.
 	PairingNestedFromA PairingKind = "nested_from_a"
 	// PairingNestedFromB anchors the inner trip on side B (B->A->B)
 	// while the outer trip stays on side A. This is the canonical
@@ -92,20 +84,20 @@ type PairingResult struct {
 // from two visit windows. Pure function — it does not rank or trim;
 // callers feed the result into Rank for the top-K view.
 //
-// Returns nil when either window is missing required prices for *any*
-// pairing variant. Callers may opt to call individual builders below
-// when they know which prices are available.
+// A baseline requires a return fare or two one-ways for each visit.
+// Missing quotes only exclude the combinations that need them.
 func EnumeratePairings(w1, w2 VisitWindow) []PairingResult {
-	if !visitPriced(w1) || !visitPriced(w2) {
+	if !visitPriced(w1) || !visitPriced(w2) || w1.ReturnDate >= w2.DepartDate {
 		return nil
 	}
-	out := make([]PairingResult, 0, 4)
-	out = append(out, naivePairing(w1, w2))
-	out = append(out, twoOneWaysPairing(w1, w2))
-	if w1.RoundTripFromA > 0 && w2.RoundTripFromA > 0 {
+	out := []PairingResult{naivePairing(w1, w2)}
+	if w1.LegFromAToB > 0 && w1.LegFromBToA > 0 && w2.LegFromAToB > 0 && w2.LegFromBToA > 0 {
+		out = append(out, twoOneWaysPairing(w1, w2))
+	}
+	if w1.OuterRoundTripFromA > 0 && w1.LegFromBToA > 0 && w2.LegFromAToB > 0 {
 		out = append(out, nestedFromAPairing(w1, w2))
 	}
-	if w1.RoundTripFromA > 0 && w2.RoundTripFromB > 0 {
+	if w1.OuterRoundTripFromA > 0 && w2.RoundTripFromB > 0 {
 		out = append(out, nestedFromBPairing(w1, w2))
 	}
 	return out
@@ -145,18 +137,18 @@ func EnumerateAndRank(w1, w2 VisitWindow, k int) []PairingResult {
 }
 
 func visitPriced(w VisitWindow) bool {
-	if w.DepartDate == "" || w.ReturnDate == "" {
-		return false
-	}
+	return w.DepartDate != "" && w.DepartDate < w.ReturnDate && (w.RoundTripFromA > 0 || w.LegFromAToB > 0 && w.LegFromBToA > 0)
+}
+
+func independentVisitCost(w VisitWindow) float64 {
 	if w.LegFromAToB <= 0 || w.LegFromBToA <= 0 {
-		return false
+		return w.RoundTripFromA
 	}
-	return true
+	return preferRoundTrip(w.RoundTripFromA, w.LegFromAToB+w.LegFromBToA)
 }
 
 func naivePairing(w1, w2 VisitWindow) PairingResult {
-	a := preferRoundTrip(w1.RoundTripFromA, w1.LegFromAToB+w1.LegFromBToA)
-	b := preferRoundTrip(w2.RoundTripFromA, w2.LegFromAToB+w2.LegFromBToA)
+	a, b := independentVisitCost(w1), independentVisitCost(w2)
 	return PairingResult{
 		Kind:   PairingNaive,
 		Cost:   a + b,
@@ -183,35 +175,26 @@ func twoOneWaysPairing(w1, w2 VisitWindow) PairingResult {
 	}
 }
 
-// nestedFromAPairing keeps both round-trips rooted on side A but
-// shuffles the dates so the long-stay surrounds the short-stay. Net
-// cost is identical to two RoundTripFromA quotes, but exposed so
-// callers can show "we considered this and rejected it" when relevant.
 func nestedFromAPairing(w1, w2 VisitWindow) PairingResult {
-	cost := w1.RoundTripFromA + w2.RoundTripFromA
 	return PairingResult{
 		Kind:   PairingNestedFromA,
-		Cost:   cost,
-		Reason: "two A-rooted round-trips, dates shuffled; same cost as naive but kept for transparency",
+		Cost:   w1.OuterRoundTripFromA + w1.LegFromBToA + w2.LegFromAToB,
+		Reason: fmt.Sprintf("outer A->B->A (%s to %s) with one-ways home on %s and back on %s", w1.DepartDate, w2.ReturnDate, w1.ReturnDate, w2.DepartDate),
 		LegBreakdown: map[string]float64{
-			"long_rt_from_a":  w1.RoundTripFromA,
-			"short_rt_from_a": w2.RoundTripFromA,
+			"outer_rt_from_a": w1.OuterRoundTripFromA,
+			"w1_b_to_a":       w1.LegFromBToA,
+			"w2_a_to_b":       w2.LegFromAToB,
 		},
 	}
 }
 
-// nestedFromBPairing is the canonical overlapping round-trip: outer
-// trip is A->B->A spanning both visits; inner trip is B->A->B booked
-// on a B-rooted itinerary. Dates work because the user sleeps in B
-// between w1.DepartDate and w2.ReturnDate.
 func nestedFromBPairing(w1, w2 VisitWindow) PairingResult {
-	cost := w1.RoundTripFromA + w2.RoundTripFromB
 	return PairingResult{
 		Kind:   PairingNestedFromB,
-		Cost:   cost,
-		Reason: "outer A->B->A wraps an inner B->A->B; classic overlapping round-trip",
+		Cost:   w1.OuterRoundTripFromA + w2.RoundTripFromB,
+		Reason: fmt.Sprintf("outer A->B->A (%s to %s) wraps inner B->A->B (%s to %s)", w1.DepartDate, w2.ReturnDate, w1.ReturnDate, w2.DepartDate),
 		LegBreakdown: map[string]float64{
-			"outer_rt_from_a": w1.RoundTripFromA,
+			"outer_rt_from_a": w1.OuterRoundTripFromA,
 			"inner_rt_from_b": w2.RoundTripFromB,
 		},
 	}

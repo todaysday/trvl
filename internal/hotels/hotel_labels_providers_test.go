@@ -146,7 +146,7 @@ func TestSideProvidersGetEnglishCityGoogleGetsLocal(t *testing.T) {
 		mu.Unlock()
 		*asked = nil
 		_, _ = SearchHotelsWithClient(context.Background(), client, city, HotelSearchOptions{
-			CheckIn: "2027-04-14", CheckOut: "2027-04-16", Currency: "EUR", MaxPages: 1,
+			StayTerm: StayAuto, CheckIn: "2027-04-14", CheckOut: "2027-05-16", Currency: "EUR", MaxPages: 1,
 			CenterLat: viennaLat, CenterLon: viennaLon,
 		})
 		mu.Lock()

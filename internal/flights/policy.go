@@ -3,6 +3,7 @@ package flights
 import (
 	"strings"
 
+	"github.com/MikkoParkkola/trvl/internal/baggage"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/preferences"
 )
@@ -66,5 +67,17 @@ func ApplySharedFlightPolicy(result *models.FlightSearchResult, prefs *preferenc
 		}
 	}
 
+	// Price the customer's bags before either UI takes its first result.
+	var ff []baggage.FFStatus
+	for _, p := range prefs.FrequentFlyerPrograms {
+		ff = append(ff, baggage.FFStatus{Alliance: p.Alliance, Tier: p.Tier})
+	}
+	for i := range result.Flights {
+		f := &result.Flights[i]
+		if f.Price <= 0 || len(f.Legs) == 0 || f.Legs[0].AirlineCode == "" || f.FareType == models.FareSplitTickets {
+			continue
+		}
+		f.ComparablePrice, f.ComparableBreakdown = baggage.AllInCost(f.Price, f.Legs[0].AirlineCode, !prefs.CarryOnOnly, true, ff)
+	}
 	result.Count = len(result.Flights)
 }

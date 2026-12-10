@@ -8,6 +8,7 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/flights"
 	"github.com/MikkoParkkola/trvl/internal/ground"
 	"github.com/MikkoParkkola/trvl/internal/models"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 // NewPlanner returns a Planner wired to trvl's production seams:
@@ -25,7 +26,12 @@ import (
 // --allow-browser-fallbacks) and to the ground leg pricer.
 func NewPlanner(allowBrowser bool) *Planner {
 	return &Planner{
-		Discover:     ground.SearchRome2Rio,
+		Discover: func(ctx context.Context, from, to string, allowBrowser bool) ([]models.GroundRoute, error) {
+			if err := sources.Require(ctx, "rome2rio"); err != nil {
+				return nil, err
+			}
+			return ground.SearchRome2Rio(ctx, from, to, allowBrowser)
+		},
 		Price:        productionLegPricer(allowBrowser),
 		Convert:      destinations.ConvertCurrency,
 		AllowBrowser: allowBrowser,

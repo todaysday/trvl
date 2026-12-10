@@ -6,7 +6,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/MikkoParkkola/trvl/internal/batchexec"
 	"github.com/MikkoParkkola/trvl/internal/flights"
 	"github.com/MikkoParkkola/trvl/internal/ground"
 	"github.com/MikkoParkkola/trvl/internal/models"
@@ -79,8 +78,32 @@ func detectRailFlyArb(ctx context.Context, origin, destination, departDate, retu
 		return nil
 	}
 
+	target = strings.ToUpper(strings.TrimSpace(target))
+	if target == "" {
+		target = "EUR"
+	}
+	// Convert before comparing both within and between stations. Keep the
+	// original seller and fare currency on the concrete booking candidate.
+	cheapest := func(res *models.FlightSearchResult, err error) (float64, *models.FlightResult) {
+		if err != nil || res == nil || !res.Success {
+			return 0, nil
+		}
+		var best *models.FlightResult
+		var amount float64
+		for i := range res.Flights {
+			f := &res.Flights[i]
+			if f.Currency == "" {
+				continue
+			}
+			if price, ok := convertCurrency(ctx, f.Price, f.Currency, target); ok && price > 0 && (best == nil || price < amount) {
+				best, amount = f, price
+			}
+		}
+		return amount, best
+	}
+
 	// Search baseline price from the actual airport
-	client := batchexec.NewClient()
+	client := flights.DefaultClient()
 
 	baseOpts := flights.SearchOptions{
 		SortBy: models.SortCheapest,
@@ -90,17 +113,16 @@ func detectRailFlyArb(ctx context.Context, origin, destination, departDate, retu
 	}
 
 	baseResult, baseErr := railFlyFlightSearcher(ctx, client, origin, destination, departDate, baseOpts)
-	basePrice, baseCurrency, _, _ := cheapestFlightInfo(baseResult, baseErr)
+	basePrice, _ := cheapest(baseResult, baseErr)
 	if basePrice <= 0 {
 		return nil
 	}
 
 	// Search from each rail-connected origin in parallel
 	type railResult struct {
-		station  railFlyStation
-		price    float64
-		currency string
-		flight   *models.FlightResult // cheapest concrete itinerary from this rail station search (for candidate injection)
+		station railFlyStation
+		price   float64
+		flight  *models.FlightResult // cheapest concrete itinerary from this rail station search (for candidate injection)
 	}
 
 	results := make(chan railResult, len(stations))
@@ -118,8 +140,8 @@ func detectRailFlyArb(ctx context.Context, origin, destination, departDate, retu
 				opts.ReturnDate = returnDate
 			}
 			res, err := railFlyFlightSearcher(ctx, client, st.IATA, destination, departDate, opts)
-			p, c, _, fl := cheapestFlightInfo(res, err)
-			results <- railResult{station: st, price: p, currency: c, flight: fl}
+			p, fl := cheapest(res, err)
+			results <- railResult{station: st, price: p, flight: fl}
 		}()
 	}
 
@@ -131,13 +153,11 @@ func detectRailFlyArb(ctx context.Context, origin, destination, departDate, retu
 	// Find the cheapest rail alternative
 	var bestStation *railFlyStation
 	bestPrice := basePrice
-	bestCurrency := baseCurrency
 	var bestFlight *models.FlightResult
 
 	for r := range results {
 		if r.price > 0 && r.price < bestPrice {
 			bestPrice = r.price
-			bestCurrency = r.currency
 			st := r.station
 			bestStation = &st
 			bestFlight = r.flight
@@ -148,24 +168,7 @@ func detectRailFlyArb(ctx context.Context, origin, destination, departDate, retu
 		return nil
 	}
 
-	// Convert the base and best fares into the traveller's requested currency so
-	// the saving, the hack label, and every downstream leg are honest in one
-	// denomination. If the baseline cannot be expressed in target there is no
-	// honest comparison to make, so the hack is dropped rather than mislabelled.
-	target = strings.ToUpper(strings.TrimSpace(target))
-	if target == "" {
-		target = "EUR"
-	}
-	basePrice, baseCur := currentCurrencyConverter()(ctx, basePrice, baseCurrency, target)
-	if baseCur != target {
-		return nil
-	}
-	bestPrice, bestCur := currentCurrencyConverter()(ctx, bestPrice, bestCurrency, target)
-	if bestCur != target {
-		return nil
-	}
-	baseCurrency, bestCurrency = target, target
-
+	baseCurrency, bestCurrency := target, target
 	grossSavings := basePrice - bestPrice
 
 	// Price the rail leg explicitly BEFORE thresholding so reported savings are

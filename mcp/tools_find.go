@@ -220,12 +220,12 @@ func relaxOptions(log tripsearch.FilterLog) []string {
 // Returns the index into result.Flights, or -1 when the LLM declines.
 func sampleBestPick(result *tripsearch.Result, sampling SamplingFunc) int {
 	lines := []string{
-		"Pick the single best bundle for a traveler who prefers afternoon/evening departures, direct flights when affordable, and rail+fly via Belgium when it saves more than €50. Reply with just the index number (0-indexed).",
+		"Pick the single best bundle for a traveler who prefers afternoon/evening departures, direct flights when affordable, and rail+fly via Belgium when it offers substantial savings in the same currency. Reply with just the index number (0-indexed).",
 		"",
 	}
 	for i, f := range result.Flights {
-		lines = append(lines, fmt.Sprintf("%d. €%.0f  %s  %s",
-			i, f.Price, tripsearch.RouteSummary(f), tripsearch.Annotations(f, result.Origins)))
+		lines = append(lines, fmt.Sprintf("%d. %s  %s  %s",
+			i, findFareLabel(f), tripsearch.RouteSummary(f), tripsearch.Annotations(f, result.Origins)))
 	}
 	prompt := strings.Join(lines, "\n")
 
@@ -286,6 +286,16 @@ func findRequestFromArgs(args map[string]any) tripsearch.Request {
 	}
 }
 
+func findFareLabel(f models.FlightResult) string {
+	if f.Price <= 0 {
+		return "price unknown"
+	}
+	if code := strings.ToUpper(strings.TrimSpace(f.Currency)); code != "" {
+		return fmt.Sprintf("%s %.0f", code, f.Price)
+	}
+	return fmt.Sprintf("%.0f (currency unknown)", f.Price)
+}
+
 // formatFindSummary renders a one-paragraph human-readable summary of the
 // result. Used as the user-facing text ContentBlock.
 func formatFindSummary(r *tripsearch.Result) string {
@@ -309,8 +319,8 @@ func formatFindSummary(r *tripsearch.Result) string {
 	if r.PartialNote() != "" {
 		cheapest = "Cheapest found" // not the whole market: some providers failed
 	}
-	_, _ = fmt.Fprintf(&b, "Found %d bundle(s) across origins %v. %s: €%.0f (%s).\n",
-		r.Count, r.Origins, cheapest, r.Flights[0].Price, tripsearch.RouteSummary(r.Flights[0]))
+	_, _ = fmt.Fprintf(&b, "Found %d bundle(s) across origins %v. %s: %s (%s).\n",
+		r.Count, r.Origins, cheapest, findFareLabel(r.Flights[0]), tripsearch.RouteSummary(r.Flights[0]))
 	if r.PreFilterCount > r.Count {
 		_, _ = fmt.Fprintf(&b, "Filter impact: %s\n", filterImpactText(r.FiltersApplied))
 	}

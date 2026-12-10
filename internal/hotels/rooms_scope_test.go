@@ -116,7 +116,7 @@ func TestGetRoomAvailability_HotelQueryHintStaysOffCitySites(t *testing.T) {
 func TestGetRoomAvailability_EntityCityIsAnArea(t *testing.T) {
 	entity := []byte(`<html>` + strings.Repeat("<!-- padding -->", 40) +
 		`AF_initDataCallback({key: 'ds:0', data:[[null,"Vienna","0x476d079b259d2a7f:0x0"]]});</html>`)
-	roomLookupWorld(t, googleRoutes{page(entity), emptyPriceRPC(t), noSacherPage}, false)
+	agodaHits := roomLookupWorld(t, googleRoutes{page(entity), emptyPriceRPC(t), noSacherPage}, false)
 	paths := countBlueground(t)
 
 	if _, err := GetRoomAvailabilityWithOpts(context.Background(), RoomSearchOptions{
@@ -125,8 +125,8 @@ func TestGetRoomAvailability_EntityCityIsAnArea(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("room lookup: %v", err)
 	}
-	if got := paths(); !slices.Contains(got, "/furnished-apartments-vienna-at") {
-		t.Fatalf("Blueground paths = %q, want the entity page's city searched as a place", got)
+	if got := paths(); len(got) != 0 || agodaHits() == 0 {
+		t.Fatalf("Blueground paths = %q, expected only dedicated Agoda by city, got %d requests", got, agodaHits())
 	}
 }
 

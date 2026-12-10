@@ -145,7 +145,7 @@ func TestBuildDateOptions_GuestsMultiplier(t *testing.T) {
 	}
 }
 
-func TestBuildDateOptions_UsesCurrencyOverride(t *testing.T) {
+func TestBuildDateOptions_PreservesUnconvertedFare(t *testing.T) {
 	dates := []models.DatePriceResult{
 		{Date: "2026-07-05", Price: 100, Currency: "USD"},
 	}
@@ -160,8 +160,13 @@ func TestBuildDateOptions_UsesCurrencyOverride(t *testing.T) {
 	if len(options) != 1 {
 		t.Fatalf("expected 1 option, got %d", len(options))
 	}
-	if options[0].Currency != "EUR" {
-		t.Errorf("currency = %q, want EUR (overridden)", options[0].Currency)
+	if options[0].Currency != "USD" || options[0].FlightCost != 100 {
+		t.Errorf("100 USD was relabelled as %+v", options[0])
+	}
+	dates[0].Currency = ""
+	input.Currency = "USD"
+	if got := buildDateOptions(dates, input); len(got) != 1 || got[0].Currency != "" {
+		t.Errorf("request supplied a missing currency: %+v", got)
 	}
 }
 

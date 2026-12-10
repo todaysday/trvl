@@ -181,7 +181,8 @@ func TestSearchTrivagoNoSuggestionsCall(t *testing.T) {
 	hotels, err := SearchTrivago(context.Background(), "San Francisco", HotelSearchOptions{
 		CheckIn:      "2026-09-05",
 		CheckOut:     "2026-09-09",
-		Guests:       2,
+		Guests:       4,
+		Rooms:        2,
 		ChildrenAges: []int{5, 7},
 		Currency:     "USD",
 	})
@@ -204,6 +205,9 @@ func TestSearchTrivagoNoSuggestionsCall(t *testing.T) {
 	}
 	if _, hasNS := lastArgs["ns"]; hasNS {
 		t.Errorf("must not pass ns/id to accommodation-search: %v", lastArgs)
+	}
+	if lastArgs["adults"] != float64(2) || lastArgs["rooms"] != float64(2) {
+		t.Fatalf("expected 2 adults and 2 rooms, got %v", lastArgs)
 	}
 	if ages, _ := lastArgs["children_ages"].(string); !strings.Contains(ages, "5") {
 		t.Errorf("expected children_ages to include child ages, got %v", lastArgs["children_ages"])

@@ -53,6 +53,11 @@ func sourceRefMatch(a, b []SourceRef) (same, conflict bool) {
 			into = right
 		}
 		for _, ref := range refs {
+			// A display name is useful for a detail lookup, but it is neither
+			// a stable property ID nor evidence of conflicting IDs.
+			if strings.EqualFold(strings.TrimSpace(ref.Namespace), "search_name") {
+				continue
+			}
 			switch strings.ToLower(strings.TrimSpace(ref.Kind)) {
 			case "aggregate", "quote", "rate", "room":
 				continue
@@ -192,6 +197,37 @@ func sortedSourceRefs(refs []SourceRef) []SourceRef {
 	return refs
 }
 
+// MergeRoomInventoryQuotes unions sightings of a room's rates without
+// conflating a seller with the channel that returned its quote. All terms
+// and opaque identifiers participate, including the original booking link.
+func MergeRoomInventoryQuotes(existing []RoomInventoryQuote, incoming ...RoomInventoryQuote) []RoomInventoryQuote {
+	if len(existing)+len(incoming) == 0 {
+		return nil
+	}
+	out := make([]RoomInventoryQuote, 0, len(existing)+len(incoming))
+	seen := make(map[string]int, cap(out))
+	for _, group := range [][]RoomInventoryQuote{existing, incoming} {
+		for _, quote := range group {
+			key := quote
+			key.CheckedAt, key.Freshness = time.Time{}, ""
+			key.Currency = strings.ToUpper(strings.TrimSpace(key.Currency))
+			key.OccupancyChildren = slices.Clone(quote.OccupancyChildren)
+			slices.Sort(key.OccupancyChildren)
+			if data, err := json.Marshal(key); err == nil {
+				if i, ok := seen[string(data)]; ok {
+					if quote.CheckedAt.After(out[i].CheckedAt) {
+						out[i] = quote
+					}
+					continue
+				}
+				seen[string(data)] = len(out)
+			}
+			out = append(out, quote)
+		}
+	}
+	return (Room{InventoryOptions: out}).Clone().InventoryOptions
+}
+
 // priceSourceIdentity includes the seller, source, opaque rate ID, dates,
 // occupancy and every supplied fare condition. Retrieval age and derived
 // ranking values do not make an otherwise identical quote a new offer.
@@ -239,6 +275,18 @@ func quoteComparisonKey(s PriceSource) string {
 	basis := s.PriceBasis
 	if basis == "" {
 		basis = PriceBasisLeadIn
+	}
+	// Only an explicitly normalized hotel amount can bridge a nightly and
+	// full-stay quote. Tax inclusion and all other terms remain separate.
+	if s.NightlyPrice > 0 && s.TotalPrice > 0 && (basis == PriceBasisRoomTotal || basis == PriceBasisRoomNightly) {
+		basis = PriceBasisRoomNightly
+	}
+	if s.PriceScope != "" {
+		scope := s.PriceScope
+		if s.hotelQuantity > 0 && s.NightlyPrice > 0 && (scope == "per_person" || scope == "per_room") {
+			scope = "entire_party"
+		}
+		basis += "|" + scope
 	}
 	children := slices.Clone(s.ChildrenAges)
 	sort.Ints(children)

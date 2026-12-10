@@ -53,6 +53,10 @@ func combinedDetails(ctx context.Context, name, sourceURL string, params map[str
 	}
 	u, _ := url.Parse(detailURL)
 	match := combinedDetailPath.FindStringSubmatch(u.Path)
+	byID := text(params, "namespace") == combinedHotelNamespace
+	if byID && match[1] != firstCombinedID(params) {
+		return nil, errors.New("HotelsCombined property ID does not match its detail link")
+	}
 	checkIn, checkOut := text(params, "check_in"), text(params, "check_out")
 	in, e1 := time.Parse("2006-01-02", checkIn)
 	out, e2 := time.Parse("2006-01-02", checkOut)
@@ -69,7 +73,7 @@ func combinedDetails(ctx context.Context, name, sourceURL string, params map[str
 	if match[2] != checkIn || match[3] != checkOut || match[4] != strconv.Itoa(adults) {
 		return nil, errors.New("HotelsCombined reference does not match requested stay")
 	}
-	if strings.TrimSpace(name) == "" || len(name) > 200 {
+	if !byID && strings.TrimSpace(name) == "" || len(name) > 200 {
 		return nil, errors.New("invalid HotelsCombined hotel name")
 	}
 	body, err := combinedFetchWithRoutes(ctx, detailURL, "overviewSection", "")
@@ -80,6 +84,7 @@ func combinedDetails(ctx context.Context, name, sourceURL string, params map[str
 	if err != nil {
 		return nil, err
 	}
+	name = text(details, "name")
 	cacheKey := combinedOfferKey{ID: match[1], CheckIn: checkIn, CheckOut: checkOut, Adults: adults}
 	if offers := combinedOffers.get(cacheKey, time.Now()); len(offers) > 0 {
 		details["search_offers"] = offers
@@ -112,6 +117,13 @@ func combinedDetails(ctx context.Context, name, sourceURL string, params map[str
 	}
 	details["search_offers_status"] = "property_not_found"
 	return details, nil
+}
+
+func firstCombinedID(params map[string]any) string {
+	if id := text(params, "id"); id != "" {
+		return id
+	}
+	return text(params, "hotel_id")
 }
 
 func combinedSearchOffersForID(rows []models.HotelResult, id, name string) []models.PriceSource {
@@ -251,7 +263,7 @@ func combinedParseDetails(r io.Reader, id, name, detailURL string) (map[string]a
 		}
 	}
 	walk(doc, "")
-	if verifiedName == "" || !strings.EqualFold(verifiedName, name) {
+	if verifiedName == "" || name != "" && !strings.EqualFold(verifiedName, name) {
 		return nil, errors.New("HotelsCombined detail identity mismatch")
 	}
 	seen := make(map[string]bool, len(photos))

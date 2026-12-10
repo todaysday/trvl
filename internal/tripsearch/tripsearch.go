@@ -23,6 +23,7 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/flights"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/preferences"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 // Request captures one hunt invocation. Fields are additive — zero values
@@ -233,6 +234,7 @@ func Search(ctx context.Context, req Request, search SearchFunc, progress Progre
 		ReturnDate: req.ReturnDate,
 		CabinClass: cabinClass,
 		SortBy:     models.SortCheapest,
+		Currency:   sources.RequestCurrency(ctx),
 		Adults:     1,
 	}
 	result, err := search(ctx, origins, destinations, req.Date, opts)
@@ -263,9 +265,7 @@ func Search(ctx context.Context, req Request, search SearchFunc, progress Progre
 
 	// Step 5: rank + slice.
 	progress("ranking", 3, 5)
-	sort.SliceStable(flts, func(i, j int) bool {
-		return flts[i].Price < flts[j].Price
-	})
+	flights.SortFlightResults(flts, opts.SortBy, opts.Currency)
 	if req.TopN > 0 && len(flts) > req.TopN {
 		flts = flts[:req.TopN]
 	}

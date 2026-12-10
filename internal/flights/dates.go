@@ -113,6 +113,9 @@ func SearchDates(ctx context.Context, origin, destination string, opts DateSearc
 
 			searchOpts := SearchOptions{
 				Adults: opts.Adults,
+				// The date grid uses only the returned fares. A savings sweep
+				// for every day would be discarded by this aggregation.
+				NoHacks: true,
 			}
 			if opts.RoundTrip && opts.Duration > 0 {
 				returnDate := date.AddDate(0, 0, opts.Duration)

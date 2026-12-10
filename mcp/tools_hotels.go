@@ -103,6 +103,15 @@ func buildHotelSearchRequest(args map[string]any) (hotelSearchRequest, error) {
 		return hotelSearchRequest{}, err
 	}
 
+	order := strings.ToLower(strings.TrimSpace(argString(args, "sort")))
+	switch order {
+	case "", "price", "expensive", "rating", "distance", "stars", "recommended":
+	case "cheapest":
+		order = "price"
+	default:
+		return hotelSearchRequest{}, fmt.Errorf("unsupported hotel sort %q (choose price, expensive, rating, distance, stars, or recommended)", order)
+	}
+
 	// Parse amenities filter: comma-separated or JSON array, trimmed, lowercased.
 	var amenities []string
 	if raw := argStringSlice(args, "amenities"); len(raw) > 0 {
@@ -149,7 +158,7 @@ func buildHotelSearchRequest(args map[string]any) (hotelSearchRequest, error) {
 		Rooms:                       argInt(args, "rooms", 0),
 		Currency:                    currency,
 		Stars:                       argInt(args, "stars", 0),
-		Sort:                        argString(args, "sort"),
+		Sort:                        order,
 		MinPrice:                    argFloat(args, "min_price", 0),
 		MaxPrice:                    argFloat(args, "max_price", 0),
 		MaxPages:                    argInt(args, "max_pages", 0),
@@ -229,6 +238,11 @@ func buildHotelSearchRequest(args map[string]any) (hotelSearchRequest, error) {
 }
 
 func runHotelSearch(ctx context.Context, req hotelSearchRequest) (*models.HotelSearchResult, error) {
+	// Use the documented default before providers apply their page limits.
+	// Keep the caller's original, empty sort for default verification scoring.
+	if req.Options.Sort == "" {
+		req.Options.Sort = "price"
+	}
 	result, err := searchHotelsFunc(ctx, req.Location, req.Options)
 	if err != nil {
 		if result == nil || len(result.ProviderStatuses) == 0 {
@@ -319,12 +333,19 @@ func hotelSummaryPins(list []models.HotelResult) map[string]bool {
 
 func hotelPinKey(h models.HotelResult) string { return h.HotelID + "|" + h.Name }
 
+func hotelRatingOutOfTen(h models.HotelResult) float64 {
+	if h.RatingScale == 5 {
+		return 2 * h.Rating
+	}
+	return h.Rating
+}
+
 // highestRatedHotel returns the first hotel with the top rating, or nil when
 // none is rated.
 func highestRatedHotel(list []models.HotelResult) *models.HotelResult {
 	var best *models.HotelResult
 	for i := range list {
-		if list[i].Rating > 0 && (best == nil || list[i].Rating > best.Rating) {
+		if list[i].Rating > 0 && (best == nil || hotelRatingOutOfTen(list[i]) > hotelRatingOutOfTen(*best)) {
 			best = &list[i]
 		}
 	}
@@ -468,14 +489,18 @@ func hotelSummaryText(result *models.HotelSearchResult, location string) string 
 	}
 
 	if hasCheapest {
+		nightly, total := cheapest.StayPrices(0)
 		summary += fmt.Sprintf(" Lowest lead-in: %s%.0f/night (%s).",
-			cheapest.Currency, cheapest.Price, cheapest.Name)
+			cheapest.Currency, nightly, cheapest.Name)
+		if total > 0 {
+			summary += fmt.Sprintf(" Stay total: %s%.2f.", cheapest.Currency, total)
+		}
 	}
 
 	// Find highest rated (the same pick hotelSummaryPins keeps in a cut reply).
 	bestRated := highestRatedHotel(result.Hotels)
 	if bestRated != nil && (!hasCheapest || bestRated.Name != cheapest.Name) {
-		summary += fmt.Sprintf(" Highest rated: %s (%.1f/10).", bestRated.Name, bestRated.Rating)
+		summary += fmt.Sprintf(" Highest rated: %s (%.1f/10).", bestRated.Name, hotelRatingOutOfTen(*bestRated))
 	}
 	if bookingCount := countHotelsWithProvider(result.Hotels, "booking", "booking.com"); bookingCount > 0 {
 		noun := "matches"
@@ -709,7 +734,6 @@ func handleHotelRooms(ctx context.Context, args map[string]any, elicit ElicitFun
 		availability.Name = resolvedName
 	}
 
-	var cheapestLine string
 	summary := fmt.Sprintf("Found %d room types at %s (%s to %s).",
 		len(availability.Rooms), availability.Name, checkIn, checkOut)
 	if len(availability.Rooms) == 0 {
@@ -728,21 +752,13 @@ func handleHotelRooms(ctx context.Context, args map[string]any, elicit ElicitFun
 			}
 		}
 
-		// Find cheapest room.
-		cheapest := summaryCheapestRoom(availability.Rooms)
-		if cheapest.Price > 0 {
-			cheapestLine = fmt.Sprintf(" Cheapest: %s %.0f/night (%s).", cheapest.Currency, cheapest.Price, cheapest.Name)
-			summary += cheapestLine
-		}
 		if bookingRooms > 0 {
 			summary += fmt.Sprintf(" %d rooms include rich Booking.com data (descriptions, amenities, bed types).", bookingRooms)
 		}
 	}
 
 	// The summary describes every room found. When the 50 KB budget cuts the
-	// list, rooms go priciest per night first (prices compared on one basis
-	// and in one currency), the cheapest per night stays, and the trimmed
-	// summary names that room instead of the raw-price pick.
+	// list, keep the same per-night minimum in both versions of the summary.
 	total, nights := len(availability.Rooms), stayNights(checkIn, checkOut)
 	// Rows are indices into availability.Rooms, so exactly one room is
 	// pinned even when identical rates share every field.
@@ -754,12 +770,10 @@ func handleHotelRooms(ctx context.Context, args map[string]any, elicit ElicitFun
 	if total > 0 {
 		pinAt = cheapestRoomAt(availability.Rooms, currency, nights)
 		kept := availability.Rooms[pinAt]
-		if p := roomNightlyIn(kept, currency, nights); !math.IsInf(p, 1) {
-			cur := strings.ToUpper(currency)
-			if cur == "" {
-				cur = kept.Currency
-			}
-			keptLine = fmt.Sprintf(" Cheapest: %s %.0f/night (%s).", cur, p, kept.Name)
+		// Comparison may use exchange rates, but show the original quote
+		// currency supplied by the seller even when USD was requested.
+		if p := roomNightlyIn(kept, kept.Currency, nights); kept.Currency != "" && !math.IsInf(p, 1) {
+			keptLine = fmt.Sprintf(" Cheapest: %s %.0f/night (%s).", kept.Currency, p, kept.Name)
 		}
 	}
 	roomsAt := func(rows []int) []hotels.RoomType {
@@ -794,13 +808,9 @@ func handleHotelRooms(ctx context.Context, args map[string]any, elicit ElicitFun
 			BookingReadinessReasons: readiness.Reasons,
 		}
 		if !trimmed {
-			return summary, enriched
+			return summary + keptLine, enriched
 		}
 		enriched.BudgetOmitted = total - len(shown)
-		trimmedSummary := summary
-		if cheapestLine != "" {
-			trimmedSummary = strings.Replace(summary, cheapestLine, keptLine, 1)
-		}
-		return trimmedSummary + budgetNote(len(shown), total, "rooms", ""), enriched
+		return summary + keptLine + budgetNote(len(shown), total, "rooms", ""), enriched
 	})
 }

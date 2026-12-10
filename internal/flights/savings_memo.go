@@ -1,6 +1,7 @@
 package flights
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 
@@ -17,6 +18,14 @@ import (
 // once per pass and each caller gets its own deep copy. A test override or
 // hook replaces the search itself, so it is never memoized.
 func SearchFlightsWithClient(ctx context.Context, client *batchexec.Client, origin, destination, date string, opts SearchOptions) (*models.FlightSearchResult, error) {
+	if scope, ok := ctx.Value(flightSavingsScopeKey{}).(flightSavingsScope); ok {
+		opts = scope.inherit(opts)
+		ctx = scope.legContext(ctx, origin, destination, date, opts)
+		if client == DefaultClient() {
+			client = scope.client
+		}
+	}
+	opts.Currency = cmp.Or(opts.Currency, sources.RequestCurrency(ctx))
 	var sourceErr error
 	ctx, opts.Sources, sourceErr = sources.Bind(ctx, opts.Sources, sources.Flights)
 	if sourceErr != nil {
@@ -29,6 +38,74 @@ func SearchFlightsWithClient(ctx context.Context, client *batchexec.Client, orig
 		return searchFlightsWithClient(withCallerFlags(ctx, passCtx), client, origin, destination, date, opts)
 	})
 	return cloneFlightSearchResult(res), err
+}
+
+type flightSavingsScopeKey struct{}
+
+// StartDetectorPass runs a standalone detector sweep under one memo. A sweep
+// attached to an existing search already has its original scope and seeds.
+func StartDetectorPass(ctx context.Context, opts SearchOptions) context.Context {
+	if searchctx.InSavingsPass(ctx) {
+		return ctx
+	}
+	opts.defaults()
+	scope := flightSavingsScope{client: DefaultClient(), opts: opts}
+	return searchctx.StartSavingsPass(context.WithValue(ctx, flightSavingsScopeKey{}, scope))
+}
+
+// Detectors specify the alternate route and dates. Keep the original party,
+// fare constraints and provider scope for every missing-product lookup.
+type flightSavingsScope struct {
+	client                    *batchexec.Client
+	origin, destination, date string
+	opts                      SearchOptions
+}
+
+func (s flightSavingsScope) inherit(o SearchOptions) SearchOptions {
+	base := s.opts
+	o.Adults = cmp.Or(o.Adults, base.Adults)
+	o.CabinClass = cmp.Or(o.CabinClass, base.CabinClass)
+	o.Currency = cmp.Or(o.Currency, base.Currency)
+	o.CarryOnBags = cmp.Or(o.CarryOnBags, base.CarryOnBags)
+	o.CheckedBags = cmp.Or(o.CheckedBags, base.CheckedBags)
+	o.RequireCheckedBag = o.RequireCheckedBag || base.RequireCheckedBag
+	o.ExcludeBasic = o.ExcludeBasic || base.ExcludeBasic
+	o.LessEmissions = o.LessEmissions || base.LessEmissions
+	o.MaxPrice = cmp.Or(o.MaxPrice, base.MaxPrice)
+	o.MaxDuration = cmp.Or(o.MaxDuration, base.MaxDuration)
+	o.MaxStops = cmp.Or(o.MaxStops, base.MaxStops)
+	o.DepartAfter = cmp.Or(o.DepartAfter, base.DepartAfter)
+	o.DepartBefore = cmp.Or(o.DepartBefore, base.DepartBefore)
+	o.DepartureFlexDays = cmp.Or(o.DepartureFlexDays, base.DepartureFlexDays)
+	o.ReturnFlexDays = cmp.Or(o.ReturnFlexDays, base.ReturnFlexDays)
+	o.SortBy = cmp.Or(o.SortBy, base.SortBy)
+	o.FirstResult = o.FirstResult || (base.FirstResult && (base.ReturnDate == "" || o.ReturnDate != ""))
+	o.suppressAFKLM = o.suppressAFKLM || base.suppressAFKLM
+	o.Stealth = o.Stealth || base.Stealth
+	if o.Airlines == nil {
+		o.Airlines = base.Airlines
+	}
+	if o.Alliances == nil {
+		o.Alliances = base.Alliances
+	}
+	if o.Sources == nil {
+		o.Sources = base.Sources
+	}
+	if o.SuppressedHacks == nil {
+		o.SuppressedHacks = base.SuppressedHacks
+	}
+	return o
+}
+
+// Mirror the composer's one-way provider policy only for the original legs.
+// Other routes and explicitly narrowed source sets keep their own policy.
+func (s flightSavingsScope) legContext(ctx context.Context, from, to, date string, opts SearchOptions) context.Context {
+	if s.opts.ReturnDate != "" && opts.ReturnDate == "" && sources.Key(opts.Sources) == sources.Key(s.opts.Sources) &&
+		((from == s.origin && to == s.destination && date == s.date) ||
+			(from == s.destination && to == s.origin && date == s.opts.ReturnDate)) {
+		return disableSkiplaggedOneWay(ctx)
+	}
+	return ctx
 }
 
 // withCallerFlags carries the per-call flags a shared search reads from the

@@ -22,6 +22,7 @@ type HackComposeRequest struct {
 	Date        string
 	Currency    string
 	NaivePrice  float64
+	Passengers  int
 	// Providers, ExcludeProviders, NoCache, Type, MaxPrice and
 	// AllowBrowserFallbacks carry the caller's ground search scope into the
 	// detectors' own ground searches, so a detector repeating the caller's
@@ -103,6 +104,7 @@ func attachGroundHackSaving(ctx context.Context, result *models.GroundSearchResu
 		Date:        date,
 		Currency:    groundHackCurrency(result.Routes, opts.Currency),
 		NaivePrice:  naive,
+		Passengers:  max(1, opts.Adults),
 		// The detectors' own ground searches keep the caller's scope.
 		Providers:             opts.Providers,
 		ExcludeProviders:      opts.ExcludeProviders,

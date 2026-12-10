@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MikkoParkkola/trvl/internal/sources"
 	"github.com/MikkoParkkola/trvl/internal/telemetry"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -100,7 +101,8 @@ func registerTools(s *Server) {
 	for i, tool := range s.tools {
 		s.tools[i] = s.toolDefs[tool.Name]
 	}
-	s.handlers["travel"] = sourceScopeHandler(s.handleTravel)
+	s.handlers["travel"] = s.sourceScopeHandler(s.handleTravel)
+	s.registerCatalogTools()
 	// plan_journey is a smart capability reachable via the travel router intent,
 	// not a legacy compatibility alias — registered as a handler but kept out of
 	// the advertised legacyTools surface (see registeredMCPCompatibilityAliasCount).
@@ -195,7 +197,13 @@ func registerTools(s *Server) {
 // search in trip state. name is used for slog metrics.
 func (s *Server) wrapHandler(name string, inner ToolHandler) ToolHandler {
 	return func(ctx context.Context, args map[string]any, elicit ElicitFunc, sampling SamplingFunc, progress ProgressFunc) ([]ContentBlock, interface{}, error) {
-		var scopeErr error
+		if requestsProviderPrices(name) {
+			ctx = sources.WithUSDQuotes(ctx)
+		}
+		args, scopeErr := domainSourceArgs(name, searchRequestArgs(name, args))
+		if scopeErr != nil {
+			return nil, nil, scopeErr
+		}
 		ctx, scopeErr = withRequestSources(ctx, args)
 		if scopeErr != nil {
 			return nil, nil, scopeErr

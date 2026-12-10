@@ -118,11 +118,14 @@ func FlightIdentityKey(f FlightResult) string {
 			if code != "" {
 				part = code + ":" + part
 			}
+			if leg.Direction != "" {
+				part += ":" + leg.Direction
+			}
 			parts = append(parts, part)
 			continue
 		}
 		if code != "" {
-			num = strings.TrimPrefix(num, code)
+			num = strings.TrimLeft(strings.TrimPrefix(num, code), " -")
 		}
 		part := code + num + "@" + departure
 		if from != "" || to != "" {
@@ -142,10 +145,10 @@ func FlightIdentityKey(f FlightResult) string {
 // GroundIdentityKey is the deterministic identity of a ground connection:
 // type + endpoints + times + the operator sequence of its legs.
 func GroundIdentityKey(r GroundRoute) string {
-	if r.Type == "" || len(r.Legs) == 0 || r.TransfersUnknown {
+	if r.Type == "" || len(r.Legs) == 0 || r.TransfersUnknown || r.Transfers >= len(r.Legs) || r.FareDate != "" {
 		return ""
 	}
-	parts := []string{strings.ToLower(r.Type)}
+	parts := []string{strings.ToLower(r.Type), r.Direction}
 	for _, leg := range r.Legs {
 		dep, arr := leg.Departure, leg.Arrival
 		// A single stated direct leg may use the route's own endpoints.

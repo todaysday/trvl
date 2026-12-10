@@ -36,6 +36,8 @@ Set `TRVL_MCP_CONFIG` to an absolute path containing a JSON object:
 ```json
 {
   "mcpServers": {
+    "12go": {},
+    "hotelscombined": {},
     "openbnb": {
       "command": "/usr/local/bin/mcp-server-airbnb",
       "timeout_seconds": 90
@@ -64,8 +66,13 @@ Set `TRVL_MCP_CONFIG` to an absolute path containing a JSON object:
 }
 ```
 
-An entry has exactly one `command` or `url`. Optional `enabled: false` disables
-it. Local `env` values and remote `headers` belong only in private runtime
+The two built-in connectors `12go` and `hotelscombined` use empty objects.
+They accept neither `command` nor `url`. Other entries specify exactly one
+of these two fields. A configured source starts enabled. Activation is
+managed by the provider registry in `~/.trvl/provider-state.json`. The
+connection file rejects `enabled` even when its value is true.
+
+Local `env` values and remote `headers` belong only in private runtime
 configuration. Prefer `env_from: ["PROVIDER_KEY"]` for named local environment
 variables and `headers_env: {"Authorization": "PROVIDER_AUTHORIZATION"}` for
 remote credentials. The latter variable contains the complete header value.
@@ -102,8 +109,7 @@ In MCP, pass `sources` to a search or to the existing `travel` smart router:
     "destination": "CEB",
     "departure_date": "2027-01-21",
     "return_date": "2027-01-25",
-    "adults": 2,
-    "currency": "USD"
+    "adults": 2
   }
 }
 ```
@@ -117,6 +123,124 @@ separate caches without storing credential values in a key.
 A composed request may select sources across domains. A subsearch with no
 matching selected source runs none; it does not widen to native defaults.
 An inner selection can narrow, but cannot widen, the inherited selection.
+
+## Discovering channels and filters
+
+Each JSON example is one call to `travel`. These catalog calls read local
+configuration and supported input mappings. They do not contact sellers or
+check live availability.
+
+Use `list_sources` to inspect all channels, or restrict it to `hotels`,
+`flights` or `ground`. The paired dates add a preliminary eligibility check
+for monthly rentals.
+
+```json
+{
+  "intent": "list_sources",
+  "params": {
+    "category": "hotels",
+    "check_in": "2027-01-31",
+    "check_out": "2027-02-28"
+  }
+}
+```
+
+`configuration_status` describes local setup. `family` identifies channels
+that can overlap, such as `openbnb` and `airbnb`. Ground entries also expose
+`modes`. To inspect one channel, put its ID in `params.provider`. It must
+belong to the selected `sources` when a selection is present.
+
+```json
+{
+  "intent": "list_filters",
+  "sources": ["flixbus", "12go"],
+  "params": {"category": "ground", "provider": "flixbus"}
+}
+```
+
+`list_filters` returns the common search schema in `parameters` and the
+verified upstream inputs in `by_source`. Some additional filters and sorting
+options run after collection. Both filter catalogs default to `hotels`.
+`list_amenities` accepts only that category.
+
+```json
+{
+  "intent": "list_amenities",
+  "sources": ["openbnb", "ghotels", "pricewin", "hotelscombined"],
+  "params": {"category": "hotels"}
+}
+```
+
+The result maps each normalized amenity to its acquisition channels in
+`amenities`, and each channel to its search filters in `by_source`.
+A channel with no verified search filters has an empty list. For example,
+this request sends the supported subset of three amenities to each source.
+
+```json
+{
+  "intent": "search_accommodations",
+  "sources": ["openbnb", "ghotels", "pricewin", "hotelscombined"],
+  "params": {
+    "location": "Manila",
+    "check_in": "2027-01-21",
+    "check_out": "2027-01-25",
+    "adults": 2,
+    "amenities": "wifi,pool,air_conditioning",
+    "min_rating": 8.5,
+    "sort": "price"
+  }
+}
+```
+
+The rating filter uses a 0–10 scale. A connector with a 0–5 scale receives
+the equivalent value, or the next lower supported threshold when it has
+fixed steps. A requested filter is a search hint until the property or a
+seller confirms it. Check `unverified_amenities`, room-level evidence and
+each rate's own terms. Generic breakfast availability and breakfast included
+in the price are separate criteria.
+
+## Dates, prices and result limits
+
+The seven monthly-only channels are `anyplace`, `wunderflats`,
+`housinganywhere`, `uniplaces`, `spotahome`, `landing` and `blueground`.
+Their catalog entries carry `minimum_stay: "calendar_month"`. Search checks
+one calendar month from check-in, clamping to the last day of the next month
+when necessary. For example, 31 January to 28 February 2027 qualifies and
+1 March to 31 March 2027 does not. A listing's own minimum can be longer.
+Check `date_eligible` in the dated catalog response and the terms on the
+individual listing. Monthly rent stays labelled `monthly` and never serves
+as a nightly room price.
+
+Public searches through `travel` request USD directly from providers that
+accept a currency. Their schemas omit `currency` and the router ignores a
+caller-supplied override. Some sources choose a market currency or accept no
+currency argument. PriceWin Hotels uses `priceCurrency` only for the search
+limits. Always read the currency on each original quote. This request policy
+leaves the CLI currency controls, explicitly denominated calculations such
+as `BudgetEUR`, existing watches and stored bookings unchanged.
+
+For a stay of four nights, a quoted nightly rate of
+USD 60 gives `nightly_price: 60`, `total_price: 240` and
+`price_derived: "total_price"`. A quoted stay total of USD 240 gives the
+same amounts with `price_derived: "nightly_price"`. The reported
+`price_scope`, when available, distinguishes a room, a person or the whole
+party. Multiplication by nights does not establish checkout taxes, fees or
+a confirmed final total. A price with an unknown unit stays unconverted.
+
+| Search | Ordering and scope |
+| --- | --- |
+| Hotels | Use `sort` with `price`, `expensive`, `rating`, `stars`, `distance` or `recommended`. Supported upstream sorts apply before provider page limits. Other sorts can rank only the collected results. |
+| Accommodation | Discovery and room verification are separate steps. `max_candidates` limits properties checked for rooms, by default 5 and at most 8. `max_offers` limits matching offers, by default 12 and at most 40. |
+| Flights | Use `sort_by` with `cheapest`, `duration`, `departure` or `arrival`. A single return ticket and a pair of one-way tickets remain distinct products. |
+| Ground | Use `sort` with `price`, `duration`, `departure` or `arrival` for strict ordering within each direction. The default favors live prices and keeps different modes represented. At most 20 routes per direction are displayed, subject to the reply budget. `total_count` and `hidden_by_type` describe the collected routes. |
+
+A full provider page can omit cheaper or faster options. Check
+`provider_statuses` and `completeness` before describing a result as the
+best available. In particular, a full Trenitalia page covers ten departures
+from midnight and a full Swiss Transport page covers eight connections from
+08:00. These return `partial` with `reason: "page_limit"`. Eurostar calendar
+suggestions for other dates appear in `alternative_dates` and stay outside
+the requested-day ranking.
 
 ## Original identities and complete offers
 
@@ -221,9 +345,10 @@ that a remote service is reachable from every deployment.
 ## HotelsCombined and 12Go limitations
 
 `hotelscombined` resolves an unambiguous city through the site's typeahead, then
-parses rendered search-result HTML for the requested dates and two or more
-adults in one room. Displayed USD nightly rates include fees and exclude taxes;
-room terms require verification. It does not support children or multiple
+parses rendered search-result HTML for the requested stay in a single room.
+USD prices can be nightly or for the full stay. The page identifies the
+unit. Check fee and tax warnings for the specific card. Room terms require
+verification. It does not support children or multiple
 rooms. The rendering transport is selected through the free-only Gottem route
 configuration (`TRVL_HOTEL_RENDER_CONFIG` and `TRVL_HOTEL_RENDER_ROUTES`),
 which must be configured by the operator with verified account quotas. A

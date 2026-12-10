@@ -2,6 +2,8 @@ package travelmcp
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -10,9 +12,40 @@ import (
 
 	"github.com/MikkoParkkola/trvl/internal/mcpbridge"
 	"github.com/MikkoParkkola/trvl/internal/models"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 const priceWinPageSize = 50
+
+// PriceWin may return fewer rows than requested, including on the initial
+// snapshot. Advance by raw rows, before parsing, merging or local filtering.
+// A repeated page is a partial result, not evidence that pagination finished.
+type priceWinPager struct {
+	offset int
+	seen   map[[32]byte]bool
+}
+
+func (p *priceWinPager) advance(page map[string]any, key string) bool {
+	if p.seen == nil {
+		p.seen = make(map[[32]byte]bool)
+	}
+	rows := array(page[key])
+	p.offset += len(rows)
+	fresh := rows[:0]
+	for _, row := range rows {
+		raw, _ := json.Marshal(row)
+		id := sha256.Sum256(raw)
+		if p.seen[id] {
+			continue
+		}
+		p.seen[id] = true
+		fresh = append(fresh, row)
+	}
+	if len(fresh) < len(rows) {
+		page[key] = fresh
+	}
+	return len(fresh) > 0
+}
 
 func pausePoll(ctx context.Context) error {
 	t := time.NewTimer(time.Second)
@@ -68,10 +101,13 @@ func searchPriceWinHotels(ctx context.Context, c *mcpbridge.Client, req HotelReq
 	}
 	// PriceWin's budget is for the whole party and stay, not a nightly price.
 	if req.MinPrice > 0 {
-		args["priceMin"] = req.MinPrice * float64(nights*req.Rooms)
+		args["priceMin"] = req.MinPrice * float64(nights)
 	}
 	if req.MaxPrice > 0 {
-		args["priceMax"] = req.MaxPrice * float64(nights*req.Rooms)
+		args["priceMax"] = req.MaxPrice * float64(nights)
+	}
+	if codes := sources.AmenityValues("pricewin", req.Amenities); len(codes) > 0 {
+		args["amenities"] = codes
 	}
 	r, err := c.Call(ctx, "search_hotels_live", args)
 	if err != nil {
@@ -121,18 +157,27 @@ func searchPriceWinHotels(ctx context.Context, c *mcpbridge.Client, req HotelReq
 	if text(m, "status") == "failed" || text(m, "status") == "error" {
 		return results, errors.New("some PriceWin upstream sources failed; results are partial")
 	}
+	var pager priceWinPager
+	pager.advance(m, "hotels")
 	more, _ := m["hasMore"].(bool)
-	for page := 1; more && page < 20; page++ {
+	pageLimit := 20
+	if req.MaxPages > 0 {
+		pageLimit = min(req.MaxPages, pageLimit)
+	}
+	for page := 1; more && page < pageLimit; page++ {
 		if session == "" {
 			return results, errors.New("PriceWin pagination requires its session ID")
 		}
-		r, err = c.Call(ctx, "poll_search_results", map[string]any{"sessionId": session, "nights": nights, "offset": page * priceWinPageSize, "limit": priceWinPageSize})
+		r, err = c.Call(ctx, "poll_search_results", map[string]any{"sessionId": session, "nights": nights, "offset": pager.offset, "limit": priceWinPageSize})
 		if err != nil {
 			return results, err
 		}
 		next, e := priceWinPayload(r)
 		if e != nil {
 			return results, e
+		}
+		if !pager.advance(next, "hotels") {
+			return results, errors.New("PriceWin hotel pagination stalled; ranked only the received results")
 		}
 		// Direct listings may be repeated on every page. Keep them once.
 		delete(next, "opentravelResults")
@@ -149,12 +194,20 @@ func searchPriceWinHotels(ctx context.Context, c *mcpbridge.Client, req HotelReq
 		more, _ = next["hasMore"].(bool)
 	}
 	if more {
-		return results, errors.New("PriceWin pagination limit reached; results are partial")
+		return results, errors.New("PriceWin hotel pagination limit reached; ranked only the received results")
 	}
 	if failed {
 		return results, errors.New("some PriceWin upstream sources failed; results are partial")
 	}
 	return results, parseErr
+}
+
+func priceWinStay(q *models.PriceSource, m map[string]any, req HotelRequest) {
+	datedQuote(q, req)
+	if text(m, "checkIn") != "" || text(m, "checkOut") != "" {
+		q.CheckIn, q.CheckOut = text(m, "checkIn"), text(m, "checkOut")
+	}
+	completeHotelOffer(q, "entire_party", 0, q.Price)
 }
 
 func mapPriceWinHotels(m map[string]any, req HotelRequest) ([]models.HotelResult, error) {
@@ -187,8 +240,7 @@ func mapPriceWinHotels(m map[string]any, req HotelRequest) ([]models.HotelResult
 				continue
 			}
 			q := quote("pricewin", seller, text(p, "id"), link(p["url"]), amount, currency, "room_total")
-			datedQuote(&q, req)
-			q.CheckIn, q.CheckOut = text(m, "checkIn"), text(m, "checkOut")
+			priceWinStay(&q, m, req)
 			q.RateID = text(p, "rateId")
 			q.TaxesFeesIncluded = boolean(p["taxesFeesIncluded"])
 			q.Refundable = boolean(p["refundable"])
@@ -203,7 +255,8 @@ func mapPriceWinHotels(m map[string]any, req HotelRequest) ([]models.HotelResult
 			h.Sources = append(h.Sources, q)
 			h.SourceRefs = append(h.SourceRefs, q.SourceRefs...)
 			// The headline stays in the source's original currency and basis.
-			if h.Price == 0 || h.Currency == currency && amount < h.Price {
+			if h.Price == 0 || h.Currency == currency && amount < h.Price || h.Currency != req.Currency && currency == req.Currency {
+				h.NightlyPrice, h.TotalPrice, h.PriceScope, h.PriceDerived = q.NightlyPrice, q.TotalPrice, q.PriceScope, q.PriceDerived
 				h.Price = amount
 				h.Currency = currency
 				h.BookingURL = q.BookingURL
@@ -229,15 +282,15 @@ func mapPriceWinHotels(m map[string]any, req HotelRequest) ([]models.HotelResult
 				continue
 			}
 			q := quote("pricewin", "OpenTravel", id, "", number(row["totalForStay"]), text(row, "currency"), "room_total")
-			datedQuote(&q, req)
-			q.CheckIn, q.CheckOut = text(m, "checkIn"), text(m, "checkOut")
+			priceWinStay(&q, m, req)
 			q.SourceRefs = []models.SourceRef{sourceRef("pricewin", "opentravel", id, "")}
 			if text(row, "priceType") == "indicative" || key == "opentravelIndicativeResults" {
 				q.Provenance = models.PriceEstimated
 				q.Warnings = []string{"indicative_not_verified_availability"}
 			}
 			hotels = append(hotels, models.HotelResult{Name: text(row, "name"), HotelID: id, Address: text(row, "address"), ImageURL: link(row["mainImageUrl"]),
-				Price: q.Price, Currency: q.Currency, PriceBasis: q.PriceBasis, HeadlineProvider: "pricewin", PriceProvenance: q.Provenance, Sources: []models.PriceSource{q}, SourceRefs: q.SourceRefs, PriceWarnings: q.Warnings})
+				Price: q.Price, Currency: q.Currency, PriceBasis: q.PriceBasis, HeadlineProvider: "pricewin",
+				NightlyPrice: q.NightlyPrice, TotalPrice: q.TotalPrice, PriceScope: q.PriceScope, PriceDerived: q.PriceDerived, PriceProvenance: q.Provenance, Sources: []models.PriceSource{q}, SourceRefs: q.SourceRefs, PriceWarnings: q.Warnings})
 		}
 	}
 	if len(rows) > 0 && len(hotels) == 0 {
@@ -297,8 +350,13 @@ func searchPriceWinFlights(ctx context.Context, c *mcpbridge.Client, req FlightR
 		return flights, errors.New("some PriceWin flight sources failed")
 	}
 	total := int(number(m["totalOutbound"]))
-	for offset := priceWinPageSize; offset < total && offset < 1000; offset += priceWinPageSize {
-		r, err = c.Call(ctx, "poll_flight_results", map[string]any{"sessionId": session, "offset": offset, "limit": priceWinPageSize})
+	var pager priceWinPager
+	pager.advance(m, "outboundFlights")
+	for page := 1; pager.offset < total && page < 20; page++ {
+		if session == "" {
+			return flights, errors.New("PriceWin flight pagination requires its session ID")
+		}
+		r, err = c.Call(ctx, "poll_flight_results", map[string]any{"sessionId": session, "offset": pager.offset, "limit": priceWinPageSize})
 		if err != nil {
 			return flights, err
 		}
@@ -306,6 +364,10 @@ func searchPriceWinFlights(ctx context.Context, c *mcpbridge.Client, req FlightR
 		if e != nil {
 			return flights, e
 		}
+		if !pager.advance(next, "outboundFlights") {
+			return flights, errors.New("PriceWin flight pagination stalled; ranked only the received results")
+		}
+		total = max(total, int(number(next["totalOutbound"])))
 		items, e := mapPriceWinFlights(next, req)
 		if e != nil {
 			parseErr = e
@@ -316,8 +378,8 @@ func searchPriceWinFlights(ctx context.Context, c *mcpbridge.Client, req FlightR
 			return flights, errors.New("PriceWin flight pagination returned an incomplete page")
 		}
 	}
-	if total > 1000 {
-		return flights, errors.New("PriceWin flight pagination limit reached")
+	if pager.offset < total {
+		return flights, errors.New("PriceWin flight pagination limit reached; ranked only the received results")
 	}
 	if failed {
 		return flights, errors.New("some PriceWin flight sources failed")
@@ -348,15 +410,18 @@ func mapPriceWinFlights(m map[string]any, req FlightRequest) ([]models.FlightRes
 			leg := object(v)
 			f.Legs = append(f.Legs, models.FlightLeg{DepartureAirport: models.AirportInfo{Code: text(leg, "departureAirport")}, ArrivalAirport: models.AirportInfo{Code: text(leg, "arrivalAirport")},
 				DepartureTime: dateTime(text(leg, "departureDate"), text(leg, "departureTime")), ArrivalTime: dateTime(text(leg, "arrivalDate"), text(leg, "arrivalTime")),
-				FlightNumber: text(leg, "flightNumber"), Airline: text(leg, "airline"), Duration: int(number(leg["duration"]))})
+				FlightNumber: text(leg, "flightNumber"), Airline: text(leg, "airline"), AirlineCode: flightAirlineCode(text(leg, "airlineCode"), text(leg, "flightNumber")), Duration: int(number(leg["duration"]))})
 		}
 		if len(f.Legs) == 0 {
 			dep, arr := object(row["departure"]), object(row["arrival"])
 			f.Legs = []models.FlightLeg{{DepartureAirport: models.AirportInfo{Code: text(dep, "airport"), Name: text(dep, "city")}, ArrivalAirport: models.AirportInfo{Code: text(arr, "airport"), Name: text(arr, "city")},
-				DepartureTime: dateTime(text(dep, "date"), text(dep, "time")), ArrivalTime: dateTime(text(arr, "date"), text(arr, "time")), Airline: text(row, "airline"), AirlineCode: text(row, "airlineCode"), FlightNumber: text(row, "flightNumber"), Duration: f.Duration}}
+				DepartureTime: dateTime(text(dep, "date"), text(dep, "time")), ArrivalTime: dateTime(text(arr, "date"), text(arr, "time")), Airline: text(row, "airline"), FlightNumber: text(row, "flightNumber"), Duration: f.Duration}}
 			if f.Stops > 0 {
 				f.Warnings = append(f.Warnings, "intermediate_segments_not_supplied")
 			}
+		}
+		if len(f.Legs) == 1 && f.Legs[0].AirlineCode == "" {
+			f.Legs[0].AirlineCode = flightAirlineCode(text(row, "airlineCode"), f.Legs[0].FlightNumber)
 		}
 		if f.Legs[0].DepartureAirport.Code == "" || f.Legs[len(f.Legs)-1].ArrivalAirport.Code == "" {
 			continue

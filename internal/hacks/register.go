@@ -48,6 +48,7 @@ func detectorInputFromGround(req ground.HackComposeRequest) DetectorInput {
 		Date:                        req.Date,
 		Currency:                    req.Currency,
 		NaivePrice:                  req.NaivePrice,
+		Passengers:                  max(1, req.Passengers),
 		GroundProviders:             req.Providers,
 		GroundExcludeProviders:      req.ExcludeProviders,
 		NoCache:                     req.NoCache,

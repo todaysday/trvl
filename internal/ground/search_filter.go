@@ -82,12 +82,21 @@ type groundRouteKey struct {
 	offer         string
 }
 
+func groundWithinBudget(r models.GroundRoute, maxPrice float64) bool {
+	return r.PriceProvenance != models.PriceUnavailable && r.ComparablePrice > 0 && r.ComparablePrice <= maxPrice
+}
+
 func filterGroundRoutes(routes []models.GroundRoute, opts SearchOptions) []models.GroundRoute {
 	filtered := routes[:0]
 	seen := make(map[groundRouteKey]struct{}, len(routes))
 	hasTypeFilter := opts.Type != ""
 
 	for _, route := range routes {
+		switch strings.ToLower(route.Type) {
+		case "fly", "flight", "avia", "plane":
+			// Rome2Rio discovery can also return a standalone flight.
+			continue
+		}
 		if !shouldKeepGroundRoute(route) {
 			continue
 		}
@@ -101,8 +110,7 @@ func filterGroundRoutes(routes []models.GroundRoute, opts SearchOptions) []model
 		// A budget is checked in the comparison currency. A route the budget
 		// cannot be checked against (no fare, or a fare that could not be
 		// converted) is dropped rather than assumed to fit.
-		if opts.MaxPrice > 0 && (route.PriceProvenance == models.PriceUnavailable ||
-			route.ComparablePrice <= 0 || route.ComparablePrice > opts.MaxPrice) {
+		if opts.MaxPrice > 0 && !groundWithinBudget(route, opts.MaxPrice) {
 			continue
 		}
 		if hasTypeFilter && !strings.EqualFold(route.Type, opts.Type) {
@@ -379,6 +387,10 @@ func normalizeGroundCurrencies(ctx context.Context, routes []models.GroundRoute,
 			continue
 		}
 		cU := strings.ToUpper(strings.TrimSpace(r.Currency))
+		if cU == "" {
+			r.ComparablePrice = 0
+			continue
+		}
 		if cU == tU {
 			r.ComparablePrice = r.Price // already in target
 			continue
@@ -476,4 +488,49 @@ func sortGroundRoutes(routes []models.GroundRoute) {
 		}
 		return false
 	})
+}
+
+// Keep one minimum per source and neighbouring date. A calendar response
+// may contain many timetable rows priced at the same daily minimum.
+func splitGroundDates(rows []models.GroundRoute, date string, maxPrice float64, statuses []models.ProviderStatus) ([]models.GroundRoute, []models.GroundDateFare) {
+	out := rows[:0]
+	byDay := make(map[[3]string]int)
+	var alternatives []models.GroundDateFare
+	other := map[string]int{}
+	for _, r := range rows {
+		if r.FareDate == "" || r.FareDate == date {
+			out = append(out, r)
+			continue
+		}
+		other[r.Provider]++
+		if r.Price <= 0 || (maxPrice > 0 && !groundWithinBudget(r, maxPrice)) {
+			continue
+		}
+		key := [3]string{r.FareDate, r.Provider, r.Currency}
+		fare := models.GroundDateFare{Provider: r.Provider, Date: r.FareDate, Price: r.Price, Currency: r.Currency, BookingURL: r.BookingURL}
+		if idx, ok := byDay[key]; ok {
+			if fare.Price < alternatives[idx].Price {
+				alternatives[idx] = fare
+			}
+			continue
+		}
+		byDay[key] = len(alternatives)
+		alternatives = append(alternatives, fare)
+	}
+	for i := range statuses {
+		st := &statuses[i]
+		if n := other[st.ID]; n > 0 {
+			st.Results = max(0, st.Results-n)
+			if st.Results == 0 && st.Status == models.StatusOK {
+				st.Status = models.StatusCheckedNoHit
+			}
+		}
+	}
+	sort.Slice(alternatives, func(i, j int) bool {
+		if alternatives[i].Date != alternatives[j].Date {
+			return alternatives[i].Date < alternatives[j].Date
+		}
+		return alternatives[i].Provider < alternatives[j].Provider
+	})
+	return out, alternatives
 }

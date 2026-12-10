@@ -1,8 +1,11 @@
 package models
 
 import (
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 const (
@@ -68,45 +71,51 @@ type AccommodationNeed struct {
 // AccommodationNeed. Final ranking should use this type rather than raw
 // property-level lead-in prices.
 type AccommodationOffer struct {
-	PropertyName             string               `json:"property_name,omitempty"`
-	PropertyID               string               `json:"property_id,omitempty"`
-	OfferID                  string               `json:"offer_id,omitempty"`
-	AccommodationType        string               `json:"accommodation_type,omitempty"`
-	RoomName                 string               `json:"room_name,omitempty"`
-	Provider                 string               `json:"provider,omitempty"`
-	ProviderURL              string               `json:"provider_url,omitempty"`
-	OccupancyAdults          int                  `json:"occupancy_adults,omitempty"`
-	OccupancyChildren        []int                `json:"occupancy_children,omitempty"`
-	Rooms                    int                  `json:"rooms,omitempty"`
-	Bedrooms                 int                  `json:"bedrooms,omitempty"`
-	Bathrooms                int                  `json:"bathrooms,omitempty"`
-	Beds                     int                  `json:"beds,omitempty"`
-	Amenities                []string             `json:"amenities,omitempty"`
-	OccupancyMatched         bool                 `json:"occupancy_matched"`
-	CriteriaMatched          bool                 `json:"criteria_matched"`
-	BookingReadyStatus       bool                 `json:"booking_ready"`
-	FinalTripCostReadyStatus bool                 `json:"final_trip_cost_ready"`
-	MissingCriteria          []string             `json:"missing_criteria,omitempty"`
-	UnknownCriteria          []string             `json:"unknown_criteria,omitempty"`
-	NightlyPrice             float64              `json:"nightly_price,omitempty"`
-	TotalPrice               float64              `json:"total_price,omitempty"`
-	TaxesAndFees             float64              `json:"taxes_and_fees,omitempty"`
-	TaxesFeesIncluded        *bool                `json:"taxes_fees_included,omitempty"`
-	Currency                 string               `json:"currency,omitempty"`
-	PriceBasis               string               `json:"price_basis,omitempty"`
-	PriceConfidence          string               `json:"price_confidence,omitempty"`
-	CheckedAt                time.Time            `json:"checked_at,omitempty"`
-	ExpiresAt                time.Time            `json:"expires_at,omitempty"`
-	Freshness                string               `json:"freshness,omitempty"`
-	CancellationPolicy       string               `json:"cancellation_policy,omitempty"`
-	Refundable               *bool                `json:"refundable,omitempty"`
-	FreeCancellation         *bool                `json:"free_cancellation,omitempty"`
-	BookingOrderHint         string               `json:"booking_order_hint,omitempty"`
-	Board                    string               `json:"board,omitempty"`
-	BreakfastIncluded        *bool                `json:"breakfast_included,omitempty"`
-	InventoryCompleteness    string               `json:"inventory_completeness,omitempty"`
-	InventoryOptions         []RoomInventoryQuote `json:"inventory_options,omitempty"`
-	Warnings                 []string             `json:"warnings,omitempty"`
+	Source                   string   `json:"source,omitempty"`
+	RateID                   string   `json:"rate_id,omitempty"`
+	PropertyName             string   `json:"property_name,omitempty"`
+	PropertyID               string   `json:"property_id,omitempty"`
+	OfferID                  string   `json:"offer_id,omitempty"`
+	AccommodationType        string   `json:"accommodation_type,omitempty"`
+	RoomName                 string   `json:"room_name,omitempty"`
+	Provider                 string   `json:"provider,omitempty"`
+	ProviderURL              string   `json:"provider_url,omitempty"`
+	OccupancyAdults          int      `json:"occupancy_adults,omitempty"`
+	OccupancyChildren        []int    `json:"occupancy_children,omitempty"`
+	Rooms                    int      `json:"rooms,omitempty"`
+	Bedrooms                 int      `json:"bedrooms,omitempty"`
+	Bathrooms                int      `json:"bathrooms,omitempty"`
+	Beds                     int      `json:"beds,omitempty"`
+	Amenities                []string `json:"amenities,omitempty"`
+	OccupancyMatched         bool     `json:"occupancy_matched"`
+	CriteriaMatched          bool     `json:"criteria_matched"`
+	BookingReadyStatus       bool     `json:"booking_ready"`
+	FinalTripCostReadyStatus bool     `json:"final_trip_cost_ready"`
+	MissingCriteria          []string `json:"missing_criteria,omitempty"`
+	UnknownCriteria          []string `json:"unknown_criteria,omitempty"`
+	// LeadInPrice is an advertised amount without a verified night/stay unit.
+	LeadInPrice           float64              `json:"lead_in_price,omitempty"`
+	NightlyPrice          float64              `json:"nightly_price,omitempty"`
+	TotalPrice            float64              `json:"total_price,omitempty"`
+	PriceScope            string               `json:"price_scope,omitempty"`
+	PriceDerived          string               `json:"price_derived,omitempty"`
+	TaxesAndFees          float64              `json:"taxes_and_fees,omitempty"`
+	TaxesFeesIncluded     *bool                `json:"taxes_fees_included,omitempty"`
+	Currency              string               `json:"currency,omitempty"`
+	PriceBasis            string               `json:"price_basis,omitempty"`
+	PriceConfidence       string               `json:"price_confidence,omitempty"`
+	CheckedAt             time.Time            `json:"checked_at,omitempty"`
+	ExpiresAt             time.Time            `json:"expires_at,omitempty"`
+	Freshness             string               `json:"freshness,omitempty"`
+	CancellationPolicy    string               `json:"cancellation_policy,omitempty"`
+	Refundable            *bool                `json:"refundable,omitempty"`
+	FreeCancellation      *bool                `json:"free_cancellation,omitempty"`
+	BookingOrderHint      string               `json:"booking_order_hint,omitempty"`
+	Board                 string               `json:"board,omitempty"`
+	BreakfastIncluded     *bool                `json:"breakfast_included,omitempty"`
+	InventoryCompleteness string               `json:"inventory_completeness,omitempty"`
+	InventoryOptions      []RoomInventoryQuote `json:"inventory_options,omitempty"`
+	Warnings              []string             `json:"warnings,omitempty"`
 }
 
 // RoomInventoryQuote is a provider/OTA rate option for a specific canonical
@@ -117,14 +126,18 @@ type RoomInventoryQuote struct {
 	Provider string `json:"provider,omitempty"`
 	// Source is the trvl provider that fetched this quote; Provider is the
 	// seller. It remains attached to each rate when room inventory is merged.
-	Source             string    `json:"source,omitempty"`
-	ProviderRoomName   string    `json:"provider_room_name,omitempty"`
-	ProviderRateName   string    `json:"provider_rate_name,omitempty"`
-	ProviderURL        string    `json:"provider_url,omitempty"`
-	RateID             string    `json:"rate_id,omitempty"`
-	MatchConfidence    string    `json:"match_confidence,omitempty"`
+	Source           string `json:"source,omitempty"`
+	ProviderRoomName string `json:"provider_room_name,omitempty"`
+	ProviderRateName string `json:"provider_rate_name,omitempty"`
+	ProviderURL      string `json:"provider_url,omitempty"`
+	RateID           string `json:"rate_id,omitempty"`
+	MatchConfidence  string `json:"match_confidence,omitempty"`
+	// LeadInPrice is an advertised amount without a verified night/stay unit.
+	LeadInPrice        float64   `json:"lead_in_price,omitempty"`
 	NightlyPrice       float64   `json:"nightly_price,omitempty"`
 	TotalPrice         float64   `json:"total_price,omitempty"`
+	PriceScope         string    `json:"price_scope,omitempty"`
+	PriceDerived       string    `json:"price_derived,omitempty"`
 	TaxesAndFees       float64   `json:"taxes_and_fees,omitempty"`
 	TaxesFeesIncluded  *bool     `json:"taxes_fees_included,omitempty"`
 	Currency           string    `json:"currency,omitempty"`
@@ -210,22 +223,27 @@ func EvaluateAccommodationOffer(need AccommodationNeed, offer AccommodationOffer
 		case offer.OccupancyAdults == 0:
 			unknown = appendUniqueString(unknown, "occupancy")
 			occupancyMatched = false
-		case offer.OccupancyAdults < need.Adults:
+		// These fields describe the priced party, not room capacity.
+		case offer.OccupancyAdults != need.Adults:
 			missing = appendUniqueString(missing, "occupancy")
 			occupancyMatched = false
 		}
 	}
-	if len(need.ChildrenAges) > 0 {
-		if len(offer.OccupancyChildren) == 0 {
+	if len(need.ChildrenAges) > 0 || need.Adults > 0 && len(offer.OccupancyChildren) > 0 {
+		want, have := slices.Clone(need.ChildrenAges), slices.Clone(offer.OccupancyChildren)
+		slices.Sort(want)
+		slices.Sort(have)
+		if len(have) == 0 {
 			unknown = appendUniqueString(unknown, "occupancy")
 			occupancyMatched = false
-		} else if len(offer.OccupancyChildren) < len(need.ChildrenAges) {
+		} else if !slices.Equal(have, want) {
 			missing = appendUniqueString(missing, "occupancy")
 			occupancyMatched = false
 		}
 	}
-	if need.Rooms > 0 && offer.Rooms > 0 && offer.Rooms < need.Rooms {
+	if need.Rooms > 0 && offer.Rooms > 0 && offer.Rooms != need.Rooms {
 		missing = appendUniqueString(missing, "rooms")
+		occupancyMatched = false
 	}
 	if need.Rooms > 0 && offer.Rooms == 0 && needsWholeUnitEvidence(need.AccommodationType) {
 		unknown = appendUniqueString(unknown, "rooms")
@@ -290,8 +308,23 @@ func EvaluateAccommodationOffer(need AccommodationNeed, offer AccommodationOffer
 			missing = appendUniqueString(missing, "currency")
 		}
 	}
-	if need.MaxTotalPrice > 0 && offer.TotalPrice > 0 && offer.TotalPrice > need.MaxTotalPrice {
-		missing = appendUniqueString(missing, "budget")
+	if need.MaxTotalPrice > 0 && (need.Currency == "" || strings.EqualFold(offer.Currency, need.Currency)) {
+		cost := offer.TotalPrice
+		switch offer.PriceScope {
+		case "per_room":
+			cost *= float64(max(1, need.Rooms))
+		case "per_person":
+			if len(need.ChildrenAges) > 0 {
+				cost = 0
+			} else {
+				cost *= float64(max(1, need.Adults))
+			}
+		}
+		if cost <= 0 {
+			unknown = appendUniqueString(unknown, "budget")
+		} else if cost > need.MaxTotalPrice {
+			missing = appendUniqueString(missing, "budget")
+		}
 	}
 
 	// Multi-provider-mixed means some sources gave room-level inventory and
@@ -342,7 +375,11 @@ func (o AccommodationOffer) FinalTripCostReady() bool {
 	if !o.BookingReady() {
 		return false
 	}
-	if o.TotalPrice <= 0 {
+	// A nightly estimate multiplied by nights is useful for screening. It
+	// cannot establish a provider-confirmed final stay total for the party.
+	if o.TotalPrice <= 0 || o.PriceDerived == "total_price" ||
+		o.PriceScope == "per_room" && o.Rooms > 1 ||
+		o.PriceScope == "per_person" && (o.OccupancyAdults != 1 || len(o.OccupancyChildren) > 0) {
 		return false
 	}
 	return o.TaxesFeesIncluded != nil
@@ -455,7 +492,8 @@ func offerHasAmenity(amenities []string, required string) bool {
 		return false
 	}
 	for _, amenity := range amenities {
-		if normalizeAmenity(amenity) == required {
+		got := normalizeAmenity(amenity)
+		if got == required || got == "free "+required && (required == "wifi" || required == "parking" || required == "breakfast" || required == "airport shuttle") {
 			return true
 		}
 	}
@@ -486,19 +524,14 @@ func normalizeAmenityList(values []string) []string {
 }
 
 func normalizeAmenity(value string) string {
-	value = strings.ToLower(strings.TrimSpace(value))
-	value = strings.ReplaceAll(value, "-", " ")
-	value = strings.ReplaceAll(value, "_", " ")
-	value = strings.Join(strings.Fields(value), " ")
-	switch value {
-	case "free wifi", "free wi fi", "wi fi", "wireless internet":
-		return "wifi"
-	case "washer", "washing machine":
+	key := sources.CanonicalAmenity(value)
+	switch key {
+	case "washer":
 		return "washing machine"
-	case "work desk", "dedicated workspace":
+	case "dedicated_workspace":
 		return "workspace"
 	default:
-		return value
+		return strings.ReplaceAll(key, "_", " ")
 	}
 }
 

@@ -11,12 +11,12 @@ import (
 // canonical "overlapping round-trip" outcome plus all derived savings.
 func canonicalWindows() (VisitWindow, VisitWindow) {
 	w1 := VisitWindow{
-		DepartDate:     "2026-06-01",
-		ReturnDate:     "2026-06-05",
-		LegFromAToB:    180,
-		LegFromBToA:    180,
-		RoundTripFromA: 280, // long-stay round-trip is cheap
-		RoundTripFromB: 260,
+		DepartDate:          "2026-06-01",
+		ReturnDate:          "2026-06-05",
+		LegFromAToB:         180,
+		LegFromBToA:         180,
+		RoundTripFromA:      280,
+		OuterRoundTripFromA: 260,
 	}
 	w2 := VisitWindow{
 		DepartDate:     "2026-06-15",
@@ -56,7 +56,7 @@ func TestEnumeratePairings_AllVariantsReturnedWhenPriced(t *testing.T) {
 
 func TestEnumeratePairings_SkipsWhenWindowUnpriced(t *testing.T) {
 	w1, w2 := canonicalWindows()
-	w2.LegFromAToB = 0 // unpriced
+	w2.LegFromAToB, w2.RoundTripFromA = 0, 0 // no complete price for visit two
 	if got := EnumeratePairings(w1, w2); got != nil {
 		t.Errorf("expected nil when window unpriced, got %v", got)
 	}

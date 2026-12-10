@@ -14,6 +14,7 @@ import (
 	"fmt"
 
 	"github.com/MikkoParkkola/trvl/internal/hacks"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 func handleOptimizeNestedRT(ctx context.Context, args map[string]any, _ ElicitFunc, _ SamplingFunc, _ ProgressFunc) ([]ContentBlock, interface{}, error) {
@@ -42,20 +43,22 @@ func optimizeNestedRT(ctx context.Context, args map[string]any, price hacks.LegP
 		return nil, nil, err
 	}
 
+	ctx = sources.WithUSDQuotes(ctx)
 	ranked := hacks.PlanNestedRT(ctx, origin, dest, w1d, w1r, w2d, w2r, price, 3)
 	if len(ranked) == 0 {
 		return nil, nil, fmt.Errorf("could not price both visit windows for %s<->%s", origin, dest)
 	}
-	out := nestedRTResult{Origin: origin, Dest: dest, Pairings: ranked}
+	out := nestedRTResult{Origin: origin, Dest: dest, Currency: sources.RequestUSD}
 	for _, p := range ranked {
+		out.Pairings = append(out.Pairings, nestedQuote{Kind: p.Kind, Cost: p.Cost, Savings: p.SavingsEUR, SavingsPct: p.SavingsPct, Reason: p.Reason, LegBreakdown: p.LegBreakdown})
 		if p.SavingsEUR > out.BestSave {
 			out.BestSave = p.SavingsEUR
 		}
 	}
 
-	summary := fmt.Sprintf("Best plan for two %s<->%s visits: %s at %.0f", origin, dest, ranked[0].Kind, ranked[0].Cost)
+	summary := fmt.Sprintf("Best plan for two %s<->%s visits: %s at USD %.0f", origin, dest, ranked[0].Kind, ranked[0].Cost)
 	if out.BestSave > 0 {
-		summary += fmt.Sprintf(" (saves %.0f vs two separate round-trips)", out.BestSave)
+		summary += fmt.Sprintf(" (saves USD %.0f vs two separate round-trips)", out.BestSave)
 	} else {
 		summary += " (no saving vs two separate round-trips)"
 	}
@@ -66,12 +69,23 @@ func optimizeNestedRT(ctx context.Context, args map[string]any, price hacks.LegP
 	return blocks, out, nil
 }
 
+// Keep the ranker's legacy internal savings field out of the USD wire format.
+type nestedQuote struct {
+	Kind         hacks.PairingKind
+	Cost         float64
+	Savings      float64
+	SavingsPct   float64
+	Reason       string
+	LegBreakdown map[string]float64
+}
+
 // nestedRTResult is the structured output of optimize_nested_rt.
 type nestedRTResult struct {
-	Origin   string                `json:"origin"`
-	Dest     string                `json:"destination"`
-	Pairings []hacks.PairingResult `json:"pairings"`
-	BestSave float64               `json:"best_savings_eur"`
+	Origin   string        `json:"origin"`
+	Dest     string        `json:"destination"`
+	Currency string        `json:"currency"`
+	Pairings []nestedQuote `json:"pairings"`
+	BestSave float64       `json:"best_savings"`
 }
 
 func nestedRTTool() ToolDef {

@@ -3,16 +3,18 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
 )
 
 func TestReviewsCmd_UseLine(t *testing.T) {
-	if reviewsCmd.Use != "reviews <hotel_id>" {
-		t.Errorf("reviews Use = %q, want %q", reviewsCmd.Use, "reviews <hotel_id>")
+	if reviewsCmd.Use != "reviews [source_id]" {
+		t.Errorf("reviews Use = %q, want %q", reviewsCmd.Use, "reviews [source_id]")
 	}
 }
 
 func TestReviewsCmd_ArgsIsExactOne(t *testing.T) {
-	// reviewsCmd uses cobra.ExactArgs(1); verify by testing the Args validator.
+	// Without reference flags, exactly one positional ID is required.
 	if reviewsCmd.Args == nil {
 		t.Fatal("reviews Args validator is nil")
 	}
@@ -50,8 +52,32 @@ func TestReviewsCmd_Flags(t *testing.T) {
 
 func TestRoomsCmd_UseLine(t *testing.T) {
 	cmd := roomsCmd()
-	if cmd.Use != "rooms <hotel_name_or_id>" {
-		t.Errorf("rooms Use = %q, want %q", cmd.Use, "rooms <hotel_name_or_id>")
+	if cmd.Use != "rooms [hotel_name_or_id]" {
+		t.Errorf("rooms Use = %q, want %q", cmd.Use, "rooms [hotel_name_or_id]")
+	}
+}
+
+func TestSourceDetailAlternativeArgs(t *testing.T) {
+	for _, cmd := range []*cobra.Command{reviewsCmd, roomsCmd()} {
+		for name, value := range map[string]string{"source-id": "123", "url": "https://example.test/123", "source-ref": `{"source":"openbnb","id":"123"}`} {
+			t.Run(cmd.Name()+"/"+name, func(t *testing.T) {
+				f := cmd.Flags().Lookup(name)
+				if f == nil {
+					t.Fatalf("missing --%s", name)
+				}
+				old := f.Value.String()
+				t.Cleanup(func() { _ = f.Value.Set(old) })
+				if err := f.Value.Set(value); err != nil {
+					t.Fatal(err)
+				}
+				if err := cmd.Args(cmd, nil); err != nil {
+					t.Errorf("--%s rejected in place of a positional ID: %v", name, err)
+				}
+				if err := cmd.Args(cmd, []string{"a", "b"}); err == nil {
+					t.Error("accepted multiple positional arguments with reference flags")
+				}
+			})
+		}
 	}
 }
 

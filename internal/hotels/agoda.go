@@ -236,6 +236,30 @@ func SearchAgoda(ctx context.Context, location string, opts HotelSearchOptions) 
 		return nil, fmt.Errorf("agoda: empty location")
 	}
 
+	// Share only the raw city page. MinRating and MaxPrice are applied
+	// separately on each parse, so a filtered list cannot hide a detail rate.
+	if cache := hotelCache(ctx); cache != nil {
+		wire := HotelSearchOptions{
+			CheckIn: opts.CheckIn, CheckOut: opts.CheckOut, Guests: opts.Guests,
+			Rooms: max(1, opts.Rooms), ChildrenAges: opts.ChildrenAges, Currency: opts.Currency,
+			MaxPages: 1, // this adapter sends one page
+		}
+		resp, err := cachedHotelLookup(ctx, &cache.agoda, hotelSearchKey(location, wire), func() (*agodaSearchResponse, error) {
+			return agodaCityPage(ctx, location, opts)
+		})
+		if err != nil {
+			return nil, err
+		}
+		return parseAgodaSearch(resp, opts), nil
+	}
+	resp, err := agodaCityPage(ctx, location, opts)
+	if err != nil {
+		return nil, err
+	}
+	return parseAgodaSearch(resp, opts), nil
+}
+
+func agodaCityPage(ctx context.Context, location string, opts HotelSearchOptions) (*agodaSearchResponse, error) {
 	cityID, err := resolveAgodaCityID(ctx, location)
 	if err != nil {
 		return nil, fmt.Errorf("agoda: resolve city: %w", err)
@@ -246,7 +270,7 @@ func SearchAgoda(ctx context.Context, location string, opts HotelSearchOptions) 
 		return nil, fmt.Errorf("agoda: search: %w", err)
 	}
 
-	return parseAgodaSearch(resp, opts), nil
+	return resp, nil
 }
 
 // resolveAgodaCityID maps a free-text location to Agoda's numeric cityId. The
@@ -417,13 +441,7 @@ func buildAgodaSearchBody(cityID int, opts HotelSearchOptions) ([]byte, error) {
 	}
 	los := agodaNights(checkIn, checkOut)
 
-	adults := opts.Guests
-	if opts.Rooms > 0 && opts.Guests == 0 {
-		adults = 2 * opts.Rooms
-	}
-	if adults <= 0 {
-		adults = 2
-	}
+	adults := hotelAdults(opts)
 	rooms := opts.Rooms
 	if rooms <= 0 {
 		rooms = 1

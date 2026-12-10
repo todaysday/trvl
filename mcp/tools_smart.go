@@ -19,16 +19,12 @@ func travelTool() ToolDef {
 	return ToolDef{
 		Name:  "travel",
 		Title: "Travel Smart Router",
-		Description: "Primary trvl MCP tool. Route natural-language or structured travel requests " +
-			"to the right capability while keeping the advertised tool list compact. Use query for " +
-			"plain-language requests, intent for a family such as flights, hotels, cars, ground, trip, " +
-			"watches, preferences, or providers, and params for the target tool arguments. Exact " +
-			"legacy tool names such as search_flights, search_accommodations, search_hotels, search_ground, watch_price, " +
-			"update_preferences, or configure_provider are accepted as intent values and remain " +
-			"legacy-compatible capabilities. Params for the two main searches: search_flights needs " +
-			"destination and departure_date (YYYY-MM-DD), origin optional (IATA code or known city); " +
-			"search_ground needs from, to and date (YYYY-MM-DD). For any other tool's exact params, " +
-			"call with that intent and action describe. " + untrustedTextGuidance,
+		Description: "Primary trvl MCP tool. Use query for natural language or intent with params for a structured request. " +
+			"Intents include flights, hotels, ground, cars, trip, watches, preferences, providers and exact legacy tool names. " +
+			"Use search_accommodations for room offers or search_hotels for discovery. Searches request USD where supported. Check each quote currency. " +
+			"search_flights needs destination and departure_date (YYYY-MM-DD), origin optional (IATA code or known city). " +
+			"search_ground needs from, to and date (YYYY-MM-DD). Use action describe with an intent for its parameters. " +
+			"Use list_sources for channels, list_filters for shared parameters and list_amenities for lodging filters by source. " + untrustedTextGuidance,
 		InputSchema: InputSchema{
 			Type: "object",
 			Properties: map[string]Property{
@@ -375,6 +371,10 @@ func (s *Server) handleTravel(ctx context.Context, args map[string]any, elicit E
 			DispatchedTo: target,
 			Result:       map[string]any{"input_schema": def.InputSchema},
 		}, nil
+	}
+	// The legacy search currency is ignored before validation and echoing.
+	if requestsProviderPrices(target) {
+		delete(params, "currency")
 	}
 	renamed := applyParamAliases(target, def, params)
 	var unrecognized []string

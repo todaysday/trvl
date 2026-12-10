@@ -37,6 +37,7 @@ func flightsCmd() *cobra.Command {
 		format         string
 		targetCurrency string
 		compareCabins  bool
+		firstResult    bool
 		explain        bool
 		award          bool
 		noGeo          bool
@@ -175,6 +176,7 @@ Examples:
 				Adults:     adults,
 				Stealth:    stealth,
 				MaxPrice:   maxPrice,
+				Currency:   strings.ToUpper(strings.TrimSpace(targetCurrency)),
 			}
 			opts.SuppressedHacks = prefs.SuppressedHacks
 
@@ -201,6 +203,12 @@ Examples:
 				}
 				result, err = flights.SearchLowCostCarrier(cmd.Context(), strings.ToLower(strings.TrimSpace(provider)), origins[0], destinations[0], date, opts)
 			case "", "default", "google", "google_flights", "kiwi":
+				switch strings.ToLower(strings.TrimSpace(provider)) {
+				case "google", "google_flights":
+					opts.Sources = []string{"google_flights"}
+				case "kiwi":
+					opts.Sources = []string{"kiwi"}
+				}
 				if len(origins) > 1 || len(destinations) > 1 {
 					result, err = flights.SearchMultiAirport(cmd.Context(), origins, destinations, date, opts)
 				} else {
@@ -227,6 +235,13 @@ Examples:
 			// BudgetFlightMax fallback so a stored preference never overrides an
 			// explicit flag.
 			flights.ApplySharedFlightPolicy(result, prefs, cmd.Flags().Changed("max-price"))
+			if result != nil && result.Success {
+				flights.SortFlightResults(result.Flights, opts.SortBy, opts.Currency)
+				if firstResult {
+					result.Flights = flights.FirstPricedResult(result.Flights)
+					result.Count = len(result.Flights)
+				}
+			}
 
 			// MIK-6229/6234: log the search and compute price-position + all
 			// call-free savings via the shared pricefeed (single source shared
@@ -333,6 +348,7 @@ Examples:
 	cmd.Flags().StringVar(&returnDate, "return", "", "Return date for round-trip (YYYY-MM-DD)")
 	cmd.Flags().StringVar(&cabin, "cabin", "economy", "Cabin class: economy, premium_economy, business, first")
 	cmd.Flags().StringVar(&maxStops, "stops", "any", "Max stops: any, nonstop, one_stop, two_plus")
+	cmd.Flags().BoolVar(&firstResult, "first", false, "Show only the first priced flight after filtering and sorting")
 	cmd.Flags().StringVar(&sortBy, "sort", "", "Sort by: cheapest, duration, departure, arrival")
 	cmd.Flags().StringSliceVar(&airlines, "airline", nil, "Filter by airline IATA code (repeatable)")
 	cmd.Flags().IntVar(&adults, "adults", 1, "Number of adult passengers")
@@ -386,7 +402,7 @@ func printFlightsTable(ctx context.Context, origin, destination, targetCurrency 
 	printPartialNote(partialNote)
 
 	// Convert prices if --currency specified and differs from API currency.
-	if targetCurrency != "" && len(result.Flights) > 0 && result.Flights[0].Currency != targetCurrency {
+	if targetCurrency != "" {
 		for i := range result.Flights {
 			if result.Flights[i].Price > 0 && result.Flights[i].Currency != targetCurrency {
 				converted, cur := destinations.ConvertCurrency(ctx, result.Flights[i].Price, result.Flights[i].Currency, targetCurrency)
@@ -457,8 +473,10 @@ func printFlightsTable(ctx context.Context, origin, destination, targetCurrency 
 	var rows [][]string
 	var prices priceScale
 
-	for _, f := range result.Flights {
-		prices = prices.With(f.Price)
+	if flights.LowestFareIndex(result.Flights, "") >= 0 {
+		for _, f := range result.Flights {
+			prices = prices.With(f.Price)
+		}
 	}
 
 	for i, f := range result.Flights {
@@ -504,13 +522,8 @@ func printFlightsTable(ctx context.Context, origin, destination, targetCurrency 
 	printBookingLinks(os.Stdout, result.Flights)
 
 	// Summary: cheapest flight
-	if len(result.Flights) > 0 {
-		cheapest := result.Flights[0]
-		for _, f := range result.Flights[1:] {
-			if f.Price > 0 && f.Price < cheapest.Price {
-				cheapest = f
-			}
-		}
+	if idx := flights.LowestFareIndex(result.Flights, ""); idx >= 0 {
+		cheapest := result.Flights[idx]
 		airline := ""
 		if len(cheapest.Legs) > 0 {
 			airline = cheapest.Legs[0].Airline

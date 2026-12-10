@@ -491,6 +491,9 @@ func SearchHousingAnywhere(ctx context.Context, location string, opts HotelSearc
 	}
 
 	currency := strings.TrimSpace(opts.Currency)
+	if res.NbHits > len(res.Hits) || (res.NbHits == 0 && len(res.Hits) >= hitsPerPage) {
+		opts.markLimited("page_limit")
+	}
 	results := make([]models.HotelResult, 0, len(res.Hits))
 	for _, h := range res.Hits {
 		if !haHitMatchesRequestedDestination(h.City, h.Country, city, country) {

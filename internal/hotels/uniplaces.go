@@ -154,6 +154,9 @@ func SearchUniplaces(ctx context.Context, location string, opts HotelSearchOptio
 	if err != nil {
 		return nil, fmt.Errorf("uniplaces parse: %w", err)
 	}
+	if len(hotels) >= 48 {
+		opts.markLimited("page_limit")
+	}
 	slog.Debug("uniplaces results", "location", location, "count", len(hotels))
 	return hotels, nil
 }

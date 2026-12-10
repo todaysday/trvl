@@ -202,11 +202,14 @@ func classifyTransitousType(itin transitousItinerary) string {
 	hasTrain := false
 	hasBus := false
 	hasTram := false
+	hasFerry := false
 
 	for _, leg := range itin.Legs {
 		switch leg.Mode {
 		case "WALK":
 			continue
+		case "FERRY":
+			hasFerry = true
 		case "BUS", "COACH":
 			hasBus = true
 		case "TRAM", "CABLE_CAR", "GONDOLA", "FUNICULAR":
@@ -218,6 +221,10 @@ func classifyTransitousType(itin transitousItinerary) string {
 	}
 
 	switch {
+	case hasFerry && (hasTrain || hasBus || hasTram):
+		return "mixed"
+	case hasFerry:
+		return "ferry"
 	case hasTrain && hasBus:
 		return "mixed"
 	case hasTrain:
@@ -234,6 +241,8 @@ func classifyTransitousType(itin transitousItinerary) string {
 // motisModeTo maps MOTIS mode strings to our simpler type vocabulary.
 func motisModeTo(mode string) string {
 	switch mode {
+	case "FERRY":
+		return "ferry"
 	case "BUS", "COACH":
 		return "bus"
 	case "TRAM", "CABLE_CAR", "GONDOLA", "FUNICULAR":

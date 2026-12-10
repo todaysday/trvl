@@ -50,6 +50,7 @@ type regiojetCityRaw struct {
 
 // regiojetSearchResult is a single route from the RegioJet search API.
 type regiojetSearchResult struct {
+	Currency       string   `json:"currency"`
 	DepartureTime  string   `json:"departureTime"`
 	ArrivalTime    string   `json:"arrivalTime"`
 	PriceFrom      float64  `json:"priceFrom"`
@@ -244,7 +245,8 @@ func SearchRegioJet(ctx context.Context, fromCityID, toCityID int, date string, 
 	}
 
 	var wrapper struct {
-		Routes []regiojetSearchResult `json:"routes"`
+		Currency string                 `json:"currency"`
+		Routes   []regiojetSearchResult `json:"routes"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&wrapper); err != nil {
 		return nil, fmt.Errorf("regiojet decode: %w", err)
@@ -278,7 +280,7 @@ func SearchRegioJet(ctx context.Context, fromCityID, toCityID int, date string, 
 			Price:           r.PriceFrom,
 			PriceProvenance: livePrice(r.PriceFrom),
 			PriceMax:        r.PriceTo,
-			Currency:        strings.ToUpper(currency),
+			Currency:        strings.ToUpper(firstNonEmpty(r.Currency, wrapper.Currency, currency)),
 			Duration:        dur,
 			Transfers:       r.TransfersCount,
 			Departure: models.GroundStop{

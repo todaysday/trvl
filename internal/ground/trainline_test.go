@@ -586,10 +586,8 @@ func TestParseTrainlineResults_BusOnlyLegs(t *testing.T) {
 		t.Fatalf("expected 1 route, got %d", len(routes))
 	}
 	// A single bus/coach leg should produce "bus" type, not "mixed".
-	// The code sets routeType to "mixed" when it sees bus and started as "train",
-	// so a single bus leg yields "mixed". This tests the actual behavior.
-	if routes[0].Type != "mixed" {
-		t.Errorf("type = %q, want mixed", routes[0].Type)
+	if routes[0].Type != "bus" {
+		t.Errorf("type = %q, want bus", routes[0].Type)
 	}
 	if routes[0].Currency != "GBP" {
 		t.Errorf("currency = %q, want GBP (uppercased)", routes[0].Currency)

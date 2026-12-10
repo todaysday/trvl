@@ -37,24 +37,33 @@ type accommodationSearchResponse struct {
 }
 
 type accommodationCandidate struct {
-	Name                   string             `json:"name"`
-	HotelID                string             `json:"hotel_id,omitempty"`
-	Rating                 float64            `json:"rating,omitempty"`
-	ReviewCount            int                `json:"review_count,omitempty"`
-	Stars                  int                `json:"stars,omitempty"`
-	LeadInPrice            float64            `json:"lead_in_price,omitempty"`
-	Currency               string             `json:"currency,omitempty"`
-	Address                string             `json:"address,omitempty"`
-	PropertyType           string             `json:"property_type,omitempty"`
-	BookingURL             string             `json:"booking_url,omitempty"`
-	PriceBasis             string             `json:"price_basis,omitempty"`
-	PriceConfidence        string             `json:"price_confidence,omitempty"`
-	Freshness              string             `json:"freshness,omitempty"`
-	PriceWarnings          []string           `json:"price_warnings,omitempty"`
-	OfferCount             int                `json:"offer_count"`
-	MatchingOfferCount     int                `json:"matching_offer_count"`
-	BookingReadyOfferCount int                `json:"booking_ready_offer_count"`
-	DetailErrors           []hotelDetailError `json:"detail_errors,omitempty"`
+	Sources                []models.PriceSource `json:"sources,omitempty"`
+	SourcesOmitted         int                  `json:"sources_omitted,omitempty"`
+	SourceRefs             []models.SourceRef   `json:"source_refs,omitempty"`
+	HeadlineProvider       string               `json:"headline_provider,omitempty"`
+	UnverifiedAmenities    []string             `json:"unverified_amenities,omitempty"`
+	Name                   string               `json:"name"`
+	HotelID                string               `json:"hotel_id,omitempty"`
+	Rating                 float64              `json:"rating,omitempty"`
+	ReviewCount            int                  `json:"review_count,omitempty"`
+	Stars                  int                  `json:"stars,omitempty"`
+	NightlyPrice           float64              `json:"nightly_price,omitempty"`
+	TotalPrice             float64              `json:"total_price,omitempty"`
+	PriceScope             string               `json:"price_scope,omitempty"`
+	PriceDerived           string               `json:"price_derived,omitempty"`
+	LeadInPrice            float64              `json:"lead_in_price,omitempty"`
+	Currency               string               `json:"currency,omitempty"`
+	Address                string               `json:"address,omitempty"`
+	PropertyType           string               `json:"property_type,omitempty"`
+	BookingURL             string               `json:"booking_url,omitempty"`
+	PriceBasis             string               `json:"price_basis,omitempty"`
+	PriceConfidence        string               `json:"price_confidence,omitempty"`
+	Freshness              string               `json:"freshness,omitempty"`
+	PriceWarnings          []string             `json:"price_warnings,omitempty"`
+	OfferCount             int                  `json:"offer_count"`
+	MatchingOfferCount     int                  `json:"matching_offer_count"`
+	BookingReadyOfferCount int                  `json:"booking_ready_offer_count"`
+	DetailErrors           []hotelDetailError   `json:"detail_errors,omitempty"`
 }
 
 var (
@@ -162,6 +171,11 @@ func accommodationSearchOutputSchema() interface{} {
 					"rating":                    schemaNum(),
 					"review_count":              schemaInt(),
 					"stars":                     schemaInt(),
+					"sources":                   schemaArray(schemaObject()),
+					"source_refs":               schemaArray(sourceReferenceSchema()),
+					"sources_omitted":           schemaIntDesc("Number of alternative quotes omitted for the reply budget."),
+					"headline_provider":         schemaString(),
+					"unverified_amenities":      schemaStringArray(),
 					"lead_in_price":             schemaNumDesc("Discovery-only property-level price. Do not rank as a final booking quote."),
 					"currency":                  schemaString(),
 					"address":                   schemaString(),
@@ -264,12 +278,12 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 
 	need := accommodationNeedFromHotelSearchRequest(req)
 	need = enrichAccommodationNeedFromArgs(need, normalizedArgs)
-	req = relaxAccommodationDiscoveryFilters(req)
 	if argBool(normalizedArgs, "reverify_only", false) {
 		return handleReverifyAccommodation(ctx, req, need, normalizedArgs)
 	}
 	note := hotelOfferNote(ctx, offerRegistry.Load(), elicit) // #912: ask before searching
 
+	ctx = hotels.WithHotelSearchCache(ctx)
 	result, err := runHotelSearch(ctx, req)
 	if err != nil {
 		return nil, nil, err
@@ -279,7 +293,7 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 	offerLimit := accommodationOfferLimit(argInt(normalizedArgs, "max_offers", 12))
 	includeUnmatched := argBool(normalizedArgs, "include_unmatched", true)
 	includeCandidates := argBool(normalizedArgs, "include_candidates", true)
-	candidateHotels := selectAccommodationCandidateHotels(result.Hotels, candidateLimit, need)
+	candidateHotels := selectAccommodationCandidateHotels(result.Hotels, candidateLimit, need, req.Options.Sort)
 
 	offers := make([]models.AccommodationOffer, 0)
 	rejected := make([]models.AccommodationOffer, 0)
@@ -402,8 +416,9 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 		}
 	}
 
-	sortAccommodationOffers(offers)
-	sortAccommodationOffers(rejected)
+	sortSearchOffers(offers, candidateHotels, req.Options.Sort, need)
+	sortSearchOffers(rejected, candidateHotels, req.Options.Sort, need)
+	offersLimited := len(offers) > offerLimit || len(rejected) > offerLimit
 	if len(offers) > offerLimit {
 		offers = offers[:offerLimit]
 	}
@@ -429,6 +444,12 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 		MaxDistanceKm:    result.MaxDistanceKm,
 		FartherOmitted:   result.FartherOmitted,
 		Error:            result.Error,
+	}
+	if offersLimited {
+		resp.Warnings = append(resp.Warnings, "offer_limit_reached")
+	}
+	if len(candidateHotels) == candidateLimit && len(result.Hotels) > candidateLimit {
+		resp.Warnings = append(resp.Warnings, "candidate_limit_reached")
 	}
 	for _, offer := range offers {
 		if offer.BookingReadyStatus {
@@ -603,6 +624,7 @@ func handleReverifyAccommodation(ctx context.Context, req hotelSearchRequest, ne
 // accommodationReplyRow is one row the reply budget may drop: an offer (with
 // its evidence) or an evidence row that belongs to no offer.
 type accommodationReplyRow struct {
+	candidate  int // one based, for alternative sources dropped before room offers
 	offer      models.AccommodationOffer
 	matched    bool
 	evidenceAt int // index into the full evidence list; -1 for an offer row
@@ -640,6 +662,20 @@ func fitAccommodationReply(resp accommodationSearchResponse, summary string) ([]
 	for _, o := range resp.RejectedOffers {
 		rows = append(rows, accommodationReplyRow{offer: o, evidenceAt: -1})
 	}
+	// Trim alternate discovery quotes before sacrificing verified offers.
+	// Round-robin order keeps at least the first quote for each candidate longer.
+	for rank := 0; ; rank++ {
+		added := false
+		for i, c := range resp.Candidates {
+			if rank < len(c.Sources) {
+				rows = append(rows, accommodationReplyRow{candidate: i + 1})
+				added = true
+			}
+		}
+		if !added {
+			break
+		}
+	}
 	totalOffers := len(resp.Offers) + len(resp.RejectedOffers)
 	best := func(r accommodationReplyRow) bool {
 		return pinned && r.matched && r.offer.OfferID == resp.Offers[0].OfferID
@@ -647,12 +683,22 @@ func fitAccommodationReply(resp accommodationSearchResponse, summary string) ([]
 
 	return fitReply(rows, dropTail(best), func(shown []accommodationReplyRow, trimmed bool) (string, any) {
 		view := resp
+		view.Candidates = append([]accommodationCandidate(nil), resp.Candidates...)
+		for i := range view.Candidates {
+			c := &view.Candidates[i]
+			c.SourcesOmitted += len(c.Sources)
+			c.Sources = c.Sources[:0]
+		}
 		view.Offers = make([]models.AccommodationOffer, 0)
 		view.RejectedOffers = make([]models.AccommodationOffer, 0)
 		view.BookingReadyCount, view.FinalTripCostReadyCount = 0, 0
 		keptOffer, keptEvidence := map[string]bool{}, map[int]bool{}
 		for _, r := range shown {
 			switch {
+			case r.candidate > 0:
+				c := &view.Candidates[r.candidate-1]
+				c.Sources = c.Sources[:len(c.Sources)+1]
+				c.SourcesOmitted--
 			case r.evidenceAt >= 0:
 				keptEvidence[r.evidenceAt] = true
 			case r.matched:
@@ -681,6 +727,9 @@ func fitAccommodationReply(resp accommodationSearchResponse, summary string) ([]
 		}
 		shownOffers := len(view.Offers) + len(view.RejectedOffers)
 		view.BudgetOmitted = totalOffers - shownOffers
+		if view.BudgetOmitted == 0 {
+			return summary + " Some candidate quotes or evidence were omitted to fit the reply budget.", view
+		}
 		return summary + budgetNote(shownOffers, totalOffers, "offers", "max_candidates or max_offers"), view
 	})
 }

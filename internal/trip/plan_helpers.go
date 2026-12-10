@@ -11,23 +11,39 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/models"
 )
 
-func extractTopFlights(flts []models.FlightResult, n int) []PlanFlight {
-	// Sort by price.
-	sorted := make([]models.FlightResult, len(flts))
-	copy(sorted, flts)
-	sort.Slice(sorted, func(i, j int) bool {
-		return sorted[i].Price < sorted[j].Price
-	})
-
-	if len(sorted) > n {
-		sorted = sorted[:n]
+// Only compare amounts in the same currency. Use the same primary cohort
+// as trip cost, then keep any other currencies grouped for inspection.
+func topPricedPlanFlights(flts []models.FlightResult, n int, native bool) []models.FlightResult {
+	if n <= 0 {
+		return nil
 	}
+	rows := make([]models.FlightResult, 0, len(flts))
+	for _, f := range flts {
+		if f.Price > 0 && (!native || f.FareType == models.FareRoundTrip) {
+			rows = append(rows, f)
+		}
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	primary := cheapestFlight(rows).Currency
+	sort.SliceStable(rows, func(i, j int) bool {
+		a, b := rows[i], rows[j]
+		if a.Currency != b.Currency {
+			if a.Currency == primary || b.Currency == primary {
+				return a.Currency == primary
+			}
+			return a.Currency < b.Currency
+		}
+		return a.PriceForRanking() < b.PriceForRanking()
+	})
+	return rows[:min(n, len(rows))]
+}
 
+func extractTopFlights(flts []models.FlightResult, n int) []PlanFlight {
+	sorted := topPricedPlanFlights(flts, n, false)
 	var result []PlanFlight
 	for _, f := range sorted {
-		if f.Price <= 0 {
-			continue
-		}
 		pf := PlanFlight{
 			Price:           f.Price,
 			ComparablePrice: f.PriceForRanking(), // all-in incl. unavoidable bags; == Price when none
@@ -81,26 +97,9 @@ func comparableOrPrice(f PlanFlight) float64 {
 // the inbound leg is never silently dropped. Mirrors extractTopFlights' price
 // sort, zero-price filter, and cap.
 func extractTopRoundTripFares(flts []models.FlightResult, n int) []PlanFlight {
-	native := make([]models.FlightResult, 0, len(flts))
-	for _, f := range flts {
-		if f.FareType == models.FareRoundTrip {
-			native = append(native, f)
-		}
-	}
-
-	sort.Slice(native, func(i, j int) bool {
-		return native[i].Price < native[j].Price
-	})
-
-	if len(native) > n {
-		native = native[:n]
-	}
-
+	native := topPricedPlanFlights(flts, n, true)
 	var result []PlanFlight
 	for _, f := range native {
-		if f.Price <= 0 {
-			continue
-		}
 		pf := PlanFlight{
 			Price:           f.Price,
 			ComparablePrice: f.PriceForRanking(), // all-in incl. unavoidable bags; == Price when none
@@ -294,16 +293,23 @@ func joinRoute(parts []string) string {
 func extractTopHotels(htls []models.HotelResult, nights, n int) []PlanHotel {
 	eligible := make([]models.HotelResult, 0, len(htls))
 	for _, h := range htls {
-		if models.HotelPriceEligibleForFinalTripCost(h) {
+		if models.HotelPriceEligibleForFinalTripCost(h) && h.StayCostForRanking(nights) > 0 {
 			eligible = append(eligible, h)
 		}
 	}
 
-	// Sort by price.
-	sorted := make([]models.HotelResult, len(eligible))
-	copy(sorted, eligible)
-	sort.Slice(sorted, func(i, j int) bool {
-		return sorted[i].Price < sorted[j].Price
+	// Compare the same stay before truncating. Keep FX failures after prices
+	// with a shared comparison currency.
+	sorted := eligible
+	sort.SliceStable(sorted, func(i, j int) bool {
+		a, b := sorted[i], sorted[j]
+		if (a.ComparablePrice > 0) != (b.ComparablePrice > 0) {
+			return a.ComparablePrice > 0
+		}
+		if a.ComparablePrice <= 0 && a.Currency != b.Currency {
+			return a.Currency < b.Currency
+		}
+		return a.StayCostForRanking(nights) < b.StayCostForRanking(nights)
 	})
 
 	if len(sorted) > n {
@@ -312,16 +318,14 @@ func extractTopHotels(htls []models.HotelResult, nights, n int) []PlanHotel {
 
 	var result []PlanHotel
 	for _, h := range sorted {
-		if h.Price <= 0 {
-			continue
-		}
+		nightly, total := h.StayPrices(nights)
 		ph := PlanHotel{
 			Name:            h.Name,
 			HotelID:         h.HotelID,
 			Rating:          h.Rating,
 			Reviews:         h.ReviewCount,
-			PerNight:        h.Price,
-			Total:           h.Price * float64(nights),
+			PerNight:        nightly,
+			Total:           total,
 			Currency:        h.Currency,
 			Lat:             h.Lat,
 			Lon:             h.Lon,

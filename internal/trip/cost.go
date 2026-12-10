@@ -138,7 +138,8 @@ func CalculateTripCost(ctx context.Context, input TripCostInput) (*TripCostResul
 		defer wg.Done()
 		outResult, outErr = flights.SearchFlightsWithClient(ctx, client, input.Origin, input.Destination, input.DepartDate, flights.SearchOptions{
 			SortBy:   models.SortCheapest,
-			Adults:   1,
+			Adults:   input.Guests,
+			NoHacks:  true,
 			Currency: input.Currency,
 		})
 	}()
@@ -146,7 +147,8 @@ func CalculateTripCost(ctx context.Context, input TripCostInput) (*TripCostResul
 		defer wg.Done()
 		retResult, retErr = flights.SearchFlightsWithClient(ctx, client, input.Destination, input.Origin, input.ReturnDate, flights.SearchOptions{
 			SortBy:   models.SortCheapest,
-			Adults:   1,
+			Adults:   input.Guests,
+			NoHacks:  true,
 			Currency: input.Currency,
 		})
 	}()
@@ -192,9 +194,8 @@ func assembleTripCost(ctx context.Context, result *TripCostResult, requestedCurr
 
 	// Extract cheapest hotel.
 	if hotelErr == nil && hotelResult != nil && hotelResult.Success && len(hotelResult.Hotels) > 0 {
-		cheapest := cheapestHotel(hotelResult.Hotels)
-		result.Hotels.PerNight = cheapest.Price
-		result.Hotels.Total = cheapest.Price * float64(nights)
+		cheapest := cheapestHotel(hotelResult.Hotels, nights)
+		result.Hotels.PerNight, result.Hotels.Total = cheapest.StayPrices(nights)
 		result.Hotels.Currency = cheapest.Currency
 		result.Hotels.Name = cheapest.Name
 	}
@@ -392,18 +393,15 @@ func cheapestFlight(flts []models.FlightResult) models.FlightResult {
 	return best
 }
 
-// cheapestHotel returns the hotel with the lowest positive price.
-func cheapestHotel(htls []models.HotelResult) models.HotelResult {
-	var best models.HotelResult
+// cheapestHotel compares final-cost-eligible quotes for the entire stay.
+func cheapestHotel(htls []models.HotelResult, nights int) models.HotelResult {
+	eligible := make([]models.HotelResult, 0, len(htls))
 	for _, h := range htls {
-		if !models.HotelPriceEligibleForFinalTripCost(h) {
-			continue
-		}
-		if best.Price <= 0 || h.PriceForRanking() < best.PriceForRanking() {
-			best = h
+		if models.HotelPriceEligibleForFinalTripCost(h) {
+			eligible = append(eligible, h)
 		}
 	}
-	return best
+	return models.CheapestHotelStay(eligible, nights, "")
 }
 
 func chooseTripCostSummaryCurrency(requested string, currencies ...string) string {
