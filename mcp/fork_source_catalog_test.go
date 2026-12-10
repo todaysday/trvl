@@ -8,12 +8,21 @@ import (
 )
 
 func TestForkSourceCatalogConfigurationAndCategories(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "sources.json")
-	config := `{"mcpServers":{"openbnb":{"command":"private-command"},"hotelscombined":{"enabled":true},"12go":{"enabled":false}}}`
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, "sources.json")
+	config := `{"mcpServers":{"openbnb":{"command":"private-command"},"hotelscombined":{},"12go":{}}}`
 	if err := os.WriteFile(path, []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("TRVL_MCP_CONFIG", path)
+	stateDir := filepath.Join(home, ".trvl")
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "provider-state.json"), []byte(`{"schema_version":1,"providers":{"12go":{"enabled":false}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	entries := listForkSources()
 	byID := make(map[string]map[string]any, len(entries))
 	for _, entry := range entries {

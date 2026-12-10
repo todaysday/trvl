@@ -16,17 +16,19 @@ func testProviderTool() ToolDef {
 	return ToolDef{
 		Name:  "test_provider",
 		Title: "Test Provider Configuration",
-		Description: "Test an enabled reviewed provider by making a single search request. " +
+		Description: "Test an enabled provider or fork source by making a live search request. " +
 			"Returns detailed diagnostics including which step succeeded or failed " +
 			"(preflight, auth extraction, search request, response parsing, field mapping). " +
 			"Use this after `trvl providers enable <id>` to verify the embedded definition.",
 		InputSchema: InputSchema{
 			Type: "object",
 			Properties: map[string]Property{
-				"id":       {Type: "string", Description: "Provider ID to test."},
-				"location": {Type: "string", Description: "Test location (default: Paris)."},
-				"checkin":  {Type: "string", Description: "Test check-in date (default: tomorrow, YYYY-MM-DD)."},
-				"checkout": {Type: "string", Description: "Test check-out date (default: day after tomorrow, YYYY-MM-DD)."},
+				"id":          {Type: "string", Description: "Provider ID to test."},
+				"location":    {Type: "string", Description: "Test location (default: Paris)."},
+				"checkin":     {Type: "string", Description: "Test check-in date (default: tomorrow, YYYY-MM-DD)."},
+				"checkout":    {Type: "string", Description: "Test check-out date (default: day after tomorrow, YYYY-MM-DD)."},
+				"origin":      {Type: "string", Description: "Origin city or airport for a flight or ground source."},
+				"destination": {Type: "string", Description: "Destination city or airport for a flight or ground source."},
 			},
 			Required: []string{"id"},
 		},
@@ -57,6 +59,9 @@ func handleTestProvider(ctx context.Context, args map[string]any, _ ElicitFunc, 
 	id := argString(args, "id")
 	if id == "" {
 		return nil, nil, fmt.Errorf("test_provider: id is required")
+	}
+	if providers.IsForkSource(id) {
+		return testForkProvider(ctx, id, args)
 	}
 
 	// Reload from disk so manual edits to ~/.trvl/providers/<id>.json are
@@ -338,13 +343,29 @@ func handleProviderHealth(_ context.Context, _ map[string]any, _ ElicitFunc, _ S
 			configs[cfg.ID] = cfg
 		}
 	}
-	if len(summary) == 0 && len(configs) == 0 {
-		return textContent("No health data recorded yet. Health entries are written after provider searches."), nil, nil
+	// Health is based on actual searches, not on a configured connection.
+	lastStatus := map[string]string{}
+	lastOperation := map[string]string{}
+	entries, err := providers.ReadHealthLog(dir, 0)
+	if err != nil {
+		return nil, nil, fmt.Errorf("provider_health: read health journal: %w", err)
+	}
+	for _, entry := range entries {
+		lastStatus[entry.Provider] = healthEntryStatus(entry)
+		lastOperation[entry.Provider] = entry.Operation
+	}
+	fork := map[string]map[string]any{}
+	for _, entry := range listForkSources() {
+		fork[entry["id"].(string)] = entry
 	}
 
 	type row struct {
 		Provider           string  `json:"provider"`
 		Name               string  `json:"name,omitempty"`
+		SourceType         string  `json:"source_type,omitempty"`
+		Configuration      string  `json:"configuration_status,omitempty"`
+		LastStatus         string  `json:"last_status"`
+		LastOperation      string  `json:"last_operation,omitempty"`
 		TotalCalls         int     `json:"total_calls"`
 		SuccessCount       int     `json:"success_count"`
 		ErrorCount         int     `json:"error_count"`
@@ -378,6 +399,9 @@ func handleProviderHealth(_ context.Context, _ map[string]any, _ ElicitFunc, _ S
 	for id := range configs {
 		providerIDs[id] = true
 	}
+	for id := range fork {
+		providerIDs[id] = true
+	}
 
 	rows := make([]row, 0, len(providerIDs))
 	now := time.Now()
@@ -393,9 +417,24 @@ func handleProviderHealth(_ context.Context, _ map[string]any, _ ElicitFunc, _ S
 		if cfg != nil {
 			name = cfg.Name
 		}
+		sourceType, configuration := "", ""
+		if entry := fork[id]; entry != nil {
+			name = entry["name"].(string)
+			sourceType = entry["type"].(string)
+			configuration = entry["configuration_status"].(string)
+			circuit.State = "not_applicable"
+		}
+		status := lastStatus[id]
+		if status == "" {
+			status = "not_checked"
+		}
 		rows = append(rows, row{
 			Provider:           h.Provider,
 			Name:               name,
+			SourceType:         sourceType,
+			Configuration:      configuration,
+			LastStatus:         status,
+			LastOperation:      lastOperation[id],
 			TotalCalls:         h.TotalCalls,
 			SuccessCount:       h.SuccessCount,
 			ErrorCount:         h.ErrorCount,
@@ -429,6 +468,10 @@ func handleProviderHealth(_ context.Context, _ map[string]any, _ ElicitFunc, _ S
 		}
 		line := fmt.Sprintf("- %s: %d calls, %.0f%% ok, avg %dms, freshness %s, results total %d avg %.1f, circuit %s",
 			label, r.TotalCalls, r.SuccessRate*100, r.AvgLatencyMs, r.Freshness, r.TotalResults, r.AvgResults, r.CircuitState)
+		line += fmt.Sprintf(", last status %s", r.LastStatus)
+		if r.Configuration != "" {
+			line += fmt.Sprintf(", configuration %s", r.Configuration)
+		}
 		if r.ErrorCount > 0 || r.TimeoutCount > 0 {
 			line += fmt.Sprintf(", %d errors, %d timeouts", r.ErrorCount, r.TimeoutCount)
 		}

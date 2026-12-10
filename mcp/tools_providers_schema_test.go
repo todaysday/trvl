@@ -122,8 +122,8 @@ func TestConfigureProviderTool_Definition(t *testing.T) {
 	if tool.Name != "configure_provider" {
 		t.Errorf("Name = %q", tool.Name)
 	}
-	if len(tool.InputSchema.Required) != 6 {
-		t.Errorf("Required fields = %d, want 6", len(tool.InputSchema.Required))
+	if len(tool.InputSchema.Required) != 1 || tool.InputSchema.Required[0] != "id" {
+		t.Errorf("Required fields = %v, want [id]", tool.InputSchema.Required)
 	}
 	if tool.Annotations == nil {
 		t.Fatal("annotations should be set")

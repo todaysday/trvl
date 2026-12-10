@@ -31,7 +31,6 @@ type Config struct {
 	Headers        map[string]string `json:"headers,omitempty"`
 	HeadersEnv     map[string]string `json:"headers_env,omitempty"`
 	TimeoutSeconds int               `json:"timeout_seconds,omitempty"`
-	Enabled        *bool             `json:"enabled,omitempty"`
 }
 
 func (c Config) Timeout() time.Duration {

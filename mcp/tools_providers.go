@@ -11,6 +11,7 @@ import (
 
 	"github.com/MikkoParkkola/trvl/internal/consent"
 	"github.com/MikkoParkkola/trvl/internal/providers"
+	"github.com/MikkoParkkola/trvl/internal/travelmcp"
 )
 
 // textContent returns a single-element text content block slice.
@@ -40,49 +41,18 @@ func configureProviderTool() ToolDef {
 	return ToolDef{
 		Name:        "configure_provider",
 		Title:       "Configure External Provider",
-		Description: "Provider definitions ship as reviewed JSON in the trvl binary. Runtime custom definitions are refused; contribute a definition by pull request or use a fork.",
+		Description: "Enable a reviewed provider or an existing fork travel source by ID. Addresses and commands cannot be changed by this tool.",
 		InputSchema: InputSchema{
 			Type: "object",
 			Properties: map[string]Property{
-				"id":                 {Type: "string", Description: "Unique identifier for this provider (e.g. \"agoda-hotels\")."},
-				"name":               {Type: "string", Description: "Human-readable provider name (e.g. \"Agoda\")."},
-				"category":           {Type: "string", Description: "Provider category: hotels, flights, ground, restaurants, or reviews."},
-				"endpoint":           {Type: "string", Description: "Full URL of the provider's search endpoint."},
-				"method":             {Type: "string", Description: "HTTP method (default: POST)."},
-				"headers":            {Type: "object", Description: "Extra HTTP headers as key-value pairs."},
-				"query_params":       {Type: "object", Description: "URL query parameters as key-value pairs."},
-				"body_template":      {Type: "string", Description: "Request body template with {{placeholder}} variables."},
-				"auth_type":          {Type: "string", Description: "Authentication type: none, header, or preflight."},
-				"auth_preflight_url": {Type: "string", Description: "URL for preflight auth request (when auth_type=preflight)."},
-				"auth_extractions":   {Type: "object", Description: "Map of extraction name to {pattern, variable, header} for preflight auth."},
-				"results_path":       {Type: "string", Description: "JSONPath to the results array in the response (e.g. \"$.data.results\")."},
-				"field_mapping":      {Type: "object", Description: "Map of trvl field name to JSONPath in the provider response."},
-				"rate_limit_rps":     {Type: "number", Description: "Maximum requests per second (default: 0.5)."},
-				"tls_fingerprint":    {Type: "string", Description: "TLS fingerprint profile (default: chrome)."},
-				"cookies_source":     {Type: "string", Description: "Cookie source strategy (default: preflight)."},
+				"id": {Type: "string", Description: "ID of a reviewed provider or an existing fork source."},
 			},
-			Required: []string{"id", "name", "category", "endpoint", "results_path", "field_mapping"},
+			Required: []string{"id"},
 		},
 		OutputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
-				"id":              schemaString(),
-				"name":            schemaString(),
-				"category":        schemaString(),
-				"endpoint":        schemaString(),
-				"method":          schemaString(),
-				"results_path":    schemaString(),
-				"field_mapping":   schemaObject(),
-				"rate_limit_rps":  schemaNum(),
-				"tls_fingerprint": schemaString(),
-				"consent": map[string]interface{}{
-					"type": "object",
-					"properties": map[string]interface{}{
-						"granted":   schemaBool(),
-						"timestamp": schemaString(),
-						"domain":    schemaString(),
-					},
-				},
+				"id": schemaString(), "enabled": schemaBool(),
 			},
 		},
 		Annotations: &ToolAnnotations{
@@ -96,7 +66,28 @@ func configureProviderTool() ToolDef {
 
 // handleConfigureProvider processes a configure_provider tool call.
 func handleConfigureProvider(ctx context.Context, args map[string]any, elicit ElicitFunc, _ SamplingFunc, _ ProgressFunc, reg *providers.Registry, _ *providers.Runtime) ([]ContentBlock, interface{}, error) {
+	id := argString(args, "id")
+	if providers.IsForkSource(id) {
+		status := travelmcp.ConfigurationStatus(id)
+		if status == "not_configured" || status == "invalid_configuration" {
+			return nil, nil, fmt.Errorf("configure_provider: %s has %s connection settings", id, status)
+		}
+		if err := reg.SetForkEnabled(id, true); err != nil {
+			return nil, nil, fmt.Errorf("configure_provider: %w", err)
+		}
+		return textContent(fmt.Sprintf("Provider %q enabled.", id)), map[string]any{"id": id, "enabled": true}, nil
+	}
 	if reg != nil && reg.IsSourceOnly() {
+		for _, cfg := range reg.ListShipped() {
+			if cfg.ID != id {
+				continue
+			}
+			cfg.Consent = &providers.ConsentRecord{Granted: true, Timestamp: time.Now(), Domain: extractDomain(cfg.Endpoint)}
+			if err := reg.Save(cfg); err != nil {
+				return nil, nil, fmt.Errorf("configure_provider: %w", err)
+			}
+			return textContent(fmt.Sprintf("Provider %q enabled.", id)), map[string]any{"id": id, "enabled": true}, nil
+		}
 		id := argString(args, "id")
 		message := "Runtime custom provider definitions are disabled. Provider JSON is source code: add a reviewed file under internal/providers/definitions and contribute it by pull request, or use a fork."
 		if id != "" {
@@ -572,7 +563,8 @@ func listProvidersTool() ToolDef {
 						"categories":           schemaStringArray(),
 						"configuration_status": schemaString(),
 						"health_status":        schemaString(),
-						"category":             schemaString(),
+						"health_checked_at":    schemaString(),
+						"health_operation":     schemaString(),
 						"domain":               schemaString(),
 						"consent":              schemaBool(),
 						"last_success":         schemaString(),
@@ -595,11 +587,23 @@ func handleListProviders(_ context.Context, _ map[string]any, _ ElicitFunc, _ Sa
 	// (LastSuccess/ErrorCount) here never races MarkSuccess/MarkError running
 	// concurrently from an in-flight search (#144 class; MIK-5858).
 	configs := reg.ListSafe()
+	if reg.IsSourceOnly() {
+		configs = reg.ListShipped()
+	}
 
 	summaries := listForkSources()
 	var lines []string
+	latest, err := latestForkSourceHealth()
+	if err != nil {
+		return nil, nil, fmt.Errorf("list_providers: read health journal: %w", err)
+	}
 	for _, source := range summaries {
-		lines = append(lines, fmt.Sprintf("- %s (%s) [%s; health not checked]", source["name"], source["id"], source["configuration_status"]))
+		if entry, ok := latest[source["id"].(string)]; ok {
+			source["health_status"] = healthEntryStatus(entry)
+			source["health_checked_at"] = entry.Timestamp
+			source["health_operation"] = entry.Operation
+		}
+		lines = append(lines, fmt.Sprintf("- %s (%s) [configuration: %s; last health: %s]", source["name"], source["id"], source["configuration_status"], source["health_status"]))
 	}
 
 	for _, c := range configs {
@@ -610,15 +614,23 @@ func handleListProviders(_ context.Context, _ map[string]any, _ ElicitFunc, _ Sa
 		}
 
 		consentGranted := c.Consent != nil && c.Consent.Granted
+		configuration := "configured"
+		if !reg.IsEnabled(c.ID) {
+			configuration = "disabled"
+		}
+		healthStatus, checkedAt, operation := "not_checked", "", ""
+		if entry, ok := latest[c.ID]; ok {
+			healthStatus, checkedAt, operation = healthEntryStatus(entry), entry.Timestamp, entry.Operation
+		}
 		summaries = append(summaries, map[string]any{
 			"id": c.ID, "name": c.Name, "type": "native", "categories": []string{c.Category},
-			"category": c.Category, "domain": domain, "consent": consentGranted,
+			"domain": domain, "consent": consentGranted,
 			"last_success": lastSuccess, "error_count": c.ErrorCount,
-			"configuration_status": "configured", "health_status": "not_checked",
+			"configuration_status": configuration, "health_status": healthStatus, "health_checked_at": checkedAt, "health_operation": operation,
 		})
 
-		status := "enabled"
-		if !consentGranted {
+		status := configuration
+		if configuration == "configured" && !consentGranted {
 			status = "no consent"
 		}
 		line := fmt.Sprintf("- %s (%s) [%s] %s", c.Name, c.Category, status, domain)
@@ -676,6 +688,12 @@ func handleRemoveProvider(_ context.Context, args map[string]any, _ ElicitFunc, 
 	id := argString(args, "id")
 	if id == "" {
 		return nil, nil, fmt.Errorf("remove_provider: id is required")
+	}
+	if providers.IsForkSource(id) {
+		if err := reg.SetForkEnabled(id, false); err != nil {
+			return nil, nil, fmt.Errorf("remove_provider: %w", err)
+		}
+		return textContent(fmt.Sprintf("Provider %q disabled.", id)), map[string]any{"id": id, "enabled": false}, nil
 	}
 
 	if err := reg.Delete(id); err != nil {

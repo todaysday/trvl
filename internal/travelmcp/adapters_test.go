@@ -19,6 +19,7 @@ import (
 
 func fixtureSource(t *testing.T, source string, handlers map[string]func(map[string]any) any) {
 	t.Helper()
+	t.Setenv("HOME", t.TempDir())
 	s := mcp.NewServer(&mcp.Implementation{Name: source, Version: "fixture"}, nil)
 	for name, handler := range handlers {
 		s.AddTool(&mcp.Tool{Name: name, InputSchema: map[string]any{"type": "object"}}, func(ctx context.Context, r *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -30,7 +31,7 @@ func fixtureSource(t *testing.T, source string, handlers map[string]func(map[str
 	h := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true}))
 	t.Cleanup(h.Close)
 	config := filepath.Join(t.TempDir(), "sources.json")
-	b, _ := json.Marshal(configuration{MCPServers: map[string]mcpbridge.Config{source: {URL: h.URL}}})
+	b, _ := json.Marshal(map[string]any{"mcpServers": map[string]mcpbridge.Config{source: {URL: h.URL}}})
 	if err := os.WriteFile(config, b, 0600); err != nil {
 		t.Fatal(err)
 	}

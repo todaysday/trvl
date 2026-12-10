@@ -6,7 +6,7 @@
 
 ### Scenario: configured and disabled sources
 
-Given an enabled `hotelscombined` entry and a disabled `12go` entry in `TRVL_MCP_CONFIG`, when `list_providers` runs, it reports them respectively as `configured` and `disabled`, with health `not_checked`.
+Given configured connections and registry state enabling `hotelscombined` and disabling `12go`, when `list_providers` runs, it reports them respectively as `configured` and `disabled`, with health `not_checked` until a search is observed.
 
 ### Scenario: missing or invalid configuration
 

@@ -106,10 +106,16 @@ func TestProviderHealthSurfacesFreshnessResultsAndCircuitState(t *testing.T) {
 	if err := json.Unmarshal(data, &parsed); err != nil {
 		t.Fatalf("unmarshal structured: %v", err)
 	}
-	if len(parsed.Providers) != 1 {
-		t.Fatalf("providers = %d, want 1: %s", len(parsed.Providers), data)
+	if len(parsed.Providers) != 8 {
+		t.Fatalf("providers = %d, want 8: %s", len(parsed.Providers), data)
 	}
-	row := parsed.Providers[0]
+	var row = parsed.Providers[0]
+	for _, candidate := range parsed.Providers {
+		if candidate.Provider == "flaky" {
+			row = candidate
+			break
+		}
+	}
 	if row.Provider != "flaky" || row.Name != "Flaky Provider" {
 		t.Fatalf("row identity = %#v", row)
 	}

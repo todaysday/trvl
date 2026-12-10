@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/MikkoParkkola/trvl/internal/mcpbridge"
 	"github.com/MikkoParkkola/trvl/internal/models"
+	"github.com/MikkoParkkola/trvl/internal/providers"
 )
 
 type HotelRequest struct {
@@ -36,7 +38,7 @@ type GroundRequest struct {
 }
 
 type configuration struct {
-	MCPServers map[string]mcpbridge.Config `json:"mcpServers"`
+	MCPServers map[string]json.RawMessage `json:"mcpServers"`
 }
 
 var ErrNotConfigured = errors.New("MCP source is not configured")
@@ -64,11 +66,31 @@ func sourceConfig(source string) (mcpbridge.Config, error) {
 	if err := dec.Decode(new(any)); err != io.EOF {
 		return mcpbridge.Config{}, errors.New("TRVL_MCP_CONFIG must contain one JSON object")
 	}
-	c, ok := cfg.MCPServers[source]
+	raw, ok := cfg.MCPServers[source]
 	if !ok {
 		return mcpbridge.Config{}, ErrNotConfigured
 	}
-	if c.Enabled != nil && !*c.Enabled {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return mcpbridge.Config{}, errors.New("invalid source connection configuration")
+	}
+	for key := range fields {
+		if strings.EqualFold(key, "enabled") {
+			return mcpbridge.Config{}, errors.New("source activation must be migrated to the provider registry")
+		}
+	}
+	var c mcpbridge.Config
+	if err := json.Unmarshal(raw, &c); err != nil {
+		return mcpbridge.Config{}, errors.New("invalid source connection configuration")
+	}
+	if !validSourceConnection(source, c) {
+		return mcpbridge.Config{}, errors.New("invalid source connection configuration")
+	}
+	enabled, err := providers.ForkEnabled(source)
+	if err != nil {
+		return mcpbridge.Config{}, fmt.Errorf("read provider state: %w", err)
+	}
+	if !enabled {
 		return mcpbridge.Config{}, ErrDisabled
 	}
 	if c.TimeoutSeconds < 0 || c.TimeoutSeconds > 180 {
@@ -117,7 +139,8 @@ func providerStatus(source string, count int, err error) models.ProviderStatus {
 	return s
 }
 
-func SearchHotels(ctx context.Context, source string, req HotelRequest) ([]models.HotelResult, models.ProviderStatus) {
+func SearchHotels(ctx context.Context, source string, req HotelRequest) (results []models.HotelResult, status models.ProviderStatus) {
+	defer recordSourceHealth(source, "hotels", time.Now(), &status)
 	if req.Adults < 1 {
 		req.Adults = 2
 	}
@@ -128,8 +151,8 @@ func SearchHotels(ctx context.Context, source string, req HotelRequest) ([]model
 		req.Currency = "USD"
 	}
 	if source == "hotelscombined" {
-		if !Enabled(source) {
-			return nil, providerStatus(source, 0, ErrNotConfigured)
+		if _, err := sourceConfig(source); err != nil {
+			return nil, providerStatus(source, 0, err)
 		}
 		rows, err := searchHotelsCombined(ctx, req)
 		return rows, providerStatus(source, len(rows), err)
@@ -156,7 +179,8 @@ func SearchHotels(ctx context.Context, source string, req HotelRequest) ([]model
 	return hotels, providerStatus(source, len(hotels), err)
 }
 
-func SearchFlights(ctx context.Context, source string, req FlightRequest) ([]models.FlightResult, models.ProviderStatus) {
+func SearchFlights(ctx context.Context, source string, req FlightRequest) (results []models.FlightResult, status models.ProviderStatus) {
+	defer recordSourceHealth(source, "flights", time.Now(), &status)
 	if req.Adults < 1 {
 		req.Adults = 1
 	}
@@ -191,7 +215,8 @@ func SearchFlights(ctx context.Context, source string, req FlightRequest) ([]mod
 	return flights, providerStatus(source, len(flights), err)
 }
 
-func SearchGround(ctx context.Context, source string, req GroundRequest) ([]models.GroundRoute, models.ProviderStatus) {
+func SearchGround(ctx context.Context, source string, req GroundRequest) (results []models.GroundRoute, status models.ProviderStatus) {
+	defer recordSourceHealth(source, "ground", time.Now(), &status)
 	if source != "virail" && source != "12go" {
 		return nil, providerStatus(source, 0, ErrUnsupported)
 	}
@@ -202,6 +227,9 @@ func SearchGround(ctx context.Context, source string, req GroundRequest) ([]mode
 		req.Currency = "USD"
 	}
 	if source == "12go" {
+		if _, err := sourceConfig(source); err != nil {
+			return nil, providerStatus(source, 0, err)
+		}
 		routes, err := newTwelveGoClient().search(ctx, req)
 		return routes, providerStatus(source, len(routes), err)
 	}
