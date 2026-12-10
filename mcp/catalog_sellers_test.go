@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
@@ -44,11 +45,11 @@ func TestProvidersListSellersAndBookingSites(t *testing.T) {
 		t.Fatalf("expected hotels and flights: %+v", rows)
 	}
 	want := map[sources.Category][]string{
-		sources.Hotels:  {"Agoda", "Airbnb", "Booking.com", "Hotels.com", "OpenTravel", "Traveloka", "Trip.com"},
+		sources.Hotels:  {"Agoda", "Airbnb", "Booking.com", "Expedia", "Hotels.com", "OpenTravel", "Priceline", "Traveloka", "Trip.com", "official"},
 		sources.Flights: {"Agoda", "Booking.com", "Google Flights", "Kiwi.com", "Mytour.vn", "Traveloka", "Trip.com", "Vietravel Airlines"},
 	}
 	for _, row := range rows {
-		if row.ID != "pricewin" || !row.SellersComplete || !slices.Equal(row.Sellers, want[row.Category]) || row.SellerParameter != "" {
+		if row.ID != "pricewin" || row.SellersComplete || row.SellerScope != "partial" || !slices.Equal(row.Sellers, want[row.Category]) || row.SellerParameter != "" {
 			t.Errorf("wrong PriceWin roster: %+v", row)
 		}
 	}
@@ -70,6 +71,28 @@ func TestProvidersListSellersAndBookingSites(t *testing.T) {
 		if tc.id == "hotelscombined" && rows[0].SellerParameter != "hotelscombined_sites" {
 			t.Fatal("site restriction missing")
 		}
+	}
+}
+
+func TestPriceWinObservedSellersRemainIndependent(t *testing.T) {
+	observed := collectSearchSellers([]models.PriceSource{
+		{Provider: "pricewin", Seller: "priceline"},
+		{Provider: "pricewin", Seller: "Other partner"},
+	})
+	if !slices.Equal(observed["pricewin"], []string{"Other partner", "priceline"}) {
+		t.Fatalf("observed sellers must come from the offers and retain provider spelling: %v", observed)
+	}
+}
+
+func TestOpenBNBChildCountInFilterCatalog(t *testing.T) {
+	s := NewServer()
+	filters := travelCatalog(t, s, "list_filters", map[string]any{"provider": "openbnb"})
+	if !slices.Contains(filters.BySource["openbnb"], "children_ages") || !strings.Contains(filters.Note, "count children") {
+		t.Fatalf("missing count-only occupancy guidance: %+v %s", filters.BySource, filters.Note)
+	}
+	other := travelCatalog(t, s, "list_filters", map[string]any{"provider": "ghotels"})
+	if strings.Contains(other.Note, "OpenBNB") {
+		t.Fatalf("irrelevant occupancy guidance: %s", other.Note)
 	}
 }
 

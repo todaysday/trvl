@@ -397,6 +397,30 @@ and any `children_ages`. A single property reference can be passed as
 Use a property reference for a lookup. Room and rate IDs identify other
 parts of the offer.
 
+### Open an Airbnb listing directly
+
+For a single OpenBNB listing, `get_details` also accepts an original ID or
+a full Airbnb listing URL without dates. For example, the following call
+requests public listing facts, photo links and a sample of reviews.
+
+```json
+{"source_ref":{"source":"openbnb","id":"123456789"}}
+```
+
+The URL may supply dates and guest counts. An explicit pair of `check_in`
+and `check_out` overrides the URL dates. OpenBNB accepts `adults`,
+`children_ages` (count only), `infants` and `pets`. An undated listing
+cannot confirm availability or a price for a particular stay.
+
+The listing response preserves `listing.photos[].url`, captions, alt text,
+`photoTour`, `sleepingArrangementsTour`, `bathroomsTour`, amenities, host
+information, house rules, policies and booking data when provided.
+HotelsCombined publishes its photo URLs in `details.photos[]`.
+No gallery or image file is written to the detail cache. A large result can
+carry `truncated`. Select one channel to give its details more space.
+
+### Review samples
+
 Read each provider's `results[].details` separately. Native Google Hotels
 uses guest comments embedded on the property page when available. If
 necessary, it requests a sample from the reviews endpoint. OpenBNB can

@@ -13,14 +13,14 @@ import (
 func catalogSellers(category sources.Category, id string) ([]string, string) {
 	switch id {
 	case "pricewin":
-		// PriceWin's search_hotels_live and search_flights_live describe
-		// different source lists. The direct listing label in the hotel
-		// adapter is OpenTravel (TravelOpen partner hotels).
+		// search_hotels_live and poll_search_results also declare expedia,
+		// priceline and official in hotels[].prices. Other keys are allowed.
+		// Flight offers have a free-text agent, so neither list is exhaustive.
 		switch category {
 		case sources.Hotels:
-			return []string{"Agoda", "Airbnb", "Booking.com", "Hotels.com", "OpenTravel", "Traveloka", "Trip.com"}, "full"
+			return []string{"Agoda", "Airbnb", "Booking.com", "Expedia", "Hotels.com", "OpenTravel", "Priceline", "Traveloka", "Trip.com", "official"}, "partial"
 		case sources.Flights:
-			return []string{"Agoda", "Booking.com", "Google Flights", "Kiwi.com", "Mytour.vn", "Traveloka", "Trip.com", "Vietravel Airlines"}, "full"
+			return []string{"Agoda", "Booking.com", "Google Flights", "Kiwi.com", "Mytour.vn", "Traveloka", "Trip.com", "Vietravel Airlines"}, "partial"
 		}
 	case "hotelscombined":
 		// Booking-site labels from the Bangkok sample. Preserve Agoda.com

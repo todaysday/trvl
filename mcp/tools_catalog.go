@@ -173,6 +173,9 @@ func (s *Server) sourceCatalog(ctx context.Context, name string, args map[string
 		result["tool"], result["parameters"], result["by_source"] = def.Name, def.InputSchema, perSource
 		result["request_currency"] = sources.RequestUSD
 		note = "Search requests ask for USD where supported. Quotes retain the currency actually returned. by_source lists supported upstream inputs. Other options may apply locally, during verification, or only to specific sources."
+		if _, ok := perSource["openbnb"]; ok {
+			note += " OpenBNB uses children_ages only to count children. Individual ages are not sent."
+		}
 	}
 	result["note"] = note
 	blocks, err := buildAnnotatedContentBlocks(note, result)
@@ -265,7 +268,7 @@ func searchFilters(c sources.Category, id string) []string {
 		case "google_hotels":
 			fields = dated + " children_ages rooms min_price max_price stars min_rating max_distance free_cancellation refundable_required property_type eco_certified max_pages"
 		case "openbnb":
-			fields = dated + " min_price max_price min_rating min_bedrooms min_beds min_bathrooms property_type room_type sort max_pages superhost instant_book"
+			fields = dated + " children_ages min_price max_price min_rating min_bedrooms min_beds min_bathrooms property_type room_type sort max_pages superhost instant_book"
 		case "ghotels":
 			fields = dated + " children_ages min_price max_price min_rating property_type stars sort free_cancellation refundable_required eco_certified"
 		case "pricewin":

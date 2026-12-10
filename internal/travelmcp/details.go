@@ -57,12 +57,28 @@ func Details(ctx context.Context, source, kind string, params map[string]any) (a
 			if number(params["rooms"]) > 1 {
 				return nil, fmt.Errorf("%w: OpenBNB prices one listing, not multiple rooms", ErrUnsupported)
 			}
+			_, hasIn := params["check_in"]
+			_, hasOut := params["check_out"]
+			if hasIn != hasOut {
+				return nil, fmt.Errorf("OpenBNB requires both check_in and check_out together")
+			}
+			for _, key := range []string{"infants", "pets"} {
+				if v, ok := params[key]; ok {
+					n := optionalInt(v)
+					if n == nil || int64(*n) > 1<<53-1 {
+						return nil, fmt.Errorf("OpenBNB %s must be a nonnegative whole number", key)
+					}
+					args[key] = *n
+				}
+			}
 			for from, to := range map[string]string{"check_in": "checkin", "check_out": "checkout", "adults": "adults", "currency": "currency"} {
 				if v, ok := params[from]; ok {
 					args[to] = v
 				}
 			}
-			args["children"] = childCount(params["children_ages"])
+			if ages, ok := params["children_ages"]; ok {
+				args["children"] = childCount(ages)
+			}
 		}
 	case "ghotels":
 		if number(params["rooms"]) > 1 {

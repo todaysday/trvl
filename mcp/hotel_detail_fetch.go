@@ -14,6 +14,9 @@ import (
 )
 
 var (
+	// Keep the listing ID and recognized sites aligned with OpenBNB's normalizeListingInput.
+	openBNBID            = regexp.MustCompile(`^[1-9][0-9]*$`)
+	openBNBHost          = regexp.MustCompile(`^(?:(?:www[0-9]?|m)\.)?airbnb\.(?:com|ca|co\.uk|com\.au|co\.nz|co\.in|ie|fr|de|es|it|pt|nl|be|at|ch|dk|no|se|fi|is|pl|cz|hu|gr|com\.br|mx|cl|com\.ar|co\.cr|com\.co|co\.ve|com\.pe|co\.kr|jp|cn|com\.hk|com\.tw|com\.sg|com\.my|co\.id|com\.ph|co\.th|co\.za|ae|ru|com\.tr)$`)
 	bookingPropertyPath  = regexp.MustCompile(`^/hotel/[a-zA-Z]{2}/[^/]+/?$`)
 	combinedPropertyPath = regexp.MustCompile(`^/hotels/[^/]+-h([0-9]+)-details/[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9]+adults$`)
 )
@@ -25,11 +28,12 @@ func bookingPropertyURL(raw string) bool {
 
 func openBNBPropertyID(raw string) string {
 	u, err := url.Parse(raw)
-	if err != nil || u.User != nil || u.Scheme != "https" || !(u.Host == "airbnb.com" || strings.HasSuffix(u.Host, ".airbnb.com")) {
+	if err != nil || u.User != nil || u.Scheme != "https" || !openBNBHost.MatchString(strings.ToLower(u.Host)) {
 		return ""
 	}
-	id, ok := strings.CutPrefix(strings.TrimSuffix(u.Path, "/"), "/rooms/")
-	if !ok || strings.Contains(id, "/") {
+	id, ok := strings.CutPrefix(strings.TrimSuffix(u.EscapedPath(), "/"), "/rooms/")
+	id = strings.TrimPrefix(id, "plus/")
+	if !ok || !openBNBID.MatchString(id) {
 		return ""
 	}
 	return id
@@ -57,7 +61,7 @@ func hotelDetailSupported(ref models.SourceRef) bool {
 			return false
 		}
 		if ref.URL == "" {
-			return hasID
+			return openBNBID.MatchString(ref.ID)
 		}
 		id := openBNBPropertyID(ref.URL)
 		return id != "" && (!hasID || ref.ID == id)
@@ -98,8 +102,13 @@ func fetchHotelDetails(ctx context.Context, ref models.SourceRef, args map[strin
 		return nil, err
 	}
 	in, out := argString(args, "check_in"), argString(args, "check_out")
-	if err := models.ValidateDateRange(in, out); err != nil {
-		return nil, err
+	if source != "openbnb" || in != "" || out != "" {
+		if err := models.ValidateDateRange(in, out); err != nil {
+			return nil, err
+		}
+	}
+	if source != "openbnb" && (argInt(args, "infants", 0) > 0 || argInt(args, "pets", 0) > 0) {
+		return nil, fmt.Errorf("%w: infant and pet counts are only supported for OpenBNB", travelmcp.ErrUnsupported)
 	}
 	adults, rooms, ages := argInt(args, "adults", 2), argInt(args, "rooms", 1), argIntSlice(args, "children_ages")
 	switch source {
@@ -123,6 +132,19 @@ func fetchHotelDetails(ctx context.Context, ref models.SourceRef, args map[strin
 	params := map[string]any{
 		"id": ref.ID, "url": ref.URL, "namespace": ref.Namespace, "kind": ref.Kind, "name": argString(args, "name"),
 		"check_in": in, "check_out": out, "adults": adults, "rooms": rooms, "children_ages": ages, "currency": sources.RequestUSD,
+	}
+	if source == "openbnb" {
+		// An absent field lets the listing URL supply it. Sending zero
+		// children or an empty date instead changes the requested stay.
+		for _, key := range []string{"check_in", "check_out", "adults", "children_ages", "infants", "pets"} {
+			if value, ok := args[key]; ok {
+				if key == "infants" || key == "pets" {
+					params[key] = value
+				}
+			} else {
+				delete(params, key)
+			}
+		}
 	}
 	raw, err := sourceHotelDetailsFunc(ctx, source, "rooms", params)
 	if err != nil {

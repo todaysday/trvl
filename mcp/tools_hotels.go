@@ -545,7 +545,7 @@ func hotelReviewsTool() ToolDef {
 	return ToolDef{
 		Name:        "hotel_reviews",
 		Title:       "Hotel Reviews",
-		Description: "Get guest reviews for a specific hotel from Google Hotels. Returns review text, ratings, authors, and dates, plus aggregate statistics.",
+		Description: "Read Google hotel reviews by hotel_id or a page of OpenBNB reviews by source_ref. For OpenBNB use limit (1–24), offset from details.nextOffset, sortingPreference (MOST_RECENT, BEST_QUALITY, RATING_ASC, RATING_DESC), query or tagName. Review dates are publication dates.",
 		InputSchema: InputSchema{
 			Type: "object",
 			Properties: map[string]Property{

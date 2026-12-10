@@ -407,3 +407,83 @@ func TestGetDetailsMergedSources(t *testing.T) {
 		t.Fatalf("one supported source, one unsupported: calls=%d reply=%+v", calls.Load(), body)
 	}
 }
+
+func TestGetDetailsOpenBNBStatic(t *testing.T) {
+	t.Setenv(smartToolModeEnv, "core")
+	t.Setenv("TRVL_DETAIL_CACHE_DIR", t.TempDir())
+	old := sourceHotelDetailsFunc
+	t.Cleanup(func() { sourceHotelDetailsFunc = old })
+	in, out := futureDateAfter(27), futureDateAfter(30)
+	for _, ref := range []models.SourceRef{
+		{Source: "openbnb", ID: "123"},
+		{Source: "openbnb", URL: "https://www.airbnb.com/rooms/123"},
+		{Source: "openbnb", URL: "https://www.airbnb.co.uk/rooms/plus/123?check_in=" + in + "&check_out=" + out + "&adults=4&children=2&pets=1&infants=1&currency=EUR"},
+	} {
+		var calls, reviewCalls atomic.Int32
+		photos := []any{map[string]any{"url": "https://photos.example.com/living.jpg"}, map[string]any{"url": "https://photos.example.com/kitchen.jpg"}}
+		sourceHotelDetailsFunc = func(_ context.Context, source, kind string, p map[string]any) (any, error) {
+			if source != "openbnb" {
+				t.Errorf("unexpected source %s", source)
+			}
+			for _, key := range []string{"check_in", "check_out", "adults", "children_ages", "infants", "pets"} {
+				if _, ok := p[key]; ok {
+					t.Errorf("unexpected override %s=%v", key, p[key])
+				}
+			}
+			if kind == "reviews" {
+				reviewCalls.Add(1)
+				return map[string]any{"listingId": "123", "reviews": []any{map[string]any{"comments": "Quiet."}}, "nextOffset": 4}, nil
+			}
+			calls.Add(1)
+			if kind != "rooms" || p["currency"] != "USD" || p["id"] != ref.ID || p["url"] != ref.URL {
+				t.Errorf("wrong details request %s %+v", kind, p)
+			}
+			return map[string]any{"listingId": "123", "listing": map[string]any{"photos": photos}}, nil
+		}
+		reply := getDetailsRequest(t, NewServer(), map[string]any{"source_ref": ref}, "ok")
+		results, _ := reply["results"].([]any)
+		if len(results) != 1 || calls.Load() != 1 || reviewCalls.Load() != 1 {
+			t.Fatalf("unexpected requests for %+v", ref)
+		}
+		details := results[0].(map[string]any)["details"].(map[string]any)
+		listing, _ := details["listing"].(map[string]any)
+		page, _ := details["review_page"].(map[string]any)
+		if !reflect.DeepEqual(listing["photos"], photos) || details["reviews_status"] != "sample" || page["nextOffset"] != float64(4) {
+			t.Fatalf("missing gallery or reviews %+v", details)
+		}
+	}
+}
+
+func TestGetDetailsOpenBNBGuests(t *testing.T) {
+	t.Setenv(smartToolModeEnv, "core")
+	t.Setenv("TRVL_DETAIL_CACHE_DIR", t.TempDir())
+	old := sourceHotelDetailsFunc
+	t.Cleanup(func() { sourceHotelDetailsFunc = old })
+	var calls atomic.Int32
+	in, out := futureDateAfter(27), futureDateAfter(30)
+	sourceHotelDetailsFunc = func(_ context.Context, source, kind string, p map[string]any) (any, error) {
+		calls.Add(1)
+		if source != "openbnb" || kind != "rooms" || p["check_in"] != in || p["check_out"] != out || p["adults"] != 3 || p["currency"] != "USD" || p["infants"] != 1 || p["pets"] != 0 || !reflect.DeepEqual(p["children_ages"], []int{7}) {
+			t.Errorf("unexpected request %s/%s %+v", source, kind, p)
+		}
+		return map[string]any{"listingId": "123", "reviews": []any{}}, nil
+	}
+	s := NewServer()
+	ref := models.SourceRef{Source: "openbnb", URL: "https://www.airbnb.com/rooms/123?pets=2"}
+	getDetailsRequest(t, s, map[string]any{"source_ref": ref, "detail_params": map[string]any{"check_in": in, "check_out": out, "adults": 3, "children_ages": []int{7}, "infants": 1, "pets": 2}, "pets": 0}, "ok")
+	for _, input := range []map[string]any{
+		{"check_in": in}, {"check_out": out}, {"infants": -1}, {"pets": 0.5}, {"pets": nil}, {"infants": "2"}, {"infants": 1 << 53},
+		{"source_ref": models.SourceRef{Source: "openbnb", URL: "https://www.airbnb.com/rooms/123?check_out=" + out}},
+		{"source_ref": models.SourceRef{Source: "ghotels", ID: "entity-1"}},
+	} {
+		if input["source_ref"] == nil {
+			input["source_ref"] = ref
+		}
+		if text, _, failed := callTool(t, s, "get_details", input); !failed {
+			t.Fatalf("expected input error for %+v: %s", input, text)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("unexpected provider requests %d", calls.Load())
+	}
+}

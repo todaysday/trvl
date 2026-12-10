@@ -19,7 +19,7 @@ import (
 func getDetailsTool() ToolDef {
 	return ToolDef{
 		Name: "get_details", Title: "Inspect a search result",
-		Description: "Inspect one result using its detail_id or its source_refs and the search response's detail_params. After 10 minutes of inactivity or eviction, retry an expired ID with the original references and trip parameters. By default request all available details for this property from the supported channels, including offers, policies, photos and review samples where available. Restrict sources to inspect a particular channel. search_snapshot records the original result only. Transport without a detail endpoint returns unsupported and never repeats a broad search.",
+		Description: "Inspect one result using its detail_id or its source_refs and the search response's detail_params. For a single OpenBNB property, supply source_ref with source=openbnb and its numeric id or full Airbnb /rooms/ URL. Omit both dates to read listing information without a stay quote. Dates and guest counts in the URL apply unless explicitly overridden. After 10 minutes of inactivity or eviction, retry an expired ID with the original references and trip parameters. By default request all available details for this property from the supported channels, including offers, policies, photos and review samples where available. Restrict sources to inspect a particular channel. search_snapshot records the original result only. Transport without a detail endpoint returns unsupported and never repeats a broad search.",
 		InputSchema: InputSchema{Type: "object", Properties: map[string]Property{
 			"detail_id":     {Type: "string", Description: "Opaque short-lived ID from one search result. Use alone or with sources."},
 			"source_refs":   {Type: "array", Items: &Property{Type: "object"}, Description: "Copy all source_refs from a single result, preserving source, id, url, namespace and kind."},
@@ -29,7 +29,9 @@ func getDetailsTool() ToolDef {
 			"category":      {Type: "string", Description: "hotels (default), flights, ground or cars. May also come from detail_params."},
 			"check_in":      {Type: "string", Description: "Hotel check-in YYYY-MM-DD."},
 			"check_out":     {Type: "string", Description: "Hotel check-out YYYY-MM-DD."},
-			"adults":        {Type: "integer", Description: "Number of adults, default 2."},
+			"adults":        {Type: "integer", Description: "Number of adults. OpenBNB uses the listing URL or its own default when omitted."},
+			"infants":       {Type: "integer", Description: "OpenBNB only. Nonnegative infant count, separate from children_ages."},
+			"pets":          {Type: "integer", Description: "OpenBNB only. Nonnegative number of pets."},
 			"rooms":         {Type: "integer", Description: "Number of rooms, default 1."},
 			"children_ages": {Type: "array", Items: &Property{Type: "integer"}, Description: "Child ages, one per child."},
 		}},
@@ -72,19 +74,41 @@ func readDetailRefs(raw any) ([]models.SourceRef, error) {
 	return refs, nil
 }
 
-func detailStay(params map[string]any) error {
+func detailStay(params map[string]any, targets []models.SourceRef) error {
 	in, out := argString(params, "check_in"), argString(params, "check_out")
-	if err := models.ValidateDateRange(in, out); err != nil {
-		return err
+	_, hasIn := params["check_in"]
+	_, hasOut := params["check_out"]
+	openBNB := len(targets) == 1 && targets[0].Source == "openbnb"
+	if openBNB && !hasIn && !hasOut && targets[0].URL != "" {
+		// The connector reads dates from the URL. Validate them without
+		// synthesizing arguments that would override the URL's guest counts.
+		u, err := url.Parse(targets[0].URL)
+		if err != nil {
+			return fmt.Errorf("invalid Airbnb listing URL")
+		}
+		q := u.Query()
+		in, out = q.Get("check_in"), q.Get("check_out")
+		hasIn, hasOut = q.Has("check_in"), q.Has("check_out")
 	}
-	if in == out {
-		return fmt.Errorf("check_out must follow check_in")
+	if hasIn != hasOut {
+		return fmt.Errorf("provide both check_in and check_out together")
 	}
-	for _, key := range []string{"rooms", "adults"} {
+	if !openBNB || hasIn {
+		if err := models.ValidateDateRange(in, out); err != nil {
+			return err
+		}
+		if in == out {
+			return fmt.Errorf("check_out must follow check_in")
+		}
+	}
+	for _, key := range []string{"rooms", "adults", "infants", "pets"} {
 		if value, ok := params[key]; ok {
 			b, _ := json.Marshal(value)
 			var n int
-			if json.Unmarshal(b, &n) != nil || n < 1 {
+			if value == nil || json.Unmarshal(b, &n) != nil || n < 0 || int64(n) > 1<<53-1 {
+				return fmt.Errorf("%s must be a nonnegative whole number", key)
+			}
+			if (key == "rooms" || key == "adults") && n == 0 {
 				return fmt.Errorf("%s must be a positive integer", key)
 			}
 			params[key] = n
@@ -172,7 +196,7 @@ func (s *Server) handleGetDetails(ctx context.Context, args map[string]any, _ El
 		if raw != nil || args["detail_params"] != nil {
 			return nil, nil, fmt.Errorf("use detail_id alone with optional sources, or supply the original references and trip parameters without detail_id")
 		}
-		for _, k := range []string{"category", "check_in", "check_out", "adults", "rooms", "children_ages"} {
+		for _, k := range []string{"category", "check_in", "check_out", "adults", "rooms", "children_ages", "infants", "pets"} {
 			if _, ok := args[k]; ok {
 				return nil, nil, fmt.Errorf("the selected detail_id fixes the trip parameters. Use source_refs for a different trip")
 			}
@@ -203,7 +227,7 @@ func (s *Server) handleGetDetails(ctx context.Context, args map[string]any, _ El
 			}
 			maps.Copy(params, nested)
 		}
-		for _, key := range []string{"category", "check_in", "check_out", "adults", "rooms", "children_ages"} {
+		for _, key := range []string{"category", "check_in", "check_out", "adults", "rooms", "children_ages", "infants", "pets"} {
 			if v, ok := args[key]; ok {
 				params[key] = v
 			}
@@ -253,7 +277,7 @@ func (s *Server) handleGetDetails(ctx context.Context, args map[string]any, _ El
 	if len(targets) == 0 {
 		return detailReply(body, "unsupported", "No reference supports a direct property lookup. The original search result is not a new quote.", nil)
 	}
-	if err := detailStay(params); err != nil {
+	if err := detailStay(params, targets); err != nil {
 		return nil, nil, err
 	}
 	rows := make([]map[string]any, len(targets))

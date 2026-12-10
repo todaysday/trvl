@@ -55,3 +55,32 @@ func TestHotelDetailsChildAgesOnWire(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenBNBDetailsGuests(t *testing.T) {
+	const listing = "https://www.airbnb.com/rooms/123?adults=4&children=1&pets=1&currency=EUR"
+	for _, tc := range []struct {
+		name         string
+		params, want map[string]any
+	}{
+		{"static_by_id", map[string]any{"id": "123", "currency": "USD"},
+			map[string]any{"id": "123", "currency": "USD"}},
+		{"preserve_url_party", map[string]any{"url": listing, "currency": "USD"},
+			map[string]any{"url": listing, "currency": "USD"}},
+		{"explicit_party", map[string]any{"url": listing, "currency": "USD", "check_in": "2027-02-01", "check_out": "2027-02-04", "adults": 3, "children_ages": []int{4, 8}, "infants": 1, "pets": 0},
+			map[string]any{"url": listing, "currency": "USD", "checkin": "2027-02-01", "checkout": "2027-02-04", "adults": float64(3), "children": float64(2), "infants": float64(1), "pets": float64(0)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixtureSource(t, "openbnb", map[string]func(map[string]any) any{
+				"airbnb_listing_details": func(args map[string]any) any {
+					if !reflect.DeepEqual(args, tc.want) {
+						t.Errorf("listing arguments=%+v, want %+v", args, tc.want)
+					}
+					return map[string]any{"listingId": "123"}
+				},
+			})
+			if _, err := Details(context.Background(), "openbnb", "rooms", tc.params); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
