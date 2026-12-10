@@ -378,14 +378,15 @@ func combinedSearchOptions(target string, req HotelRequest) (string, error) {
 	}
 	var amenities []string
 	for _, amenity := range req.Amenities {
-		name := strings.ToLower(strings.TrimSpace(amenity))
+		name := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(amenity)), "_", " ")
+		if name == "free wifi" || name == "free wi-fi" || name == "wi fi" {
+			name = "wifi"
+		}
 		freebieCodes := map[string]string{"free internet": "freeinternet", "free parking": "freeparking", "free cancellation": "freecancellation", "free breakfast": "freebreakfast", "breakfast": "freebreakfast", "pay later": "postpay", "free airport shuttle": "freeairportshuttle", "all-inclusive": "allinclusive"}
 		if code, ok := freebieCodes[name]; ok {
 			freebies = append(freebies, code)
 		} else if code, ok := combinedAmenities[name]; ok {
 			amenities = append(amenities, code)
-		} else {
-			return "", fmt.Errorf("HotelsCombined amenity %q is not supported", amenity)
 		}
 	}
 	if len(freebies) > 0 {
@@ -460,23 +461,23 @@ func combinedSearchOptions(target string, req HotelRequest) (string, error) {
 }
 
 func combinedFetchRendered(ctx context.Context, target, marker string) (string, error) {
-	return combinedFetchWithRoutes(ctx, target, marker, os.Getenv("TRVL_HOTEL_RENDER_ROUTES"))
+	return combinedFetchWithRoutes(ctx, target, marker, "")
 }
 
 func combinedFetchPage(ctx context.Context, target string, page int) (string, error) {
-	return combinedFetchWithRoutes(ctx, target, "primary-price", os.Getenv("TRVL_HOTEL_RENDER_PAGE"+strconv.Itoa(page)+"_ROUTES"))
+	routes := os.Getenv("TRVL_HOTEL_RENDER_PAGE" + strconv.Itoa(page) + "_ROUTES")
+	if len(combinedRenderConfig("", routes).Routes) == 0 {
+		return "", errors.New("HotelsCombined pagination routes are not configured")
+	}
+	return combinedFetchWithRoutes(ctx, target, "primary-price", routes)
 }
 
 func combinedFetchWithRoutes(ctx context.Context, target, marker, routeNames string) (string, error) {
 	routeConfig := os.Getenv("TRVL_HOTEL_RENDER_CONFIG")
-	if routeConfig == "" || routeNames == "" {
+	if routeConfig == "" {
 		return "", errors.New("HotelsCombined rendered-page routes are not configured")
 	}
-	routes := strings.Split(routeNames, ",")
-	for i := range routes {
-		routes[i] = strings.TrimSpace(routes[i])
-	}
-	client, err := scraper.New(scraper.Config{RoutesConfig: routeConfig, Routes: routes, AllowedHosts: []string{"www.hotelscombined.com"}, EnvFrom: []string{"SCRAPEDO_API_KEY", "SCRAPERAPI_KEY", "SCRAPINGANT_API_KEY", "SCRAPEOPS_API_KEY", "ZENROWS_API_KEY", "DECODO_API_KEY", "BRIGHTDATA_TOKEN", "CONTEXT_DEV_API_KEY"}, MaxAttempts: len(routes), Timeout: 145 * time.Second})
+	client, err := scraper.New(combinedRenderConfig(routeConfig, routeNames))
 	if err != nil {
 		return "", err
 	}
@@ -488,6 +489,17 @@ func combinedFetchWithRoutes(ctx context.Context, target, marker, routeNames str
 		return "", errors.New("HotelsCombined returned no rendered page")
 	}
 	return *report.Content, nil
+}
+
+// An empty route list delegates route selection to Gottem's configured order.
+func combinedRenderConfig(routeConfig, routeNames string) scraper.Config {
+	var routes []string
+	for _, route := range strings.Split(routeNames, ",") {
+		if route = strings.TrimSpace(route); route != "" {
+			routes = append(routes, route)
+		}
+	}
+	return scraper.Config{RoutesConfig: routeConfig, Routes: routes, AllowedHosts: []string{"www.hotelscombined.com"}, EnvFrom: []string{"SCRAPEDO_API_KEY", "SCRAPERAPI_KEY", "SCRAPINGANT_API_KEY", "SCRAPEOPS_API_KEY", "ZENROWS_API_KEY", "DECODO_API_KEY", "BRIGHTDATA_TOKEN", "CONTEXT_DEV_API_KEY"}, MaxAttempts: len(routes), Timeout: 145 * time.Second}
 }
 
 // combinedParseHTML reads rendered search results, irrespective of the renderer.

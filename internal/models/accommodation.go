@@ -255,7 +255,7 @@ func EvaluateAccommodationOffer(need AccommodationNeed, offer AccommodationOffer
 
 	for _, amenity := range requiredAccommodationAmenities(need) {
 		if !offerHasAmenity(offer.Amenities, amenity) {
-			missing = appendUniqueString(missing, "amenity:"+amenity)
+			unknown = appendUniqueString(unknown, "amenity:"+amenity)
 		}
 	}
 
@@ -451,12 +451,26 @@ func requiredAccommodationAmenities(need AccommodationNeed) []string {
 
 func offerHasAmenity(amenities []string, required string) bool {
 	required = normalizeAmenity(required)
+	if required == "" {
+		return false
+	}
 	for _, amenity := range amenities {
-		if amenity == required || strings.Contains(amenity, required) || strings.Contains(required, amenity) {
+		if normalizeAmenity(amenity) == required {
 			return true
 		}
 	}
 	return false
+}
+
+// UnverifiedAmenities returns requested amenities for which the listing has no evidence.
+func UnverifiedAmenities(have, want []string) []string {
+	var unknown []string
+	for _, amenity := range want {
+		if strings.TrimSpace(amenity) != "" && !offerHasAmenity(have, amenity) {
+			unknown = appendUniqueString(unknown, amenity)
+		}
+	}
+	return unknown
 }
 
 func normalizeAmenityList(values []string) []string {
@@ -474,9 +488,10 @@ func normalizeAmenityList(values []string) []string {
 func normalizeAmenity(value string) string {
 	value = strings.ToLower(strings.TrimSpace(value))
 	value = strings.ReplaceAll(value, "-", " ")
+	value = strings.ReplaceAll(value, "_", " ")
 	value = strings.Join(strings.Fields(value), " ")
 	switch value {
-	case "free wifi", "wi fi", "wireless internet":
+	case "free wifi", "free wi fi", "wi fi", "wireless internet":
 		return "wifi"
 	case "washer", "washing machine":
 		return "washing machine"

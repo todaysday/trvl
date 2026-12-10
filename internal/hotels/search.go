@@ -687,6 +687,10 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 		sortHotels(hotels, opts.Sort, opts.CenterLat, opts.CenterLon)
 	}
 
+	for i := range hotels {
+		hotels[i].UnverifiedAmenities = models.UnverifiedAmenities(hotels[i].Amenities, opts.Amenities)
+	}
+
 	// When the eco-certified filter is active, all returned hotels have
 	// Google's sustainability certification — mark them accordingly.
 	if opts.EcoCertified {

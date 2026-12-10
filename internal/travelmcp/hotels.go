@@ -28,8 +28,8 @@ func searchOpenBNB(ctx context.Context, client *mcpbridge.Client, req HotelReque
 	if req.MinBathrooms > 0 {
 		args["minBathrooms"] = req.MinBathrooms
 	}
-	if len(req.Amenities) > 0 {
-		args["amenities"] = req.Amenities
+	if amenities := openBNBAmenityFilters(req.Amenities); len(amenities) > 0 {
+		args["amenities"] = amenities
 	}
 	if req.MinRating > 0 && req.MinRating <= 5 {
 		args["minRating"] = req.MinRating
@@ -78,6 +78,32 @@ func searchOpenBNB(ctx context.Context, client *mcpbridge.Client, req HotelReque
 		return hotels, fmt.Errorf("OpenBNB skipped malformed listings; results are partial")
 	}
 	return hotels, checkArrayParse(len(rows), len(hotels))
+}
+
+// openBNBAmenityFilters forwards only filters supported by the Airbnb connector.
+func openBNBAmenityFilters(requested []string) []string {
+	supported := map[string]bool{}
+	for _, key := range strings.Fields("wifi kitchen washer dryer air_conditioning heating dedicated_workspace tv hair_dryer iron pool hot_tub free_parking ev_charger crib king_bed gym bbq_grill breakfast indoor_fireplace self_check_in smoking_allowed smoke_alarm carbon_monoxide_alarm waterfront step_free_access wide_guest_entrance disabled_parking step_free_bedroom wide_bedroom_entrance step_free_bathroom wide_bathroom_entrance ceiling_or_mobile_hoist shower_grab_bar toilet_grab_bar step_free_shower shower_or_bath_chair") {
+		supported[key] = true
+	}
+	var result []string
+	seen := map[string]bool{}
+	for _, value := range requested {
+		key := strings.NewReplacer(" ", "_", "-", "_").Replace(strings.ToLower(strings.TrimSpace(value)))
+		switch key {
+		case "free_wifi", "wi_fi", "free_wi_fi", "wireless_internet":
+			key = "wifi"
+		case "washing_machine":
+			key = "washer"
+		case "workspace", "work_desk":
+			key = "dedicated_workspace"
+		}
+		if supported[key] && !seen[key] {
+			result = append(result, key)
+			seen[key] = true
+		}
+	}
+	return result
 }
 
 func mapOpenBNB(m map[string]any, req HotelRequest) (models.HotelResult, bool) {

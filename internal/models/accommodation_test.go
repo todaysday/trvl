@@ -260,3 +260,17 @@ func TestModelPureRankingAndConfidenceHelpers(t *testing.T) {
 		t.Fatalf("ParseDate = %v/%v", parsed, err)
 	}
 }
+
+func TestAmenityEvidenceDoesNotTreatUnknownAsAbsent(t *testing.T) {
+	need := AccommodationNeed{RequiredAmenities: []string{"wifi", "washing_machine", "balcony"}}
+	got := EvaluateAccommodationOffer(need, AccommodationOffer{Amenities: []string{"free_wifi", "washer"}}, time.Now())
+	if !containsString(got.UnknownCriteria, "amenity:balcony") {
+		t.Fatalf("unknown: %v", got.UnknownCriteria)
+	}
+	if containsString(got.MissingCriteria, "amenity:balcony") || containsString(got.UnknownCriteria, "amenity:wifi") || containsString(got.UnknownCriteria, "amenity:washing machine") {
+		t.Fatalf("missing=%v unknown=%v", got.MissingCriteria, got.UnknownCriteria)
+	}
+	if got.CriteriaMatched {
+		t.Fatal("unverified balcony must not be reported as matched")
+	}
+}

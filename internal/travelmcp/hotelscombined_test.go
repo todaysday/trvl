@@ -1,8 +1,10 @@
 package travelmcp
 
 import (
+	"context"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -254,5 +256,34 @@ func TestCombinedOfferCacheExpiresAndSeparatesStays(t *testing.T) {
 	other.CheckOut = "2027-02-13"
 	if cache.get(other, now) != nil || cache.get(key, now.Add(20*time.Minute)) != nil {
 		t.Fatal("returned an offer for a different stay or after expiration")
+	}
+}
+
+func TestGenericAmenityFiltersOnlyUseSupportedFilters(t *testing.T) {
+	got := openBNBAmenityFilters([]string{"free_wifi", "washing machine", "balcony"})
+	if !reflect.DeepEqual(got, []string{"wifi", "washer"}) {
+		t.Fatalf("Airbnb filters: %v", got)
+	}
+	result, err := combinedSearchOptions("https://www.hotelscombined.com/hotels/example", HotelRequest{Amenities: []string{"free_wifi", "washing machine", "balcony"}})
+	if err != nil || !strings.Contains(result, "wifi") {
+		t.Fatalf("HotelsCombined result %q, error %v", result, err)
+	}
+}
+
+func TestCombinedRenderUsesGottemDefaultOrder(t *testing.T) {
+	cfg := combinedRenderConfig("/routes.toml", "")
+	if len(cfg.Routes) != 0 || cfg.MaxAttempts != 0 {
+		t.Fatalf("default fallback config: %#v", cfg)
+	}
+	page := combinedRenderConfig("/routes.toml", " page2.a, page2.b ")
+	if !reflect.DeepEqual(page.Routes, []string{"page2.a", "page2.b"}) || page.MaxAttempts != 2 {
+		t.Fatalf("pagination config: %#v", page)
+	}
+}
+
+func TestCombinedPaginationRejectsEmptyRoutes(t *testing.T) {
+	t.Setenv("TRVL_HOTEL_RENDER_PAGE2_ROUTES", " , ")
+	if _, err := combinedFetchPage(context.Background(), "https://www.hotelscombined.com/", 2); err == nil {
+		t.Fatal("empty pagination routes must not fall back to the first page")
 	}
 }

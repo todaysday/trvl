@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/url"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -73,7 +72,7 @@ func combinedDetails(ctx context.Context, name, sourceURL string, params map[str
 	if strings.TrimSpace(name) == "" || len(name) > 200 {
 		return nil, errors.New("invalid HotelsCombined hotel name")
 	}
-	body, err := combinedFetchWithRoutes(ctx, detailURL, "overviewSection", os.Getenv("TRVL_HOTEL_DETAIL_ROUTES"))
+	body, err := combinedFetchWithRoutes(ctx, detailURL, "overviewSection", "")
 	if err != nil {
 		return nil, err
 	}

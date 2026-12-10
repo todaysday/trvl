@@ -93,9 +93,7 @@ func filterHotelsCounted(hotels []models.HotelResult, opts HotelSearchOptions) (
 				continue
 			}
 		}
-		if len(opts.Amenities) > 0 && !hasAllAmenities(h.Amenities, opts.Amenities) {
-			continue
-		}
+		h.UnverifiedAmenities = models.UnverifiedAmenities(h.Amenities, opts.Amenities)
 		if opts.Brand != "" && !strings.Contains(strings.ToLower(h.Name), strings.ToLower(opts.Brand)) {
 			continue
 		}
@@ -142,21 +140,6 @@ func priceComparableToTarget(h models.HotelResult, target string) bool {
 // should not be treated as "zero stars".
 func filterByStars(hotels []models.HotelResult, minStars int) []models.HotelResult {
 	return filterHotels(hotels, HotelSearchOptions{Stars: minStars})
-}
-
-// hasAllAmenities returns true if the hotel's amenities contain every
-// requested amenity (case-insensitive substring match).
-func hasAllAmenities(have, want []string) bool {
-	set := make(map[string]bool, len(have))
-	for _, a := range have {
-		set[strings.ToLower(a)] = true
-	}
-	for _, req := range want {
-		if !set[strings.ToLower(strings.TrimSpace(req))] {
-			return false
-		}
-	}
-	return true
 }
 
 // sortHotels sorts hotel results in-place by the given criteria.

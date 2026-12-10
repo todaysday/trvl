@@ -147,30 +147,6 @@ func TestLooksLikeHotelName(t *testing.T) {
 
 // --- search.go pure functions ---
 
-func TestHasAllAmenities(t *testing.T) {
-	tests := []struct {
-		name string
-		have []string
-		want []string
-		ok   bool
-	}{
-		{"all_present", []string{"WiFi", "Pool", "Gym"}, []string{"wifi", "pool"}, true},
-		{"missing_one", []string{"WiFi"}, []string{"wifi", "pool"}, false},
-		{"empty_want", []string{"WiFi"}, nil, true},
-		{"empty_have", nil, []string{"wifi"}, false},
-		{"both_empty", nil, nil, true},
-		{"whitespace_trimmed", []string{"WiFi", "Pool"}, []string{" WiFi "}, true}, // TrimSpace makes it match
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := hasAllAmenities(tt.have, tt.want)
-			if got != tt.ok {
-				t.Errorf("hasAllAmenities(%v, %v) = %v, want %v", tt.have, tt.want, got, tt.ok)
-			}
-		})
-	}
-}
-
 func TestMedianHotelCoords(t *testing.T) {
 	t.Run("empty", func(t *testing.T) {
 		_, _, ok := medianHotelCoords(nil)

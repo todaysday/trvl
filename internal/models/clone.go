@@ -126,6 +126,7 @@ func (h HotelResult) Clone() HotelResult {
 	}
 	h.Sources = ClonePriceSources(h.Sources)
 	h.Amenities = slices.Clone(h.Amenities)
+	h.UnverifiedAmenities = slices.Clone(h.UnverifiedAmenities)
 	h.PriceWarnings = slices.Clone(h.PriceWarnings)
 	h.Confidence = h.Confidence.Clone()
 	return h
