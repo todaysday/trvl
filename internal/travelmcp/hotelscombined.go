@@ -23,6 +23,9 @@ import (
 
 var combinedLocation = regexp.MustCompile(`^[A-Za-z0-9]+(?:[ ,_-]+[A-Za-z0-9]+)*$`)
 var combinedSiteCode = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$`)
+var combinedSearchPath = regexp.MustCompile(`^/hotels/([^/]+)-[cp]([0-9]+)(?:-h[0-9]+)?/([0-9]{4}-[0-9]{2}-[0-9]{2})/([0-9]{4}-[0-9]{2}-[0-9]{2})/([0-9]+)adults$`)
+var combinedSlugChars = regexp.MustCompile(`[^A-Za-z0-9]+`)
+var combinedNumericID = regexp.MustCompile(`^[0-9]+$`)
 
 var combinedAmenities = map[string]string{
 	"air-conditioned": "ac", "air conditioning": "ac", "ac": "ac",
@@ -60,6 +63,39 @@ type combinedRendered struct {
 }
 
 type combinedOffer struct{ Seller, Price, URL, Terms string }
+
+// Search results can omit the detail link. Their booking codes contain the HC
+// property ID; only construct a reference when every available code agrees.
+func combinedSearchDetailReference(name string, offers []combinedOffer, target string) string {
+	u, err := url.Parse(target)
+	if err != nil || u.Scheme != "https" || u.Host != "www.hotelscombined.com" || u.User != nil {
+		return ""
+	}
+	path := combinedSearchPath.FindStringSubmatch(u.Path)
+	if len(path) != 6 {
+		return ""
+	}
+	id := ""
+	for _, offer := range offers {
+		link, err := url.Parse(offer.URL)
+		if err != nil || link.Scheme != "https" || link.Host != "www.hotelscombined.com" || link.Path != "/book/hotel" {
+			return ""
+		}
+		code := strings.Split(link.Query().Get("code"), ".")
+		if len(code) != 5 || !combinedNumericID.MatchString(code[2]) || !combinedNumericID.MatchString(code[3]) {
+			return ""
+		}
+		if id != "" && id != code[3] {
+			return ""
+		}
+		id = code[3]
+	}
+	slug := strings.Trim(combinedSlugChars.ReplaceAllString(name, "-"), "-")
+	if id == "" || slug == "" {
+		return ""
+	}
+	return combinedDetailReference(fmt.Sprintf("https://www.hotelscombined.com/hotels/%s,%s-p%s-h%s-details/%s/%s/%sadults", slug, path[1], path[2], id, path[3], path[4], path[5]))
+}
 
 var (
 	combinedCardStars        = regexp.MustCompile(`is a ([0-9]+) stars? property`)
@@ -546,6 +582,9 @@ func combinedParseHTML(r io.Reader, target string, req HotelRequest) ([]models.H
 			}
 		}
 		walk(card)
+		if row.DetailURL == "" {
+			row.DetailURL = combinedSearchDetailReference(row.Name, row.Offers, target)
+		}
 		data = append(data, row)
 	}
 	rows := combinedParseRendered(data, target, req)
