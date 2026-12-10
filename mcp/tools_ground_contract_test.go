@@ -309,6 +309,7 @@ func routeURLs(routes []map[string]any) []string {
 // first 20 rows in search order reach both copies, count says 20 and
 // total_count says how many were found.
 func TestSearchGroundDefaultCapsBothCopiesAt20(t *testing.T) {
+	t.Setenv("TRVL_DETAIL_CACHE_DIR", t.TempDir())
 	fixture := groundContractFixture(53)
 	stubGroundRoutes(t, fixture)
 	got := callSearchGround(t, groundContractArgs)
@@ -339,7 +340,23 @@ func TestSearchGroundDefaultCapsBothCopiesAt20(t *testing.T) {
 	if strings.Contains(got.userText, "Outbound:") || strings.Contains(got.userText, "Inbound:") {
 		t.Errorf("one-way text copy should carry no direction header:\n%s", got.userText)
 	}
-	assertCompactJSONOf(t, got.assistant, got.structured)
+	assertUnderPromise(t, got)
+	// Detail IDs and the original references travel with all twenty routes.
+	// Keep the full JSON copy whenever both copies fit in the reply budget.
+	for _, r := range routes {
+		if argString(r, "detail_id") == "" || r["source_refs"] == nil {
+			t.Fatal("missing ground detail reference")
+		}
+	}
+	if got.assistant == structuredOnlyNote {
+		raw, _ := json.Marshal(got.structured)
+		if got.size-encodedSize(got.assistant)+encodedSize(string(raw)) < replyBudget {
+			t.Fatal("JSON mirror omitted despite fitting")
+		}
+		assertPointerReply(t, got)
+	} else {
+		assertCompactJSONOf(t, got.assistant, got.structured)
+	}
 }
 
 // TestSearchGroundCapIsAutomatic pins the operator rule that trvl sizes the

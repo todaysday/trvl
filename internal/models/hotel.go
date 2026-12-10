@@ -155,6 +155,19 @@ type Room struct {
 	InventoryOptions   []RoomInventoryQuote `json:"inventory_options,omitempty"`
 }
 
+// MonthlyRentOption compares paying a whole month with using fewer nights.
+// The longer lease dates and amount are estimates, not verified inventory.
+type MonthlyRentOption struct {
+	RentalCheckOut        string  `json:"rental_check_out"`
+	RentalNights          int     `json:"rental_nights"`
+	RequestedNights       int     `json:"requested_nights"`
+	ComparisonTotal       float64 `json:"comparison_total"`
+	EffectiveNightlyPrice float64 `json:"effective_nightly_price"`
+	Currency              string  `json:"currency"`
+}
+
+const PriceWarningMonthlyRequiresLongerStay = "monthly_requires_longer_stay"
+
 // HotelResult represents a single hotel from a search.
 type HotelResult struct {
 	Name          string               `json:"name"`
@@ -203,10 +216,11 @@ type HotelResult struct {
 	// Monthly rentals only (PriceBasis monthly): Price stays the monthly rent.
 	// NightlyEquivalent is rent x 12 / 365, set only where the provider prorates
 	// part-months by day; it is a comparison figure, never a nightly rate.
-	NightlyEquivalent float64 `json:"nightly_equivalent,omitempty"`
-	MonthlyBilling    string  `json:"monthly_billing,omitempty"` // prorated_daily|per_listing|not_stated
-	MinStayNights     int     `json:"min_stay_nights,omitempty"` // listing's own minimum, when published
-	MinStayMonths     int     `json:"min_stay_months,omitempty"`
+	MonthlyOption     *MonthlyRentOption `json:"monthly_option,omitempty"`
+	NightlyEquivalent float64            `json:"nightly_equivalent,omitempty"`
+	MonthlyBilling    string             `json:"monthly_billing,omitempty"` // prorated_daily|per_listing|not_stated
+	MinStayNights     int                `json:"min_stay_nights,omitempty"` // listing's own minimum, when published
+	MinStayMonths     int                `json:"min_stay_months,omitempty"`
 	// PerNightKey is the per-night figure a monthly rent is filtered and
 	// sorted by (hotels.perNightKey); internal only.
 	PerNightKey     float64   `json:"-"`

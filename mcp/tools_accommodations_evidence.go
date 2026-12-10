@@ -769,7 +769,17 @@ func accommodationEvidenceHasWarning(evidence []models.AccommodationEvidence, wa
 }
 
 func accommodationSearchSummary(resp accommodationSearchResponse) string {
-	return accommodationSearchSummaryText(resp) + hotelFartherNote(resp.FartherOmitted, resp.MaxDistanceKm, resp.ProviderStatuses)
+	summary := accommodationSearchSummaryText(resp)
+	if len(resp.MonthlyAlternatives) > 0 {
+		summary += " See monthly_alternatives for monthly listings. Verify prices, availability and lease terms separately."
+		for _, alt := range resp.MonthlyAlternatives {
+			if o := alt.MonthlyOption; o != nil {
+				summary += fmt.Sprintf(" The comparison assumes a lease through %s and spreads the full rent across %d requested nights.", o.RentalCheckOut, o.RequestedNights)
+				break
+			}
+		}
+	}
+	return summary + hotelFartherNote(resp.FartherOmitted, resp.MaxDistanceKm, resp.ProviderStatuses)
 }
 
 func accommodationSearchSummaryText(resp accommodationSearchResponse) string {
@@ -785,6 +795,9 @@ func accommodationSearchSummaryText(resp accommodationSearchResponse) string {
 			return msg
 		}
 		return fmt.Sprintf("No accommodation candidates found in %s.", location)
+	}
+	if resp.Count == 0 && resp.CandidateCount == 0 && len(resp.MonthlyAlternatives) > 0 {
+		return fmt.Sprintf("Only monthly rentals were found in %s.", location)
 	}
 	if resp.Count == 0 {
 		return fmt.Sprintf("No criteria-matched accommodation offers found in %s after checking %d candidate properties. Discovery prices remain candidate-only; inspect rejected_offers and candidates for missing or unknown criteria.", location, resp.CandidateCount)

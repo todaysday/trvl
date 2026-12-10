@@ -36,7 +36,7 @@ func assertMonthly(t *testing.T, provider string, hs []models.HotelResult) {
 // Spotahome quote monthly rents (fixtures: Lisbon rooms 470-950 EUR, Munich
 // flats 1,200-1,750 EUR, a Lisbon flat 1,850 EUR with bills).
 func TestMonthlyRentalProvidersTagMonthlyPrices(t *testing.T) {
-	uni, err := parseUniplacesOffers(loadUniplacesFixture(t), "lisbon", "")
+	uni, err := parseUniplacesOffers(loadUniplacesFixture(t), "lisbon")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,13 +46,13 @@ func TestMonthlyRentalProvidersTagMonthlyPrices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertMonthly(t, "wunderflats", parseWunderflatsListings(pd.ListingResults, ""))
+	assertMonthly(t, "wunderflats", parseWunderflatsListings(pd.ListingResults))
 
 	raw, err := os.ReadFile("testdata/spotahome_lisbon.data")
 	if err != nil {
 		t.Fatal(err)
 	}
-	spot, err := parseSpotahomeData(raw, "lisbon", "")
+	spot, err := parseSpotahomeData(raw, "lisbon")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestMonthlyRentalProvidersTagMonthlyPrices(t *testing.T) {
 // to a 4,170 USD/mo monthlyPrice) and Blueground (lowestRent 1,120 EUR with a
 // 2-month minimum stay) quote monthly rents too.
 func TestMoreMonthlyProvidersTagMonthlyPrices(t *testing.T) {
-	anyplace, err := parseAnyplaceListings(loadAnyplaceCityFixture(t), "")
+	anyplace, err := parseAnyplaceListings(loadAnyplaceCityFixture(t))
 	if err != nil {
 		t.Fatal(err)
 	}

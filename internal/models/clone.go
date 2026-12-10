@@ -103,6 +103,7 @@ func (r Room) Clone() Room {
 
 // Clone returns a caller-private hotel and every source-specific quote/fact.
 func (h HotelResult) Clone() HotelResult {
+	h.MonthlyOption = cloneValue(h.MonthlyOption)
 	h.SourceRefs = slices.Clone(h.SourceRefs)
 	if h.SourceDetails != nil {
 		details := make([]HotelSourceDetails, len(h.SourceDetails))

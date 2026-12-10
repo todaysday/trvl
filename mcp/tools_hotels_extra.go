@@ -250,6 +250,7 @@ func handleSearchHotelByName(ctx context.Context, args map[string]any, elicit El
 	}
 
 	displayLoc := name
+	captureHotels(ctx, hotelSearchRequest{CheckIn: checkIn, CheckOut: checkOut}, results)
 	if location != "" {
 		displayLoc = name + " in " + location
 	}
@@ -269,12 +270,17 @@ func handleSearchHotelByName(ctx context.Context, args map[string]any, elicit El
 		Notice:            notice,
 	}
 
-	content, err := buildAnnotatedContentBlocks(summary, resp)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	return content, resp, nil
+	pinned := hotelSummaryPins(results)
+	return fitSearchReply(results, dropTail(func(h models.HotelResult) bool { return pinned[hotelPinKey(h)] }), func(shown []models.HotelResult, trimmed bool) (string, any) {
+		if !trimmed {
+			return summary, resp
+		}
+		view := *result
+		view.Hotels, view.Count = shown, len(shown)
+		trimmedView := resp
+		trimmedView.HotelSearchResult = &view
+		return summary + budgetNote(len(shown), len(results), "hotels", "location or a more specific name"), trimmedView
+	})
 }
 
 // --- Suggestion builders ---

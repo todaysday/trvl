@@ -70,3 +70,24 @@ func TestSourceConfigurationSeparatesCachedRequests(t *testing.T) {
 		t.Fatalf("configuration key: %s", got)
 	}
 }
+
+func TestCarSourcesStayInCategory(t *testing.T) {
+	want := []string{"skyscanner"}
+	if got := Valid(Cars); !reflect.DeepEqual(got, want) {
+		t.Fatalf("wrong car catalog %v", got)
+	}
+	for _, category := range []Category{Cars, ""} {
+		got, err := Normalize([]string{" trvl.Skyscanner ", "skyscanner"}, category)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("car IDs in %q: %v %v", category, got, err)
+		}
+	}
+	for _, category := range []Category{Flights, Hotels, Ground} {
+		if _, err := Normalize(want, category); err == nil {
+			t.Errorf("car provider accepted in %s", category)
+		}
+	}
+	if _, err := Normalize([]string{"kiwi"}, Cars); err == nil {
+		t.Fatal("flight provider accepted in cars")
+	}
+}

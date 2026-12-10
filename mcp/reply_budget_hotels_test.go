@@ -146,16 +146,22 @@ func TestReplyBudgetHotelsUnderBudgetUnchanged(t *testing.T) {
 	if strings.Contains(got.userText, "Showing") || strings.Contains(got.userText, "50 KB") {
 		t.Errorf("under-budget summary changed:\n%s", got.userText)
 	}
-	// Every field of every row ships as the search returned it.
+	// Check both copies with the generated IDs intact. Only the per-call
+	// detail ID is absent from the original hotel search fixture.
+	assertTextCopyMatches(t, got)
+	rows, _ := got.structured["hotels"].([]any)
+	for _, item := range rows {
+		row, _ := item.(map[string]any)
+		delete(row, "detail_id")
+	}
 	raw, _ := json.Marshal(budgetHotelFixture(5, 200))
 	var want any
 	if err := json.Unmarshal(raw, &want); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(got.structured["hotels"], want) {
+	if !reflect.DeepEqual(rows, want) {
 		t.Errorf("under-budget hotel rows differ from the search result")
 	}
-	assertTextCopyMatches(t, got)
 }
 
 // TestReplyBudgetHotelsFloor drives the cut to its floor: only the two pinned

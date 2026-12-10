@@ -290,8 +290,13 @@ func flatioItemToHotel(item flatioLDItem, defCurrency string) (models.HotelResul
 	if id == "" {
 		return models.HotelResult{}, false
 	}
+	monthly := flatioMonthly(item.Offers.PriceSpecification)
 	currency := strings.ToUpper(strings.TrimSpace(item.Offers.PriceCurrency))
 	if currency == "" {
+		if monthly {
+			// The search currency is not evidence of the rent's denomination.
+			return models.HotelResult{}, false
+		}
 		currency = defCurrency
 	}
 	name := strings.TrimSpace(item.Name)
@@ -314,7 +319,7 @@ func flatioItemToHotel(item flatioLDItem, defCurrency string) (models.HotelResul
 		Currency:   currency,
 		BookingURL: url,
 	}}
-	if flatioMonthly(item.Offers.PriceSpecification) {
+	if monthly {
 		h.PriceBasis = models.PriceBasisMonthly
 		h.Sources[0].PriceBasis = models.PriceBasisMonthly
 	}

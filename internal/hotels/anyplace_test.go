@@ -26,7 +26,7 @@ func loadAnyplaceCityFixture(t *testing.T) json.RawMessage {
 // single "anyplace" price source.
 func TestParseAnyplaceListingsFixture(t *testing.T) {
 	raw := loadAnyplaceCityFixture(t)
-	hotels, err := parseAnyplaceListings(raw, "")
+	hotels, err := parseAnyplaceListings(raw)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestParseAnyplaceListingsSkipsUnpriced(t *testing.T) {
 		{"id":"b","title":"Zero price","price":0,"currency":"USD","lat":1,"long":2},
 		{"id":"c","title":"Negative price","price":-5,"currency":"USD","lat":1,"long":2}
 	]}}`)
-	hotels, err := parseAnyplaceListings(raw, "EUR")
+	hotels, err := parseAnyplaceListings(raw)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -110,19 +110,14 @@ func TestParseAnyplaceListingsSkipsUnpriced(t *testing.T) {
 }
 
 func TestAnyplaceCurrency(t *testing.T) {
-	cases := []struct {
-		currency, fallback, want string
-	}{
-		{"USD", "", "USD"},
-		{"eur", "", "EUR"},
-		{"", "gbp", "GBP"},
-		{"", "", "USD"},
-		{" usd ", "", "USD"},
-	}
-	for _, c := range cases {
-		if got := anyplaceCurrency(c.currency, c.fallback); got != c.want {
-			t.Errorf("anyplaceCurrency(%q,%q) = %q, want %q", c.currency, c.fallback, got, c.want)
-		}
+	raw := json.RawMessage(`{"pageProps":{"listings":[
+		{"id":"a","title":"Unknown currency","price":700,"monthlyPrice":600},
+		{"id":"b","title":"Known currency","price":700,"monthlyPrice":600,"currency":" eur "}
+	]}}`)
+	hotels, err := parseAnyplaceListings(raw)
+	if err != nil || len(hotels) != 1 || hotels[0].HotelID != "b" || hotels[0].Currency != "EUR" ||
+		!strings.Contains(hotels[0].Description, "600 EUR/mo") {
+		t.Fatalf("want only the known EUR rent, got %+v err=%v", hotels, err)
 	}
 }
 

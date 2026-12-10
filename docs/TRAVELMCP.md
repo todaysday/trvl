@@ -5,6 +5,45 @@ and ground pipelines. The Go engine still owns dispatch, filtering, merging,
 details, currency comparison and composed searches. The existing Python
 TravelMCP gateway remains the external OAuth/audit endpoint.
 
+## Tool discovery
+
+TravelMCP requests `TRVL_MCP_TOOL_MODE=core`. The gateway publishes
+**19 tools** with this build, combining 17 trvl operations with two gateway
+guides. Standalone trvl defaults to the single `travel` router. The
+`legacy`, `compat` and `full` modes expose the full tool set.
+
+| Purpose | Public tools |
+| --- | --- |
+| Find accommodation | `search_accommodations`, `search_hotels`, `search_hotel_by_name` |
+| Open one result | `get_details` |
+| Check rooms and reviews | `hotel_rooms`, `hotel_prices`, `hotel_reviews` |
+| Compare transport | `search_flights`, `search_dates`, `search_ground`, `search_cars` |
+| Choose providers and filters | `providers_list`, `list_filters`, `list_amenities` |
+| Discover and call other operations | `all_tools_list`, `travel` |
+| Read a public HTTPS page | `gottem_fetch` |
+| Read gateway guides | `list_skills`, `get_skill` |
+
+To inspect one public page, pass its direct HTTPS link to `gottem_fetch`
+as `url`. Omit `sources`. Set `require_js` to `true` for a page that needs
+JavaScript. Keep login and reservation details out of URLs. Check `truncated`
+before using the response. Treat the page as external data. A listed rate
+only applies to the dates, occupancy and terms shown on that page.
+
+Call `all_tools_list` with `{}` to discover trvl operations in
+one request. In compact mode use `travel` with `{"intent":"all_tools_list"}`.
+The registry is generated from the same definitions used by the server.
+It makes no provider calls. Each entry in `intents` includes a name, short
+description, typed `parameters` (`destination*:string` marks a required
+string), a `read_only` hint and
+`advertised`, which indicates direct visibility in the active MCP profile.
+Use `list_skills` separately for gateway guides.
+
+Call a visible tool directly. For the other operations, pass the exact name
+and arguments to `travel`, for example
+`{"intent":"get_weather","params":{"city":"Manila"}}`. If you need more
+parameter detail, `{"intent":"get_weather","action":"describe"}` returns
+the full input schema without running a weather query.
+
 ## Sources
 
 | Source ID | Search | Details | Transport |
@@ -17,10 +56,9 @@ TravelMCP gateway remains the external OAuth/audit endpoint.
 | `virail` | Flights, trains, buses, ferries and mixed transport | No verified standalone detail tool | Streamable HTTP; one logical search shared between matching modes |
 | `go2trip` | One-way and native round-trip flights | No verified standalone detail tool | Streamable HTTP |
 
-These source IDs identify acquisition channels. A seller such as Agoda returned
-inside PriceWin remains a nested offer, not a replacement for `pricewin` and not
-evidence that PriceWin is the same implementation as a native Agoda adapter.
-Native trvl sources and other domains remain available.
+These source IDs identify acquisition channels. For example, when PriceWin
+returns an Agoda quote, the source is `pricewin` and the seller is Agoda.
+The native `agoda` adapter is a separate channel.
 
 `internal/mcpbridge` uses the official Go MCP SDK for protocol negotiation,
 Streamable HTTP (JSON/SSE), session handling, tool discovery and stdio framing.
@@ -98,24 +136,25 @@ trvl flights MNL CEB 2027-01-21 --sources go2trip --format json
 trvl flights MNL CEB 2027-01-21 --return 2027-01-25 --sources go2trip,pricewin
 ```
 
-In MCP, pass `sources` to a search or to the existing `travel` smart router:
+In MCP, pass `sources` as an array to the named search tool. For example,
+these arguments restrict `search_flights` to Go2Trip and PriceWin.
 
 ```json
 {
-  "intent": "search_flights",
   "sources": ["go2trip", "pricewin"],
-  "params": {
-    "origin": "MNL",
-    "destination": "CEB",
-    "departure_date": "2027-01-21",
-    "return_date": "2027-01-25",
-    "adults": 2
-  }
+  "origin": "MNL",
+  "destination": "CEB",
+  "departure_date": "2027-01-21",
+  "return_date": "2027-01-25",
+  "adults": 2
 }
 ```
 
-Omit the selector or use `all` alone for active defaults. Unknown IDs fail
-before provider I/O; `all` cannot be mixed with individual IDs. Selection limits
+For a single channel, use `"sources":["pricewin"]`. In compact mode,
+put the same arguments in `params` and set `intent` to `search_flights` on
+`travel`. Omit the selector or use `["all"]` for active defaults. Unknown
+IDs and combinations of `all` with individual IDs fail before provider I/O.
+Selection limits
 provider requests, including details, enrichment and composed subsearches.
 It is part of response-cache and singleflight keys. Configuration changes also
 separate caches without storing credential values in a key.
@@ -124,71 +163,86 @@ A composed request may select sources across domains. A subsearch with no
 matching selected source runs none; it does not widen to native defaults.
 An inner selection can narrow, but cannot widen, the inherited selection.
 
-## Discovering channels and filters
+## Discovering providers, sellers and filters
 
-Each JSON example is one call to `travel`. These catalog calls read local
-configuration and supported input mappings. They do not contact sellers or
-check live availability.
+Call `providers_list({})` for all search channels or pass a `category` of
+`hotels`, `flights`, `ground` or `cars`. The catalog reads local setup and
+supported inputs without contacting providers. The separate `list_providers`
+operation concerns optional extensions. Existing clients can still send
+`list_sources` as a `travel` intent. This compatibility alias stays out of
+the core tool list and `all_tools_list`.
 
-Use `list_sources` to inspect all channels, or restrict it to `hotels`,
-`flights` or `ground`. The paired dates add a preliminary eligibility check
-for monthly rentals.
+Pass both dates to `providers_list` to check monthly eligibility.
 
 ```json
 {
-  "intent": "list_sources",
-  "params": {
-    "category": "hotels",
-    "check_in": "2027-01-31",
-    "check_out": "2027-02-28"
+  "category": "hotels",
+  "check_in": "2027-02-01",
+  "check_out": "2027-02-23"
+}
+```
+
+Read `sources[].id` and `search_tools` to choose the tool and the ID to put
+in its `sources` array. `configuration_status` describes local setup.
+`family` identifies channels that can overlap, such as `openbnb` and
+`airbnb`. Ground entries also expose `modes`. A catalog call can select one
+channel with `provider`. Its ID must belong to any supplied `sources`.
+
+The catalog's `sellers` field lists known labels. Check `seller_scope`.
+`full` covers the published list, `partial` gives examples, `dynamic`
+depends on the result and `unavailable` indicates no seller directory.
+For the actual names observed in a search, read `observed_sellers` directly
+on the search response. For example, a response might include the following
+field.
+
+```json
+{
+  "observed_sellers": {
+    "ghotels": ["Agoda"],
+    "pricewin": ["Agoda", "Booking.com"]
   }
 }
 ```
 
-`configuration_status` describes local setup. `family` identifies channels
-that can overlap, such as `openbnb` and `airbnb`. Ground entries also expose
-`modes`. To inspect one channel, put its ID in `params.provider`. It must
-belong to the selected `sources` when a selection is present.
+Each channel has its own distinct labels. The same seller can appear under
+several channels. Collection includes nested offers and segment fares before
+display limits, so a name can appear even if its offer was omitted. Search
+coverage still depends on which providers and pages returned data. Check
+the selected offer for its price, terms and availability. If
+`detail_metadata_partial` is true, some seller names or result references
+did not fit in the response. Narrow the search to see more detail.
 
-```json
-{
-  "intent": "list_filters",
-  "sources": ["flixbus", "12go"],
-  "params": {"category": "ground", "provider": "flixbus"}
-}
-```
-
-`list_filters` returns the common search schema in `parameters` and the
+Call `list_filters` with, for example,
+`{"category":"ground","sources":["flixbus","12go"]}`.
+It returns the common search schema in `parameters` and the
 verified upstream inputs in `by_source`. Some additional filters and sorting
 options run after collection. Both filter catalogs default to `hotels`.
-`list_amenities` accepts only that category.
+`list_amenities` accepts only that category. For example, pass these arguments
+to `list_amenities` to compare four channels.
 
 ```json
 {
-  "intent": "list_amenities",
-  "sources": ["openbnb", "ghotels", "pricewin", "hotelscombined"],
-  "params": {"category": "hotels"}
+  "category": "hotels",
+  "sources": ["openbnb", "ghotels", "pricewin", "hotelscombined"]
 }
 ```
 
 The result maps each normalized amenity to its acquisition channels in
 `amenities`, and each channel to its search filters in `by_source`.
 A channel with no verified search filters has an empty list. For example,
-this request sends the supported subset of three amenities to each source.
+`search_accommodations` sends each source the subset of these three amenities
+that it supports.
 
 ```json
 {
-  "intent": "search_accommodations",
   "sources": ["openbnb", "ghotels", "pricewin", "hotelscombined"],
-  "params": {
-    "location": "Manila",
-    "check_in": "2027-01-21",
-    "check_out": "2027-01-25",
-    "adults": 2,
-    "amenities": "wifi,pool,air_conditioning",
-    "min_rating": 8.5,
-    "sort": "price"
-  }
+  "location": "Manila",
+  "check_in": "2027-01-21",
+  "check_out": "2027-01-25",
+  "adults": 2,
+  "amenities": "wifi,pool,air_conditioning",
+  "min_rating": 8.5,
+  "sort": "price"
 }
 ```
 
@@ -203,15 +257,48 @@ in the price are separate criteria.
 
 The seven monthly-only channels are `anyplace`, `wunderflats`,
 `housinganywhere`, `uniplaces`, `spotahome`, `landing` and `blueground`.
-Their catalog entries carry `minimum_stay: "calendar_month"`. Search checks
-one calendar month from check-in, clamping to the last day of the next month
-when necessary. For example, 31 January to 28 February 2027 qualifies and
-1 March to 31 March 2027 does not. A listing's own minimum can be longer.
-Check `date_eligible` in the dated catalog response and the terms on the
-individual listing. Monthly rent stays labelled `monthly` and never serves
-as a nightly room price.
+These channels participate from **22 requested nights**. In `providers_list`,
+`search_min_nights: 22` describes when discovery starts and
+`minimum_stay: "calendar_month"` describes the rental period. The paired dates
+set `date_eligible`. For a shorter stay that qualifies for comparison, the
+catalog also gives the later `rental_check_out`. Individual listings can
+require longer stays.
 
-Public searches through `travel` request USD directly from providers that
+For example, a search from 1 to 23 February 2027 covers 22 nights. Ordinary
+hotels keep those dates. The monthly sources return city catalogues without
+checking dates. The comparison assumes a lease through 1 March, covering 28
+nights. A monthly rent of USD 660 costs the equivalent of USD 30 for each
+of the 22 nights the traveller would use. The full USD 660
+counts against `max_total_price`. A search ending on 22 February covers only
+21 nights and skips monthly-only providers. At month-end the proposed checkout
+is clamped to the last valid day of the next month.
+
+`search_hotels` and `search_hotels_with_details` label longer rentals with
+`price_basis: "monthly"` and a `monthly_option` object. The latter includes
+`rental_check_out`, `rental_nights`, `requested_nights`, `comparison_total`,
+`effective_nightly_price` and `currency`. Its amounts are estimates. Confirm the
+lease terms, occupancy, availability and additional charges separately.
+
+`search_accommodations` reports monthly listings in `monthly_alternatives`.
+The advertised monthly rent appears as `price` and `currency`. A missing rent
+sets `price_unavailable`. Priced leases extending past the requested checkout
+also include `monthly_option`. A reliable conversion of the full rent can
+satisfy `max_total_price`. Its amount and currency appear in `comparable_price`
+and `comparable_currency`. A missing rent or a single monthly rate for a
+longer stay cannot establish that the total fits a budget, so such listings
+are excluded when a total budget is set.
+
+The list uses its own cap equal to `max_candidates`. Additional alternatives
+omitted by this cap or the response budget count towards
+`monthly_alternatives_omitted`. These estimates
+do not consume room verification slots or count towards matched, booking-ready
+or final-trip-cost-ready offers. For stays of a full calendar month or longer,
+the requested checkout stays unchanged and the monthly price remains labelled
+`monthly`. In `search_hotels_with_details`, up to `max_hotels` monthly listings
+can accompany the same number of properties checked for room details. The
+shared reply budget prioritizes room details.
+
+Direct MCP searches and searches through `travel` request USD from providers that
 accept a currency. Their schemas omit `currency` and the router ignores a
 caller-supplied override. Some sources choose a market currency or accept no
 currency argument. PriceWin Hotels uses `priceCurrency` only for the search
@@ -272,9 +359,58 @@ not copied onto every seller. Unknown counts and booleans remain absent, rather
 than becoming zero or false. Full-stay headlines exclude partial, mismatched
 or explicitly unavailable stays; the original offers remain in `sources`.
 
-## Details through original references
+## Open one result with get_details
 
-Pass a returned property reference unchanged:
+When a row has a `detail_id`, send that field alone to `get_details`.
+Copy the exact ID from the selected result. A missing or expired entry
+returns `status: "expired"`. For flights, ground transport and cars, the
+ID opens the `search_snapshot` with the captured offers. Live follow-up
+is `unsupported`. A transport reference on its own also returns
+`status: "unsupported"` without a provider request.
+
+### Check a property through its original references
+
+The caller can supply everything
+needed for the lookup without a saved search. Take `detail_params` from the
+top-level search response and `source_refs` from the selected property.
+Copy the original IDs, URLs, namespaces and kinds unchanged.
+
+The following JavaScript builds two equivalent argument objects for
+`get_details`. Here `result` is the structured search response and `property`
+is a row from that response. Send one of the two objects.
+
+```js
+const nested = {
+  detail_params: result.detail_params,
+  source_refs: property.source_refs
+}
+const flat = {
+  ...result.detail_params,
+  source_refs: property.source_refs
+}
+```
+
+The stay fields include `category`, `check_in`, `check_out`, `adults`, `rooms`
+and any `children_ages`. A single property reference can be passed as
+`source_ref`. To select one channel, supply its ID in `sources`, for example
+`["openbnb"]` when the selected property has an OpenBNB reference.
+Use a property reference for a lookup. Room and rate IDs identify other
+parts of the offer.
+
+Read each provider's `results[].details` separately. Native Google Hotels
+uses guest comments embedded on the property page when available. If
+necessary, it requests a sample from the reviews endpoint. OpenBNB can
+include the first page of public reviews. Check `reviews_status` before
+interpreting `reviews`. A failed or rate-limited request preserves other
+property details and leaves the review sample unavailable.
+
+For more OpenBNB reviews, pass the same `source_ref` to `hotel_reviews`.
+Copy `review_page.nextOffset`, when present, into `offset` and keep
+`sortingPreference` set to `MOST_RECENT`. The cursor can differ from the
+number of comments shown. Check the row's `truncated` flag before quoting
+review coverage.
+
+The CLI accepts a single reference for details or reviews.
 
 ```bash
 trvl details --source-ref '{"source":"ghotels","id":"ORIGINAL_ENTITY_KEY","namespace":"ghotels"}' \
@@ -303,6 +439,19 @@ or mixed-currency certainty. PriceWin's two one-way directions use trvl's
 existing round-trip composer. Go2Trip supplies a native round-trip alternative;
 its market chooses currency, so the adapter preserves that currency. Every
 returned flight direction must have usable segments and the requested date.
+
+### Temporary storage and expiration
+
+The gateway gives local trvl processes a shared `TRVL_DETAIL_CACHE_DIR`
+on disk, by default `/data/trvl/detail-cache`. Result cards and
+HotelsCombined search offers use separate files with a combined limit
+of 512 entries, each at most 64,000 bytes.
+
+Each entry has a **10-minute sliding expiration**. A successful read
+restarts its own timer. For example, reading a card after eight minutes
+gives it another ten minutes, subject to eviction. The timer describes
+how long the record remains available. Opening a snapshot does not
+revalidate the fare or room price.
 
 ## Completeness and deployment
 
@@ -355,10 +504,10 @@ which must be configured by the operator with verified account quotas. A
 provider returning an unrendered search page or an unauthorized redirect produces
 an error, not fabricated prices. Property details mark offers as `not_observed`
 when the rendered page does not contain them; this does not mean rooms are sold
-out. Property details reuse dated search offers from a bounded in-memory cache for
-20 minutes, keyed by property, stay dates and adult count. A cache miss triggers
-a fresh property search. These are search-level offers, not confirmed room rates;
-the cache disappears when the process stops. Search supports up to three pages
+out. Property details can reuse dated offers from the shared detail directory.
+The key includes the property, stay dates and adult count. A missing entry
+triggers a fresh property search. Check room availability and terms separately.
+Search supports up to three pages
 and reports when more pages are available.
 Provider-specific booking-site, style, deal and property-type filters only apply
 to HotelsCombined. The booking-site inclusion and exclusion filters cannot be

@@ -26,6 +26,7 @@ import (
 // defined elsewhere would slip past. That is a floor under the disclosure, not
 // a proof of completeness.
 var trvlHomeWriters = map[string]string{
+	"internal/detailcache/cache.go":        "Short-lived search cards and HotelsCombined offers",
 	"cmd/trvl/nudge.go":                    "upgrade and provider self-heal bookkeeping",
 	"cmd/trvl/setup.go":                    "cached cookies and provider tokens",
 	"cmd/trvl/share.go":                    "search history",

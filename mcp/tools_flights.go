@@ -322,6 +322,9 @@ func handleSearchFlights(ctx context.Context, args map[string]any, elicit Elicit
 	if result != nil && result.Success {
 		flights.SortFlightResults(result.Flights, opts.SortBy, opts.Currency)
 	}
+	if result != nil {
+		captureSellers(ctx, result.Flights)
+	}
 	if opts.FirstResult && result != nil && result.Success {
 		result.Flights = flights.FirstPricedResult(result.Flights)
 		result.Count = len(result.Flights)
@@ -501,7 +504,7 @@ func handleSearchFlights(ctx context.Context, args map[string]any, elicit Elicit
 		cheapest, nonstop := flightSummaryPicks(result.Flights)
 		pinned[cheapest], pinned[nonstop] = true, true
 	}
-	return fitReply(idx, dropTail(func(i int) bool { return pinned[i] }), func(shown []int, trimmed bool) (string, any) {
+	return fitSearchReply(idx, dropTail(func(i int) bool { return pinned[i] }), func(shown []int, trimmed bool) (string, any) {
 		view := resp
 		if !trimmed {
 			return summary, view

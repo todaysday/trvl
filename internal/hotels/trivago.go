@@ -182,6 +182,8 @@ type trivagoAccommodation struct {
 	Currency          string                   `json:"currency"`
 	PricePerNight     string                   `json:"price_per_night"`
 	PricePerStay      string                   `json:"price_per_stay"`
+	MainImage         string                   `json:"main_image"`
+	Deals             []json.RawMessage        `json:"deals"`
 	Advertisers       string                   `json:"advertisers"`
 	Lat               float64                  `json:"latitude"`
 	Lon               float64                  `json:"longitude"`
@@ -198,6 +200,20 @@ type trivagoAccommodation struct {
 	Stars        int                  `json:"stars"`
 	Price        trivagoPrice         `json:"price"`
 	BookingLinks []trivagoBookingLink `json:"bookingLinks"`
+}
+
+// Decode each seller independently so an invalid price cannot discard the
+// remaining offers or the other hotels on the page.
+type trivagoDeal struct {
+	Advertiser      string `json:"advertiser"`
+	Currency        string `json:"currency"`
+	PricePerNight   string `json:"price_per_night"`
+	PricePerStay    string `json:"price_per_stay"`
+	URL             string `json:"deal_url"`
+	PriceAttributes []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	} `json:"price_attributes"`
 }
 
 type trivagoDistanceToCenter struct {

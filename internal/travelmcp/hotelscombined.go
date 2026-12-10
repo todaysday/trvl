@@ -300,7 +300,7 @@ func searchHotelsCombined(ctx context.Context, req HotelRequest) ([]models.Hotel
 		lastBody = results[pages-1].body
 	}
 	filtered := combinedFilterRows(rows, req)
-	combinedCacheSearchRows(filtered, req, time.Now())
+	combinedCacheSearchRows(filtered, req)
 	if combinedHasPage(lastBody, pages+1, false) && (req.Limit <= 0 || len(filtered) < req.Limit) {
 		return filtered, fmt.Errorf("HotelsCombined returned only the first %d pages", pages)
 	}

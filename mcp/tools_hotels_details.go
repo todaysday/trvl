@@ -78,7 +78,7 @@ type hotelDetailsSearchResponse struct {
 
 func searchHotelsWithDetailsTool() ToolDef {
 	props := hotelSearchInputProperties()
-	props["max_hotels"] = Property{Type: "integer", Description: "Number of top hotels to enrich with room and amenity details (default: 3, max: 5)"}
+	props["max_hotels"] = Property{Type: "integer", Description: "Number of top hotels to enrich with room and amenity details (default 3, max 5). Monthly listings have a separate display cap of the same size."}
 	props["include_rooms"] = Property{Type: "boolean", Description: "Fetch room-level availability and rates for each top hotel (default: true)"}
 	props["include_amenities"] = Property{Type: "boolean", Description: "Fetch full property amenity details for each top hotel (default: true)"}
 
@@ -109,7 +109,7 @@ func hotelDetailsSearchOutputSchema() interface{} {
 			"count":           schemaIntDesc("Hotels in this response; budget_omitted counts the hotels the 50 KB result budget left out."),
 			"total_available": schemaInt(),
 			"max_distance_km": schemaNumDesc("Distance cap applied around the city centre (25 by default; absent when none applied)."),
-			"monthly_omitted": schemaIntDesc("Monthly rentals left out: their prices are monthly rents, not nightly rates. A list for a stay of a month or more keeps those whose own minimum stay fits; the rest are counted here."),
+			"monthly_omitted": schemaIntDesc("Monthly rentals left out: their prices are monthly rents, not nightly rates. Searches from 22 nights also consider a full calendar month when the listing minimum allows it."),
 			"farther_omitted": schemaIntDesc("Hotels trvl left out for being farther than max_distance_km. Below 25 km Google is also asked for that radius and withholds farther hotels itself, so the count then covers only what trvl removed."),
 			"budget_omitted":  budgetOmittedSchema(),
 			"hotels": schemaArray(map[string]interface{}{
@@ -127,7 +127,8 @@ func hotelDetailsSearchOutputSchema() interface{} {
 					"booking_url":          schemaString(),
 					"amenities":            schemaStringArray(),
 					"eco_certified":        schemaBool(),
-					"price_basis":          schemaStringDesc("Basis for primary search price: lead_in, room_nightly, room_total, or tax_inclusive_total, or monthly (price is a monthly rent; listed only for stays of a month or more)."),
+					"price_basis":          schemaStringDesc("Basis for primary search price: lead_in, room_nightly, room_total, or tax_inclusive_total, or monthly (rent for a month, considered from 22 requested nights)."),
+					"monthly_option":       monthlyOptionSchema(),
 					"nightly_equivalent":   schemaNumDesc("Monthly rentals: approximate figure, monthly rent x 12 / 365, given only where the provider charges part-months by the day. Not a nightly rate."),
 					"monthly_billing":      schemaStringDesc("Monthly rentals: how a part-month is charged: prorated_daily, per_listing (the listing picks daily, fortnightly or whole-month), or not_stated."),
 					"min_stay_nights":      schemaIntDesc("Monthly rentals: the listing's minimum stay in nights, when it publishes one."),
@@ -382,8 +383,23 @@ func handleSearchHotelsWithDetails(ctx context.Context, args map[string]any, eli
 	limit := hotelDetailsLimit(argInt(args, "max_hotels", 3), len(result.Hotels))
 	need := accommodationNeedFromHotelSearchRequest(req)
 	hotelsWithDetails := make([]hotelWithDetails, 0, limit)
-	for i := 0; i < limit; i++ {
-		hotel := result.Hotels[i]
+	// Preserve discovery order while reserving max_hotels for exact dates.
+	checked, monthly := 0, 0
+	for _, hotel := range result.Hotels {
+		if checked == limit && monthly == limit {
+			break
+		}
+		if isMonthlyRental(hotel) {
+			if monthly < limit {
+				hotelsWithDetails = append(hotelsWithDetails, hotelWithDetails{HotelResult: hotel})
+				monthly++
+			}
+			continue
+		}
+		if checked == limit {
+			continue
+		}
+		checked++
 		checkedAt := time.Now()
 		detailed := hotelWithDetails{HotelResult: hotel, checkedAt: checkedAt}
 		searchInventoryRooms := roomTypesFromHotelSearchInventory(hotel, need, checkedAt)
@@ -437,6 +453,10 @@ func handleSearchHotelsWithDetails(ctx context.Context, args map[string]any, eli
 		hotelsWithDetails = append(hotelsWithDetails, detailed)
 	}
 
+	captureHotels(ctx, req, result.Hotels)
+	for _, row := range hotelsWithDetails {
+		captureSellers(ctx, row.RoomTypes)
+	}
 	content, structured, err := fitHotelDetailsReply(req, result, need, hotelsWithDetails)
 	return withOfferNote(note, content), structured, err
 }
@@ -865,6 +885,12 @@ func hotelDetailsSummaryText(result hotelDetailsSearchResponse, location string)
 	}
 
 	summary := fmt.Sprintf("Enriched %d of %d hotels in %s.", result.Count, result.TotalAvailable, location)
+	for _, hotel := range result.Hotels {
+		if hotel.PriceBasis == models.PriceBasisMonthly {
+			summary = fmt.Sprintf("Showing %d of %d properties in %s. Monthly rentals are discovery results only.", result.Count, result.TotalAvailable, location)
+			break
+		}
+	}
 	roomCount := 0
 	errorCount := 0
 	freeCancelCount := 0

@@ -123,7 +123,7 @@ type HotelSearchOptions struct {
 	MaxDistanceKm float64 // max km from city center (0 = no filter)
 	// StayTerm picks which prices the search returns: StayNightly (the
 	// default), StayIncludeMonthly (long-stay accommodation search) or StayAuto
-	// (hotel lists: monthly rentals too for a stay of a month or more).
+	// (hotel lists including monthly rental comparisons from 22 nights).
 	StayTerm  StayTerm
 	Amenities []string // required amenities, all must match (nil = no filter)
 	CenterLat float64  // city center latitude (resolved automatically if 0)
@@ -389,7 +389,7 @@ googleSearch:
 				if id == "booking" {
 					query = textQuery
 				}
-				providerOpts := auxOpts
+				providerOpts := monthlyProviderOptions(id, auxOpts)
 				providerOpts.pageCoverage = &hotelPageCoverage{}
 				res, err := search(providerCtx, query, providerOpts)
 				if ctxErr := providerCtx.Err(); ctxErr != nil {
@@ -605,7 +605,7 @@ googleSearch:
 		case !monthly && MonthlyOnlyProvider(task.id):
 			reason := "nightly_only"
 			if opts.StayTerm == StayIncludeMonthly || opts.StayTerm == StayAuto {
-				reason = "below_calendar_month"
+				reason = "below_22_nights"
 			}
 			addProviderStatus(models.ProviderStatus{ID: task.id, Name: task.name, Status: models.StatusSkipped, Reason: reason})
 		case task.id == "booking" && consent.CookiesDeclined() && consent.Tier2Declined():
@@ -658,7 +658,7 @@ googleSearch:
 
 	// Monthly rents are not nightly prices: every search leaves them out before
 	// the headline is picked, except the long-stay one (StayIncludeMonthly) and
-	// a hotel list for a stay of a month or more (StayAuto, #802), so no caller
+	// a hotel list comparing monthly rentals (StayAuto, #802), so no caller
 	// that multiplies by nights ever sees a monthly rent.
 	hotels, monthlyOmitted := applyStayTerm(hotels, opts)
 	models.PrepareHotelStayPrices(hotels, opts.CheckIn, opts.CheckOut, hotelAdults(opts), opts.ChildrenAges, opts.Rooms)

@@ -45,7 +45,7 @@ func TestHotelVariantRateTerms(t *testing.T) {
 }
 
 func TestHotelVariantMonthlyDatesAndDisabledBooking(t *testing.T) {
-	if !MonthlyStayEligible("2027-01-31", "2027-02-28") || MonthlyStayEligible("2027-01-31", "2027-02-27") || MonthlyOnlyProvider("flatio") {
+	if !MonthlyStayEligible("2027-01-31", "2027-02-22") || MonthlyStayEligible("2027-01-31", "2027-02-21") || MonthlyOnlyProvider("flatio") {
 		t.Fatal("incorrect calendar or mixed-provider gating")
 	}
 	t.Setenv("TRVL_NO_BROWSER_COOKIES", "1")
@@ -59,13 +59,13 @@ func TestHotelVariantMonthlyDatesAndDisabledBooking(t *testing.T) {
 		return nil, nil
 	}
 	for _, term := range []StayTerm{StayAuto, StayIncludeMonthly} {
-		opts := HotelSearchOptions{Sources: []string{"blueground", "booking"}, CheckIn: "2027-01-31", CheckOut: "2027-02-27", StayTerm: term}
+		opts := HotelSearchOptions{Sources: []string{"blueground", "booking"}, CheckIn: "2027-01-31", CheckOut: "2027-02-21", StayTerm: term}
 		res, err := SearchHotels(context.Background(), "Vienna", opts)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(res.ProviderStatuses) != 2 || !slices.ContainsFunc(res.ProviderStatuses, func(s models.ProviderStatus) bool {
-			return s.ID == "blueground" && s.Status == models.StatusSkipped && s.Reason == "below_calendar_month"
+			return s.ID == "blueground" && s.Status == models.StatusSkipped && s.Reason == "below_22_nights"
 		}) ||
 			!slices.ContainsFunc(res.ProviderStatuses, func(s models.ProviderStatus) bool { return s.ID == "booking" && s.Status == models.StatusNotConfigured }) {
 			t.Fatalf("incomplete skipped-source status: %+v", res.ProviderStatuses)

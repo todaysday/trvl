@@ -1,7 +1,17 @@
 package cars
 
-var marketedProviderNames = []string{
-	ProviderSkyscanner,
+import (
+	"os"
+	"strings"
+
+	"github.com/MikkoParkkola/trvl/internal/sources"
+)
+
+var marketedProviderNames = sources.Valid(sources.Cars)
+
+// HasSkyscannerKey reports local configuration without contacting the provider.
+func HasSkyscannerKey() bool {
+	return strings.TrimSpace(os.Getenv(skyscannerAPIKeyEnv)) != ""
 }
 
 // MarketedProviderNames returns the user-facing rental-car provider catalog.

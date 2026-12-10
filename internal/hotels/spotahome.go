@@ -119,7 +119,7 @@ func SearchSpotahome(ctx context.Context, location string, opts HotelSearchOptio
 		return nil, fmt.Errorf("spotahome fetch: %w", err)
 	}
 
-	hotels, err := parseSpotahomeData(raw, city, strings.TrimSpace(opts.Currency))
+	hotels, err := parseSpotahomeData(raw, city)
 	if err != nil {
 		return nil, fmt.Errorf("spotahome parse: %w", err)
 	}
@@ -194,10 +194,8 @@ func spotahomeGet(ctx context.Context, url string) ([]byte, error) {
 }
 
 // parseSpotahomeData decodes a turbo-stream .data body and maps every listing
-// card to a HotelResult. Cards without a positive price are skipped so every
-// returned result is comparable. fallbackCurrency is used when a card carries no
-// currency; when empty it defaults to EUR.
-func parseSpotahomeData(raw []byte, city, fallbackCurrency string) ([]models.HotelResult, error) {
+// card with a positive price and a currency code to a HotelResult.
+func parseSpotahomeData(raw []byte, city string) ([]models.HotelResult, error) {
 	dec, err := newSpotahomeDecoder(raw)
 	if err != nil {
 		return nil, err
@@ -217,11 +215,7 @@ func parseSpotahomeData(raw []byte, city, fallbackCurrency string) ([]models.Hot
 		}
 		currency := strings.ToUpper(strings.TrimSpace(spotahomeString(c["currencyIsoCode"])))
 		if currency == "" {
-			if fallbackCurrency != "" {
-				currency = strings.ToUpper(fallbackCurrency)
-			} else {
-				currency = "EUR"
-			}
+			continue
 		}
 
 		h := models.HotelResult{

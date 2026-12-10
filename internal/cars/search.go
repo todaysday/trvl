@@ -16,6 +16,7 @@ import (
 
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/providers"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 const (
@@ -46,6 +47,7 @@ type SearchOptions struct {
 	MaxPrice        float64
 	VehicleClass    string
 	Providers       []string
+	Sources         []string
 }
 
 // Search looks up rental car offers from configured car-rental providers.
@@ -54,11 +56,28 @@ func Search(ctx context.Context, opts SearchOptions) (*models.CarSearchResult, e
 		return nil, err
 	}
 
+	ctx, selected, err := sources.Bind(ctx, opts.Sources, sources.Cars)
+	if err != nil {
+		return nil, err
+	}
+	ids := normalizedProviders(opts.Providers)
+	// Validate the complete legacy selection before dispatching its first ID.
+	if len(opts.Providers) != 0 {
+		for _, id := range ids {
+			if !sources.Allows(selected, id) {
+				return nil, fmt.Errorf("car provider %q is outside the requested sources", id)
+			}
+		}
+	}
+
 	var (
 		offers   []models.CarOffer
 		statuses []models.ProviderStatus
 	)
-	for _, providerID := range normalizedProviders(opts.Providers) {
+	for _, providerID := range ids {
+		if !sources.Allows(selected, providerID) {
+			continue
+		}
 		switch providerID {
 		case ProviderSkyscanner:
 			providerOffers, status := searchSkyscanner(ctx, opts)

@@ -173,18 +173,21 @@ func SearchWunderflats(ctx context.Context, location string, opts HotelSearchOpt
 		return nil, fmt.Errorf("wunderflats extract: %w", err)
 	}
 
-	currency := strings.TrimSpace(opts.Currency)
-	hotels := parseWunderflatsListings(pd.ListingResults, currency)
+	hotels := parseWunderflatsListings(pd.ListingResults)
 	slog.Debug("wunderflats results", "location", location,
 		"count", len(hotels), "total", pd.ListingResults.Total)
 	return hotels, nil
 }
 
 // wunderflatsSlug converts a free-text city into the URL slug Wunderflats uses
-// for its listing pages: lowercase, ASCII-only, spaces/commas/punctuation
-// collapsed to single hyphens. e.g. "München" -> "munchen", "Berlin, DE" ->
-// "berlin-de".
+// for its listing pages. Reuse only the local market check, which validates
+// every qualifier. Never discard a conflicting region such as "Paris, Texas".
 func wunderflatsSlug(location string) string {
+	if city, _, qualified := strings.Cut(location, ","); qualified {
+		if _, matches := bluegroundSlug(location); matches {
+			location = city
+		}
+	}
 	s := strings.ToLower(strings.TrimSpace(location))
 	var b strings.Builder
 	prevHyphen := false
@@ -303,9 +306,8 @@ func decodeNestedJSON(raw json.RawMessage) (json.RawMessage, error) {
 }
 
 // parseWunderflatsListings maps a listingResults payload to HotelResults.
-// fallbackCurrency is used when a listing carries no currency (defaults to
-// EUR, Wunderflats' default market currency).
-func parseWunderflatsListings(lr wunderflatsListingResults, fallbackCurrency string) []models.HotelResult {
+// A rent is comparable only in the currency supplied by the listing.
+func parseWunderflatsListings(lr wunderflatsListingResults) []models.HotelResult {
 	results := make([]models.HotelResult, 0, len(lr.Items))
 	for _, it := range lr.Items {
 		if strings.TrimSpace(it.ID) == "" {
@@ -318,11 +320,7 @@ func parseWunderflatsListings(lr wunderflatsListingResults, fallbackCurrency str
 		}
 		currency := strings.ToUpper(strings.TrimSpace(it.Currency))
 		if currency == "" {
-			if fallbackCurrency != "" {
-				currency = strings.ToUpper(fallbackCurrency)
-			} else {
-				currency = "EUR"
-			}
+			continue
 		}
 
 		h := models.HotelResult{

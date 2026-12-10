@@ -92,20 +92,24 @@ func registerTools(s *Server) {
 	}
 	s.toolDefs = make(map[string]ToolDef, len(legacyTools)+1)
 	for i, tool := range legacyTools {
-		tool = withSearchResultsApp(withSourcesSchema(tool))
+		tool = withSearchMetadata(withSearchResultsApp(withSourcesSchema(tool)))
 		legacyTools[i] = tool
 		s.toolDefs[tool.Name] = tool
 	}
 	s.toolDefs["travel"] = withSourcesSchema(travelTool())
-	s.tools = advertisedToolSurface(legacyTools)
-	for i, tool := range s.tools {
-		s.tools[i] = s.toolDefs[tool.Name]
-	}
 	s.handlers["travel"] = s.sourceScopeHandler(s.handleTravel)
 	s.registerCatalogTools()
+	s.toolDefs["all_tools_list"] = allToolsListTool()
+	s.handlers["all_tools_list"] = s.listTravelIntents
+	s.toolDefs["gottem_fetch"] = gottemFetchTool()
+	s.handlers["gottem_fetch"] = s.wrapHandler("gottem_fetch", handleGottemFetch)
+	s.toolDefs["get_details"] = getDetailsTool()
+	s.handlers["get_details"] = s.wrapHandler("get_details", s.handleGetDetails)
+	s.tools = advertisedToolSurface(legacyTools, s.toolDefs)
 	// plan_journey is a smart capability reachable via the travel router intent,
 	// not a legacy compatibility alias — registered as a handler but kept out of
 	// the advertised legacyTools surface (see registeredMCPCompatibilityAliasCount).
+	s.toolDefs["plan_journey"] = withSourcesSchema(planJourneyTool())
 	s.handlers["plan_journey"] = s.wrapHandler("plan_journey", handleJourney)
 	// plan_natural (innovation #7 NL supertool) is a smart capability reachable
 	// via the travel router intent and by direct tools/call. Its schema lives in
@@ -249,6 +253,11 @@ func (s *Server) wrapHandler(name string, inner ToolHandler) ToolHandler {
 		var content []ContentBlock
 		var structured interface{}
 		var err error
+		var capture *searchCapture
+		if category := searchCategory(name); category != "" {
+			capture = &searchCapture{category: category, server: s}
+			ctx = context.WithValue(ctx, captureKey{}, capture)
+		}
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
@@ -273,6 +282,9 @@ func (s *Server) wrapHandler(name string, inner ToolHandler) ToolHandler {
 		// Post-process: add resource links and record searches based on args.
 		content = s.addResourceLinks(content, args)
 		s.recordSearchFromArgs(args, structured)
+		if capture != nil {
+			content, structured = capture.annotate(content, structured)
+		}
 
 		// Notify subscribers when trip-mutating tools complete.
 		s.notifyTripUpdate(args)

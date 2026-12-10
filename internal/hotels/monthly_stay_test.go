@@ -9,9 +9,8 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/models"
 )
 
-// #802: a hotel list for a stay of a calendar month or more (StayAuto) keeps
-// monthly rentals, priced as monthly rents; shorter stays and every other
-// caller (StayNightly) still leave them out.
+// Hotel lists compare whole-month alternatives from 22 requested nights.
+// StayNightly never returns monthly rents.
 
 func monthlyRow(provider string, rent float64) models.HotelResult {
 	return models.HotelResult{
@@ -37,10 +36,12 @@ func TestApplyStayTerm_MonthBoundary(t *testing.T) {
 		name, in, out string
 		keep          bool
 	}{
-		{"one day short of a month", "2027-03-01", "2027-03-31", false},
+		{"21 nights", "2027-03-01", "2027-03-22", false},
+		{"22 nights", "2027-03-01", "2027-03-23", true},
+		{"one day short of a month", "2027-03-01", "2027-03-31", true},
 		{"exactly one calendar month", "2027-03-01", "2027-04-01", true},
 		{"Jan 31 to Feb 28 is a calendar month", "2027-01-31", "2027-02-28", true},
-		{"Jan 31 to Feb 27 is not", "2027-01-31", "2027-02-27", false},
+		{"Jan 31 to Feb 27 compares a longer lease", "2027-01-31", "2027-02-27", true},
 		{"two nights", "2027-03-01", "2027-03-03", false},
 		{"bad dates fail closed", "x", "y", false},
 	}

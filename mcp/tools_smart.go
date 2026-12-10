@@ -18,27 +18,27 @@ const smartToolModeEnv = "TRVL_MCP_TOOL_MODE"
 func travelTool() ToolDef {
 	return ToolDef{
 		Name:  "travel",
-		Title: "Travel Smart Router",
-		Description: "Primary trvl MCP tool. Use query for natural language or intent with params for a structured request. " +
-			"Intents include flights, hotels, ground, cars, trip, watches, preferences, providers and exact legacy tool names. " +
+		Title: "Run additional travel tools",
+		Description: "Use all_tools_list to discover tools. Run by intent and params. Use action describe with an intent for its full schema. " +
+			"Other capabilities include transfers, routes, weather, visas, trip planning, price watches and preferences. " +
 			"Use search_accommodations for room offers or search_hotels for discovery. Searches request USD where supported. Check each quote currency. " +
 			"search_flights needs destination and departure_date (YYYY-MM-DD), origin optional (IATA code or known city). " +
-			"search_ground needs from, to and date (YYYY-MM-DD). Use action describe with an intent for its parameters. " +
-			"Use list_sources for channels, list_filters for shared parameters and list_amenities for lodging filters by source. " + untrustedTextGuidance,
+			"search_ground needs from, to and date (YYYY-MM-DD). " +
+			"Use providers_list for sources and sellers, list_filters for parameters and list_amenities for lodging. " + untrustedTextGuidance,
 		InputSchema: InputSchema{
 			Type: "object",
 			Properties: map[string]Property{
 				"query": {
 					Type:        "string",
-					Description: "Natural-language travel request, e.g. 'find hotels in Tokyo' or 'train from Amsterdam to Paris'",
+					Description: "Optional natural-language travel request",
 				},
 				"intent": {
 					Type:        "string",
-					Description: "Optional target family or exact legacy tool name",
+					Description: "Tool name from all_tools_list or a travel family",
 				},
 				"action": {
 					Type:        "string",
-					Description: "Optional action for stateful families, e.g. list, create, update, check, configure, remove",
+					Description: "Use describe with intent for its schema, or a family action such as list or create",
 				},
 				"params": {
 					Type:        "object",
@@ -64,7 +64,7 @@ func travelTool() ToolDef {
 			},
 		},
 		Annotations: &ToolAnnotations{
-			Title:           "Travel Smart Router",
+			Title:           "Run additional travel tools",
 			ReadOnlyHint:    false,
 			DestructiveHint: false,
 			IdempotentHint:  false,
@@ -73,12 +73,26 @@ func travelTool() ToolDef {
 	}
 }
 
-func advertisedToolSurface(legacyTools []ToolDef) []ToolDef {
+// Select existing definitions after registration, including their source scopes
+// and app metadata. This changes discovery only. All intents remain callable.
+func advertisedToolSurface(legacyTools []ToolDef, defs map[string]ToolDef) []ToolDef {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(smartToolModeEnv))) {
 	case "legacy", "compat", "full":
 		return legacyTools
+	case "core":
+		names := []string{
+			"search_accommodations", "search_hotels", "search_hotel_by_name",
+			"get_details", "hotel_rooms", "hotel_prices", "hotel_reviews",
+			"search_flights", "search_dates", "search_ground", "search_cars",
+			"providers_list", "list_filters", "list_amenities", "gottem_fetch", "all_tools_list", "travel",
+		}
+		tools := make([]ToolDef, 0, len(names))
+		for _, name := range names {
+			tools = append(tools, defs[name])
+		}
+		return tools
 	default:
-		return []ToolDef{travelTool()}
+		return []ToolDef{defs["travel"]}
 	}
 }
 
@@ -336,10 +350,9 @@ func (s *Server) handleTravel(ctx context.Context, args map[string]any, elicit E
 	if action == "" {
 		action = strings.TrimSpace(argString(params, "action"))
 	}
-
 	target, resolvedIntent := s.resolveTravelTarget(intent, action, query)
 	if target == "" {
-		return nil, nil, fmt.Errorf("could not route travel request; provide intent or use a legacy tool name such as search_flights, search_hotels, search_ground, plan_trip, list_watches, get_preferences, or provider_health")
+		return nil, nil, fmt.Errorf("could not route travel request. Use all_tools_list to discover tools, then provide intent and params")
 	}
 	if target == "travel" {
 		return nil, nil, fmt.Errorf("travel cannot dispatch to itself")

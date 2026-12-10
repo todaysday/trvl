@@ -86,10 +86,10 @@ func combinedDetails(ctx context.Context, name, sourceURL string, params map[str
 	}
 	name = text(details, "name")
 	cacheKey := combinedOfferKey{ID: match[1], CheckIn: checkIn, CheckOut: checkOut, Adults: adults}
-	if offers := combinedOffers.get(cacheKey, time.Now()); len(offers) > 0 {
+	if offers := combinedGetOffers(cacheKey); len(offers) > 0 {
 		details["search_offers"] = offers
 		details["search_offers_status"] = "cached"
-		details["search_offers_note"] = "Search-result prices cached for up to 20 minutes; room details and final booking terms are not confirmed."
+		details["search_offers_note"] = "Cached search prices expire after 10 minutes of inactivity. Room details and final booking terms are not confirmed."
 		return details, nil
 	}
 	searchURL := combinedPropertySearchReference(detailURL)
@@ -109,7 +109,7 @@ func combinedDetails(ctx context.Context, name, sourceURL string, params map[str
 		return details, nil
 	}
 	if offers := combinedSearchOffersForID(rows, match[1], name); len(offers) > 0 {
-		combinedOffers.put(cacheKey, offers, time.Now())
+		combinedPutOffers(cacheKey, offers)
 		details["search_offers"] = offers
 		details["search_offers_status"] = "observed"
 		details["search_offers_note"] = "Search-result prices; room details and final booking terms are not confirmed."

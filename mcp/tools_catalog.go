@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MikkoParkkola/trvl/internal/cars"
 	"github.com/MikkoParkkola/trvl/internal/ground"
 	"github.com/MikkoParkkola/trvl/internal/hotels"
 	"github.com/MikkoParkkola/trvl/internal/providers"
@@ -19,46 +20,68 @@ import (
 // describe. No searches, probes or external tools are needed for discovery.
 func (s *Server) registerCatalogTools() {
 	for name, description := range map[string]string{
-		"list_sources":   "List acquisition channels and their configuration. Optionally check stay dates for monthly rentals.",
+		"providers_list": "List search providers and sellers for hotels, flights, ground transport and cars. Use one provider ID in sources to restrict a search. Read observed_sellers in the search response for sellers actually found by each source. Use list_providers for optional provider extensions.",
 		"list_filters":   "List shared search parameters and which filters each source supports before local evaluation.",
 		"list_amenities": "List normalized accommodation filters and the sources that can apply each during search.",
 	} {
 		props := map[string]Property{
-			"category": {Type: "string", Description: "hotels, flights or ground. Defaults to all for list_sources and hotels otherwise."},
+			"category": {Type: "string", Description: "hotels, flights, ground or cars. Omit for all categories in providers_list. Filters default to hotels."},
 			"sources":  {Type: "array", Items: &Property{Type: "string"}, Description: "Optional acquisition source IDs."},
 			"provider": {Type: "string", Description: "Limit to a single source within the selected scope."},
 		}
-		if name == "list_sources" {
+		output := schemaObject()
+		if name == "list_amenities" {
+			props["category"] = Property{Type: "string", Description: "Only hotels supports amenity discovery."}
+		}
+		if name == "providers_list" {
+			output = providersListOutputSchema()
 			props["check_in"] = Property{Type: "string", Description: "Optional YYYY-MM-DD, paired with check_out."}
 			props["check_out"] = Property{Type: "string", Description: "Optional YYYY-MM-DD, paired with check_in."}
 		}
-		s.toolDefs[name] = ToolDef{Name: name, Description: description, InputSchema: InputSchema{Type: "object", Properties: props}, OutputSchema: schemaObject(), Annotations: &ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true}}
+		s.toolDefs[name] = ToolDef{Name: name, Description: description, InputSchema: InputSchema{Type: "object", Properties: props}, OutputSchema: output, Annotations: &ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true}}
 		s.handlers[name] = s.wrapHandler(name, func(ctx context.Context, args map[string]any, _ ElicitFunc, _ SamplingFunc, _ ProgressFunc) ([]ContentBlock, any, error) {
 			return s.sourceCatalog(ctx, name, args)
 		})
 	}
+	// Keep older callers working without advertising a second catalogue.
+	alias := s.toolDefs["providers_list"]
+	alias.Name = "list_sources"
+	s.toolDefs[alias.Name] = alias
+	s.handlers[alias.Name] = s.handlers["providers_list"]
 }
 
 type catalogEntry struct {
-	ID            string           `json:"id"`
-	Category      sources.Category `json:"category"`
-	Kind          string           `json:"kind"`
-	Family        string           `json:"family,omitempty"`
-	Configuration string           `json:"configuration_status"`
-	Modes         []string         `json:"modes,omitempty"`
-	Minimum       string           `json:"minimum_stay,omitempty"`
-	Eligible      *bool            `json:"date_eligible,omitempty"`
-	MaxRooms      int              `json:"max_rooms,omitempty"`
-	ChildrenInput string           `json:"children_input,omitempty"`
+	ID              string           `json:"id"`
+	Category        sources.Category `json:"category"`
+	Kind            string           `json:"kind"`
+	Family          string           `json:"family,omitempty"`
+	Configuration   string           `json:"configuration_status"`
+	SearchTools     []string         `json:"search_tools"`
+	Sellers         []string         `json:"sellers"`
+	SellerScope     string           `json:"seller_scope"`
+	SellersComplete bool             `json:"sellers_complete"`
+	SellerParameter string           `json:"seller_parameter,omitempty"`
+	Modes           []string         `json:"modes,omitempty"`
+	SearchMinNights int              `json:"search_min_nights,omitempty"`
+	RentalCheckOut  string           `json:"rental_check_out,omitempty"`
+	Minimum         string           `json:"minimum_stay,omitempty"`
+	Eligible        *bool            `json:"date_eligible,omitempty"`
+	MaxRooms        int              `json:"max_rooms,omitempty"`
+	ChildrenInput   string           `json:"children_input,omitempty"`
 }
 
 func (s *Server) sourceCatalog(ctx context.Context, name string, args map[string]any) ([]ContentBlock, any, error) {
 	category := sources.Category(strings.ToLower(strings.TrimSpace(argString(args, "category"))))
-	if category == "" && name != "list_sources" {
+	if category == "" && name != "providers_list" {
 		category = sources.Hotels
 	}
-	target := map[sources.Category]string{sources.Hotels: "search_accommodations", sources.Flights: "search_flights", sources.Ground: "search_ground"}
-	if category != "" && target[category] == "" || name == "list_amenities" && category != sources.Hotels {
+	target := map[sources.Category][]string{
+		sources.Hotels:  {"search_accommodations", "search_hotels"},
+		sources.Flights: {"search_flights"},
+		sources.Ground:  {"search_ground"},
+		sources.Cars:    {"search_cars"},
+	}
+	if category != "" && len(target[category]) == 0 || name == "list_amenities" && category != sources.Hotels {
 		return nil, nil, fmt.Errorf("invalid category %q for %s", category, name)
 	}
 	ci, co := argString(args, "check_in"), argString(args, "check_out")
@@ -82,10 +105,10 @@ func (s *Server) sourceCatalog(ctx context.Context, name string, args map[string
 			return nil, nil, fmt.Errorf("provider must select one of the requested sources")
 		}
 	}
-	var entries []catalogEntry
+	entries := []catalogEntry{}
 	perSource := map[string][]string{}
 	byAmenity := map[string][]string{}
-	for _, c := range []sources.Category{sources.Hotels, sources.Flights, sources.Ground} {
+	for _, c := range []sources.Category{sources.Hotels, sources.Flights, sources.Ground, sources.Cars} {
 		if category != "" && c != category {
 			continue
 		}
@@ -101,8 +124,16 @@ func (s *Server) sourceCatalog(ctx context.Context, name string, args map[string
 				}
 			case "list_filters":
 				perSource[id] = slices.DeleteFunc(searchFilters(c, id), func(key string) bool { return key == "currency" })
-			case "list_sources":
-				entry := catalogEntry{ID: id, Category: c, Kind: channelKind(id), Family: sources.Family(id), Configuration: s.configurationStatus(id)}
+			case "providers_list":
+				entry := catalogEntry{
+					ID: id, Category: c, Kind: channelKind(id), Family: sources.Family(id),
+					Configuration: s.configurationStatus(id), SearchTools: target[c],
+				}
+				entry.Sellers, entry.SellerScope = catalogSellers(c, id)
+				entry.SellersComplete = entry.SellerScope == "full"
+				if id == "hotelscombined" {
+					entry.SellerParameter = "hotelscombined_sites"
+				}
 				if c == sources.Ground {
 					entry.Modes = ground.ProviderModes(id)
 				}
@@ -118,9 +149,11 @@ func (s *Server) sourceCatalog(ctx context.Context, name string, args map[string
 				}
 				if c == sources.Hotels && hotels.MonthlyOnlyProvider(id) {
 					entry.Minimum = "calendar_month"
+					entry.SearchMinNights = hotels.MonthlySearchMinNights
 					if ci != "" {
 						ok := hotels.MonthlyStayEligible(ci, co)
 						entry.Eligible = &ok
+						entry.RentalCheckOut = hotels.MonthlyComparisonCheckOut(ci, co)
 					}
 				}
 				entries = append(entries, entry)
@@ -130,14 +163,13 @@ func (s *Server) sourceCatalog(ctx context.Context, name string, args map[string
 	result := map[string]any{}
 	var note string
 	switch name {
-	case "list_sources":
-		result["sources"] = entries
-		note = "Configuration is not a live health check. Date eligibility is a preliminary check. Individual listings can require longer stays."
+	case "providers_list":
+		return providersListReply(entries)
 	case "list_amenities":
 		result["amenities"], result["by_source"] = byAmenity, perSource
 		note = "Use these names in amenities. Empty lists mean no verified search filter. A requested filter alone does not confirm a room feature."
 	case "list_filters":
-		def := s.toolDefs[target[category]]
+		def := s.toolDefs[target[category][0]]
 		result["tool"], result["parameters"], result["by_source"] = def.Name, def.InputSchema, perSource
 		result["request_currency"] = sources.RequestUSD
 		note = "Search requests ask for USD where supported. Quotes retain the currency actually returned. by_source lists supported upstream inputs. Other options may apply locally, during verification, or only to specific sources."
@@ -149,7 +181,7 @@ func (s *Server) sourceCatalog(ctx context.Context, name string, args map[string
 
 func channelKind(id string) string {
 	switch id {
-	case "google_hotels", "ghotels", "trivago", "hometogo", "hotelscombined", "pricewin", "google_flights", "kiwi", "skiplagged", "virail", "go2trip", "12go", "trainline", "distribusion", "ferryhopper":
+	case cars.ProviderSkyscanner, "google_hotels", "ghotels", "trivago", "hometogo", "hotelscombined", "pricewin", "google_flights", "kiwi", "skiplagged", "virail", "go2trip", "12go", "trainline", "distribusion", "ferryhopper":
 		return "aggregator"
 	case "transitous", "rome2rio", "swiss_transport", "vr":
 		return "planner"
@@ -169,6 +201,11 @@ func (s *Server) configurationStatus(id string) string {
 		return travelmcp.ConfigurationStatus(id)
 	}
 	switch id {
+	case cars.ProviderSkyscanner:
+		if cars.HasSkyscannerKey() {
+			return "configured"
+		}
+		return "requires_key"
 	case "hostelworld", "vrbo":
 		return "not_implemented"
 	case "sncf":
@@ -218,6 +255,10 @@ func searchFilters(c sources.Category, id string) []string {
 	}
 	var fields string
 	switch c {
+	case sources.Cars:
+		if id == cars.ProviderSkyscanner {
+			fields = "pickup_location dropoff_location pickup_date dropoff_date pickup_time dropoff_time driver_age passengers"
+		}
 	case sources.Hotels:
 		const dated = "location check_in check_out guests currency"
 		switch id {

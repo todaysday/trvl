@@ -11,6 +11,10 @@ package mcp
 // with registerTools in tools.go.
 var nonAliasCapabilities = map[string]bool{
 	"list_sources": true, "list_filters": true, "list_amenities": true,
+	"all_tools_list":   true,
+	"providers_list":   true,
+	"get_details":      true,
+	"gottem_fetch":     true,
 	"travel":           true, // the smart router itself
 	"plan_journey":     true, // Leave-By Scheduler capability (MIK-5734 B)
 	"plan_natural":     true, // NL travel-planner supertool (innovation #7)

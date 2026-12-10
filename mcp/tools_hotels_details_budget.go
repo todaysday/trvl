@@ -35,7 +35,7 @@ func fitHotelDetailsReply(req hotelSearchRequest, result *models.HotelSearchResu
 	// even when the budget cuts hotels or rooms; the note says what is shown.
 	summary := hotelDetailsSummary(newResp(hotelsWithDetails), req.Location)
 	cut := detailsDropStep(roomCutter(req.Options.Currency, stayNights(req.CheckIn, req.CheckOut)))
-	return fitReply(hotelsWithDetails, cut, func(shown []hotelWithDetails, trimmed bool) (string, any) {
+	return fitSearchReply(hotelsWithDetails, cut, func(shown []hotelWithDetails, trimmed bool) (string, any) {
 		// Offers and verified_rate are rebuilt from the rooms kept, so
 		// room_types, accommodation_offers and verified_rate always name the
 		// same rooms. shown is this probe's own copy.
@@ -59,11 +59,20 @@ func fitHotelDetailsReply(req hotelSearchRequest, result *models.HotelSearchResu
 }
 
 // detailsDropStep is the budget drop step for search_hotels_with_details.
-// Rooms go before hotels, since comparing the shortlisted hotels is the point
+// After monthly discoveries, rooms go before hotels since comparison is the point
 // of the tool: the priciest room (by cutRoom) of the hotel listing the most,
 // then hotels from the tail. Floor: one hotel with one room.
 func detailsDropStep(cutRoom func([]hotels.RoomType) ([]hotels.RoomType, bool)) func([]hotelWithDetails) ([]hotelWithDetails, bool) {
 	return func(rows []hotelWithDetails) ([]hotelWithDetails, bool) {
+		// Drop discovery-only leases before losing a verified room or
+		// property. When only monthly listings remain, retain the first.
+		if len(rows) > 1 {
+			for i := len(rows) - 1; i >= 0; i-- {
+				if isMonthlyRental(rows[i].HotelResult) {
+					return slices.Delete(rows, i, i+1), true
+				}
+			}
+		}
 		most := -1
 		for i := range rows {
 			if len(rows[i].RoomTypes) > 1 && (most < 0 || len(rows[i].RoomTypes) > len(rows[most].RoomTypes)) {

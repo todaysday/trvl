@@ -151,7 +151,7 @@ func buildHotelSearchRequest(args map[string]any) (hotelSearchRequest, error) {
 		HotelsCombinedStyles:        argStringSlice(args, "hotelscombined_styles"),
 		HotelsCombinedDeals:         argStringSlice(args, "hotelscombined_deals"),
 		CheckIn:                     checkIn,
-		StayTerm:                    hotels.StayAuto, // a month or more also lists monthly rentals (#802)
+		StayTerm:                    hotels.StayAuto, // from 22 nights, also compare a full calendar month
 		CheckOut:                    checkOut,
 		Guests:                      guests,
 		ChildrenAges:                argIntSlice(args, "children_ages"),
@@ -293,6 +293,7 @@ func handleSearchHotels(ctx context.Context, args map[string]any, elicit ElicitF
 	}
 
 	// Build suggestions for progressive disclosure.
+	captureHotels(ctx, req, result.Hotels)
 	suggestions := hotelSuggestions(result, req.Options)
 
 	// The orchestrating LLM receives the hotel list in structuredContent JSON
@@ -304,7 +305,7 @@ func handleSearchHotels(ctx context.Context, args map[string]any, elicit ElicitF
 	summary := hotelSummary(result, req.Location)
 	total := len(result.Hotels)
 	pinned := hotelSummaryPins(result.Hotels)
-	content, structured, err := fitReply(result.Hotels, dropTail(func(h models.HotelResult) bool { return pinned[hotelPinKey(h)] }),
+	content, structured, err := fitSearchReply(result.Hotels, dropTail(func(h models.HotelResult) bool { return pinned[hotelPinKey(h)] }),
 		func(shown []models.HotelResult, trimmed bool) (string, any) {
 			view := *result
 			view.Hotels, view.Count = shown, len(shown)
@@ -322,6 +323,14 @@ func handleSearchHotels(ctx context.Context, args map[string]any, elicit ElicitF
 // the highest rated) so a budget cut never drops a row the text points at.
 func hotelSummaryPins(list []models.HotelResult) map[string]bool {
 	pins := map[string]bool{}
+	// Keep a full-month alternative visible when budget trimming removes
+	// the tail of an otherwise nightly list.
+	for _, h := range list {
+		if h.MonthlyOption != nil {
+			pins[hotelPinKey(h)] = true
+			break
+		}
+	}
 	if cheapest := pricefeed.CheapestHotel(list); cheapest.Price > 0 {
 		pins[hotelPinKey(cheapest)] = true
 	}

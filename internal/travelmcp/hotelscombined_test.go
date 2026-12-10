@@ -3,11 +3,14 @@ package travelmcp
 import (
 	"context"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/MikkoParkkola/trvl/internal/detailcache"
 	"github.com/MikkoParkkola/trvl/internal/models"
 )
 
@@ -241,22 +244,70 @@ func TestCombinedSearchOffersMatchPropertyID(t *testing.T) {
 }
 
 func TestCombinedOfferCacheExpiresAndSeparatesStays(t *testing.T) {
-	var cache combinedOfferCache
-	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	t.Setenv("TRVL_DETAIL_CACHE_DIR", dir)
 	key := combinedOfferKey{ID: "629844", CheckIn: "2027-02-10", CheckOut: "2027-02-12", Adults: 2}
-	cache.put(key, []models.PriceSource{{Seller: "Booking.com", Price: 160, Warnings: []string{"original"}}}, now)
-	first := cache.get(key, now.Add(19*time.Minute))
+	combinedPutOffers(key, []models.PriceSource{{Seller: "Booking.com", Price: 160, Warnings: []string{"original"}}})
+	path := filepath.Join(dir, combinedDetailCacheKey(key))
+	old := time.Now().Add(-9 * time.Minute)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	first := combinedGetOffers(key)
 	if len(first) != 1 || first[0].Price != 160 {
 		t.Fatalf("missing fresh offer: %#v", first)
 	}
+	info, err := os.Stat(path)
+	if err != nil || !info.ModTime().After(old) {
+		t.Fatalf("successful read did not extend idle deadline: %v", err)
+	}
 	first[0].Warnings[0] = "changed"
-	if cache.get(key, now)[0].Warnings[0] != "original" {
+	if combinedGetOffers(key)[0].Warnings[0] != "original" {
 		t.Fatal("cached offer shares mutable data with caller")
 	}
 	other := key
 	other.CheckOut = "2027-02-13"
-	if cache.get(other, now) != nil || cache.get(key, now.Add(20*time.Minute)) != nil {
-		t.Fatal("returned an offer for a different stay or after expiration")
+	if combinedGetOffers(other) != nil {
+		t.Fatal("returned an offer for a different stay")
+	}
+	other = key
+	other.Adults++
+	if combinedGetOffers(other) != nil {
+		t.Fatal("returned an offer for a different party")
+	}
+	expired := time.Now().Add(-10 * time.Minute)
+	if err := os.Chtimes(path, expired, expired); err != nil {
+		t.Fatal(err)
+	}
+	if combinedGetOffers(key) != nil {
+		t.Fatal("returned an offer after ten idle minutes")
+	}
+}
+
+func TestCombinedOfferSharedCache(t *testing.T) {
+	t.Setenv("TRVL_DETAIL_CACHE_DIR", t.TempDir())
+	req := HotelRequest{CheckIn: "2027-02-10", CheckOut: "2027-02-12", Adults: 2}
+	row := models.HotelResult{
+		SourceRefs: []models.SourceRef{{URL: "https://www.hotelscombined.com/hotels/Grand-p1-h321-details/2027-02-10/2027-02-12/2adults"}},
+		Sources:    []models.PriceSource{{Seller: "Booking.com", Price: 160}},
+	}
+	combinedCacheSearchRows([]models.HotelResult{row}, req)
+	key := combinedOfferKey{ID: "321", CheckIn: req.CheckIn, CheckOut: req.CheckOut, Adults: req.Adults}
+	var offers []models.PriceSource
+	if !detailcache.Get(combinedDetailCacheKey(key), &offers) || len(offers) != 1 || offers[0].Price != 160 {
+		t.Fatalf("shared cache did not receive matching offers: %+v", offers)
+	}
+	// No stale fallback in process memory when another worker replaces a quote.
+	offers[0].Price = 179
+	if !detailcache.Put(combinedDetailCacheKey(key), offers) {
+		t.Fatal("failed to update shared offer")
+	}
+	if got := combinedGetOffers(key); len(got) != 1 || got[0].Price != 179 {
+		t.Fatalf("stale offer: %+v", got)
+	}
+	t.Setenv("TRVL_DETAIL_CACHE_DIR", t.TempDir())
+	if combinedGetOffers(key) != nil {
+		t.Fatal("offer leaked across cache directories")
 	}
 }
 

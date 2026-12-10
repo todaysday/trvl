@@ -17,6 +17,53 @@ import (
 // and merges transit + ground providers + a taxi estimate.
 var journeyTransferSearch = trip.SearchAirportTransfers
 
+// planJourneyTool supplies the contract for travel discovery. The two
+// ways to specify the ground leg are conditional, so explain them on both
+// sides of the choice in the flat input schema that describe exposes.
+func planJourneyTool() ToolDef {
+	return ToolDef{
+		Name:        "plan_journey",
+		Title:       "Plan Departure for the Airport",
+		Description: "Calculate when to leave for a flight, including travel time and airport buffers. Supply origin for a transfer search or both ground_minutes and ground_mode for a known route. Optionally return an iCalendar reminder.",
+		InputSchema: InputSchema{
+			Type:     "object",
+			Required: []string{"airport_code", "date", "departure_time"},
+			Properties: map[string]Property{
+				"airport_code":     {Type: "string", Description: "Departure airport IATA code, such as HEL."},
+				"date":             {Type: "string", Description: "Local flight departure date in YYYY-MM-DD format."},
+				"departure_time":   {Type: "string", Description: "Scheduled local departure time in 24-hour HH:MM format."},
+				"international":    {Type: "boolean", Description: "Use the international airport buffer by default. Set false for a domestic flight."},
+				"origin":           {Type: "string", Description: "Starting location for a transfer search. Required unless both ground_minutes and ground_mode are supplied."},
+				"ground_minutes":   {Type: "integer", Description: "Positive transfer duration in minutes. Supply with ground_mode to skip the search from origin."},
+				"ground_mode":      {Type: "string", Description: "Transfer mode such as train, metro, bus or taxi. Supply with ground_minutes or use origin for automatic selection."},
+				"ground_label":     {Type: "string", Description: "Optional route label to display in the timeline."},
+				"origin_walk_min":  {Type: "integer", Description: "Additional minutes walking to the first stop, default 0. Exclude time already counted in ground_minutes."},
+				"as_ics":           {Type: "boolean", Description: "Return an iCalendar event as text for manual import. Defaults to false."},
+				"reminder_minutes": {Type: "integer", Description: "Minutes before leaving to trigger the reminder when as_ics is true, default 30."},
+			},
+		},
+		OutputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"leave_home_by", "steps", "airport_buffer_minutes", "assumptions", "confidence"},
+			"properties": map[string]any{
+				"leave_home_by": schemaStringDesc("Local time in HH:MM format. Early flights may require leaving the previous day."),
+				"steps": schemaArray(map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"time": schemaString(), "text": schemaString()},
+					"required":   []string{"time", "text"},
+				}),
+				"airport_buffer_minutes": schemaInt(),
+				"assumptions":            schemaStringArray(),
+				"confidence":             schemaStringDesc("High, medium or low confidence in the transfer and airport buffers."),
+				"fallback":               schemaString(),
+				"ics":                    schemaStringDesc("Optional iCalendar event with a reminder."),
+				"ground_comparison":      schemaObject(),
+			},
+		},
+		Annotations: &ToolAnnotations{Title: "Plan Departure for the Airport", ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: true},
+	}
+}
+
 // handleJourney exposes the Leave-By Scheduler: given a flight departure and how
 // the traveller reaches the airport, it answers "when do I leave home to be
 // comfortably (not last-minute) at the gate?" with a grounded, conservative

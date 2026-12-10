@@ -172,8 +172,7 @@ func SearchAnyplace(ctx context.Context, location string, opts HotelSearchOption
 		return nil, fmt.Errorf("anyplace fetch city: %w", err)
 	}
 
-	currency := strings.TrimSpace(opts.Currency)
-	hotels, err := parseAnyplaceListings(raw, currency)
+	hotels, err := parseAnyplaceListings(raw)
 	if err != nil {
 		return nil, fmt.Errorf("anyplace parse: %w", err)
 	}
@@ -280,11 +279,8 @@ func anyplaceGet(ctx context.Context, url, accept string) ([]byte, error) {
 }
 
 // parseAnyplaceListings maps an Anyplace _next/data listings payload to
-// HotelResults. Listings without a usable headline price are skipped so every
-// returned result is actually comparable. fallbackCurrency is used when a
-// listing carries no currency token; when empty it defaults to USD (Anyplace's
-// default display currency).
-func parseAnyplaceListings(raw json.RawMessage, fallbackCurrency string) ([]models.HotelResult, error) {
+// HotelResults. A comparable rent needs a positive amount and its currency.
+func parseAnyplaceListings(raw json.RawMessage) ([]models.HotelResult, error) {
 	var resp anyplaceDataResponse
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return nil, fmt.Errorf("decode: %w", err)
@@ -294,7 +290,10 @@ func parseAnyplaceListings(raw json.RawMessage, fallbackCurrency string) ([]mode
 		if l.Price <= 0 {
 			continue // no headline price -> not comparable, skip
 		}
-		currency := anyplaceCurrency(l.Currency, fallbackCurrency)
+		currency := strings.ToUpper(strings.TrimSpace(l.Currency))
+		if currency == "" {
+			continue
+		}
 
 		h := models.HotelResult{
 			Name:          strings.TrimSpace(l.Title),
@@ -308,7 +307,7 @@ func parseAnyplaceListings(raw json.RawMessage, fallbackCurrency string) ([]mode
 			PropertyType:  anyplacePropertyType(l.PropertyType),
 			Lat:           l.Lat,
 			Lon:           l.Long,
-			Description:   anyplaceDescription(l),
+			Description:   anyplaceDescription(l, currency),
 			MinStayNights: l.MinimumStay,
 		}
 		if h.Name == "" {
@@ -330,11 +329,7 @@ func parseAnyplaceListings(raw json.RawMessage, fallbackCurrency string) ([]mode
 // stay, bed/bath counts) — which have no dedicated HotelResult field — into a
 // compact, user-visible summary. e.g.
 // "Furnished apartment · 1 bed · 1 bath · 30-night min · 4170 USD/mo".
-func anyplaceDescription(l anyplaceListing) string {
-	currency := strings.ToUpper(strings.TrimSpace(l.Currency))
-	if currency == "" {
-		currency = "USD"
-	}
+func anyplaceDescription(l anyplaceListing, currency string) string {
 	parts := make([]string, 0, 5)
 	parts = append(parts, "Furnished apartment")
 	if l.Bedroom > 0 {
@@ -350,18 +345,6 @@ func anyplaceDescription(l anyplaceListing) string {
 		parts = append(parts, fmt.Sprintf("%.0f %s/mo", l.MonthlyPrice, currency))
 	}
 	return strings.Join(parts, " · ")
-}
-
-// anyplaceCurrency normalises a listing currency to an ISO 4217 code, falling
-// back to the provided default, then USD (Anyplace's default display currency).
-func anyplaceCurrency(currency, fallback string) string {
-	if c := strings.ToUpper(strings.TrimSpace(currency)); c != "" {
-		return c
-	}
-	if fallback != "" {
-		return strings.ToUpper(strings.TrimSpace(fallback))
-	}
-	return "USD"
 }
 
 // anyplacePropertyType normalises Anyplace's propertyType to the HotelResult

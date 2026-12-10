@@ -27,6 +27,17 @@ const replyBudget = 48_000
 // may edit the slice and its values but must copy any nested slice before
 // changing it.
 func fitReply[T any](rows []T, drop func([]T) ([]T, bool), build func(rows []T, trimmed bool) (string, any)) ([]ContentBlock, any, error) {
+	return fitBudgetedReply(rows, drop, build, false)
+}
+
+// Search metadata is added after the final ranking and row count are known.
+// Reserve space for the trip, seller names and one detail_id per visible row.
+// Leave ordinary replies unchanged and never discard a pinned result.
+func fitSearchReply[T any](rows []T, drop func([]T) ([]T, bool), build func([]T, bool) (string, any)) ([]ContentBlock, any, error) {
+	return fitBudgetedReply(rows, drop, build, true)
+}
+
+func fitBudgetedReply[T any](rows []T, drop func([]T) ([]T, bool), build func([]T, bool) (string, any), search bool) ([]ContentBlock, any, error) {
 	cur := slices.Clone(rows)
 	trimmed, copyText := false, true
 	for {
@@ -45,7 +56,15 @@ func fitReply[T any](rows []T, drop func([]T) ([]T, bool), build func(rows []T, 
 		if err != nil {
 			return nil, nil, fmt.Errorf("marshal result: %w", err)
 		}
-		if len(raw) < replyBudget {
+		reserve := 0
+		if search {
+			count := len(cur)
+			if acc, ok := data.(accommodationSearchResponse); ok {
+				count = len(acc.Candidates) + len(acc.Offers) + len(acc.RejectedOffers) + len(acc.MonthlyAlternatives)
+			}
+			reserve = 800 + count*detailIDBytes
+		}
+		if len(raw)+reserve < replyBudget {
 			return content, data, nil
 		}
 		if copyText {
@@ -54,6 +73,9 @@ func fitReply[T any](rows []T, drop func([]T) ([]T, bool), build func(rows []T, 
 		}
 		next, ok := drop(cur)
 		if !ok {
+			if len(raw) < replyBudget {
+				return content, data, nil
+			}
 			return nil, nil, fmt.Errorf("the result is %d bytes even at its smallest, over the 50 KB reply budget; narrow the search", len(raw))
 		}
 		cur, trimmed = next, true

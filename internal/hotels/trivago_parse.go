@@ -3,6 +3,7 @@ package hotels
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
 	"strconv"
 	"strings"
@@ -196,17 +197,22 @@ func mapTrivagoAccommodations(accoms []trivagoAccommodation, defaultCurrency str
 		}
 
 		h := models.HotelResult{
-			Name:        hotelName,
-			Rating:      rating,
-			ReviewCount: reviewCount,
-			Stars:       stars,
-			Price:       headline.Price,
-			Currency:    headline.Currency,
-			Address:     address,
-			Lat:         a.Lat,
-			Lon:         a.Lon,
-			BookingURL:  headline.BookingURL,
-			Sources:     quotes,
+			Name:         hotelName,
+			Rating:       rating,
+			ReviewCount:  reviewCount,
+			Stars:        stars,
+			Price:        headline.Price,
+			Currency:     headline.Currency,
+			PriceBasis:   headline.PriceBasis,
+			NightlyPrice: headline.NightlyPrice,
+			TotalPrice:   headline.TotalPrice,
+			PriceDerived: headline.PriceDerived,
+			ImageURL:     sanitizeBookingURL(a.MainImage),
+			Address:      address,
+			Lat:          a.Lat,
+			Lon:          a.Lon,
+			BookingURL:   headline.BookingURL,
+			Sources:      quotes,
 		}
 		if a.AccommodationID != "" {
 			h.SourceRefs = []models.SourceRef{{Source: "trivago", Namespace: "trivago_accommodation", ID: a.AccommodationID, URL: sanitizeBookingURL(a.AccommodationURL)}}
@@ -237,6 +243,11 @@ func mapTrivagoAccommodations(accoms []trivagoAccommodation, defaultCurrency str
 }
 
 func trivagoQuotes(a trivagoAccommodation, currency string) ([]models.PriceSource, models.PriceSource) {
+	// The current response has one row per seller. Its top-level price, if
+	// present too, is a summary of the deals, not a distinct offer.
+	if deals := trivagoDealQuotes(a, currency); len(deals) > 0 {
+		return deals, deals[0]
+	}
 	url := sanitizeBookingURL(a.BookingURL)
 	if url == "" {
 		url = sanitizeBookingURL(a.AccommodationURL)
@@ -294,4 +305,82 @@ func trivagoQuotes(a trivagoAccommodation, currency string) ([]models.PriceSourc
 		quotes = append(quotes, base)
 	}
 	return quotes, best
+}
+
+func trivagoDealQuotes(a trivagoAccommodation, preferred string) []models.PriceSource {
+	quotes := make([]models.PriceSource, 0, len(a.Deals))
+	best := 0
+	for _, raw := range a.Deals {
+		var d trivagoDeal
+		if json.Unmarshal(raw, &d) != nil {
+			continue
+		}
+		q := models.PriceSource{
+			Provider: "trivago", Seller: strings.TrimSpace(d.Advertiser),
+			Currency: strings.ToUpper(strings.TrimSpace(d.Currency)), BookingURL: sanitizeBookingURL(d.URL),
+			CheckIn: a.Arrival, CheckOut: a.Departure,
+			NightlyPrice: trivagoDealAmount(d.PricePerNight), TotalPrice: trivagoDealAmount(d.PricePerStay),
+		}
+		if q.Currency == "" {
+			q.Currency = strings.ToUpper(strings.TrimSpace(a.Currency))
+		}
+		switch {
+		case q.NightlyPrice > 0:
+			q.Price, q.PriceBasis = q.NightlyPrice, models.PriceBasisRoomNightly
+		case q.TotalPrice > 0:
+			q.Price, q.PriceBasis = q.TotalPrice, models.PriceBasisRoomTotal
+		default:
+			continue
+		}
+		q.NightlyPrice, q.TotalPrice, q.PriceDerived = models.CompleteRoomPrices(q.NightlyPrice, q.TotalPrice, q.PriceBasis, "", q.CheckIn, q.CheckOut)
+		for _, attribute := range d.PriceAttributes {
+			label := strings.TrimSpace(attribute.Name)
+			switch attribute.ID {
+			case "breakfastIncluded":
+				q.Board = "breakfast_included"
+			case "roomOnly":
+				q.Board = "room_only"
+			case "nonRefundable", "freeCancellation":
+				refundable := attribute.ID == "freeCancellation"
+				q.Refundable, q.CancellationPolicy = &refundable, label
+			default:
+				// Additional perks such as no prepayment apply to this seller
+				// alone. Do not infer a cancellation policy from them.
+				if label != "" {
+					q.Amenities = append(q.Amenities, label)
+				}
+			}
+		}
+		if len(quotes) > 0 && trivagoBetterDeal(q, quotes[best], preferred) {
+			best = len(quotes)
+		}
+		quotes = append(quotes, q)
+	}
+	// Downstream headline selection is stable when rounded nightly rates
+	// tie. Keep the lower actual stay total first in that case.
+	if best > 0 {
+		quotes[0], quotes[best] = quotes[best], quotes[0]
+	}
+	return quotes
+}
+
+func trivagoDealAmount(value string) float64 {
+	if strings.Contains(value, "-") {
+		return 0
+	}
+	amount := trivagoParsePrice(value)
+	if amount > 0 && !math.IsInf(amount, 0) {
+		return amount
+	}
+	return 0
+}
+
+func trivagoBetterDeal(q, best models.PriceSource, preferred string) bool {
+	if q.Currency != best.Currency {
+		return best.Currency == "" || strings.EqualFold(q.Currency, preferred)
+	}
+	if q.TotalPrice > 0 && best.TotalPrice > 0 {
+		return q.TotalPrice < best.TotalPrice
+	}
+	return q.NightlyPrice > 0 && best.NightlyPrice > 0 && q.NightlyPrice < best.NightlyPrice
 }

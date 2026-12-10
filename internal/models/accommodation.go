@@ -1,6 +1,7 @@
 package models
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -486,6 +487,10 @@ func requiredAccommodationAmenities(need AccommodationNeed) []string {
 	return normalizeAmenityList(out)
 }
 
+// OpenBNB labels measured Wi-Fi as "Fast WiFi – 213 Mbps". Match the
+// entire normalized label so caveats or negations cannot confirm Wi-Fi.
+var wifiSpeedAmenity = regexp.MustCompile(`^(fast |free )?wi ?fi [1-9][0-9]* ?mbps$`)
+
 func offerHasAmenity(amenities []string, required string) bool {
 	required = normalizeAmenity(required)
 	if required == "" {
@@ -494,6 +499,9 @@ func offerHasAmenity(amenities []string, required string) bool {
 	for _, amenity := range amenities {
 		got := normalizeAmenity(amenity)
 		if got == required || got == "free "+required && (required == "wifi" || required == "parking" || required == "breakfast" || required == "airport shuttle") {
+			return true
+		}
+		if required == "wifi" && wifiSpeedAmenity.MatchString(got) {
 			return true
 		}
 	}

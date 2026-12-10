@@ -26,7 +26,7 @@ func loadUniplacesFixture(t *testing.T) json.RawMessage {
 // source.
 func TestParseUniplacesOffersFixture(t *testing.T) {
 	raw := loadUniplacesFixture(t)
-	hotels, err := parseUniplacesOffers(raw, "lisbon", "")
+	hotels, err := parseUniplacesOffers(raw, "lisbon")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -92,7 +92,7 @@ func TestParseUniplacesOffersSkips(t *testing.T) {
 		{"id":"b","attributes":{"accommodation_offer":{"title":"Sold out","is_sold_out":true,"price":{"amount":60000,"currency_code":"EUR"}},"property":{"coordinates":[38.7,-9.1]}}},
 		{"id":"c","attributes":{"accommodation_offer":{"title":"Zero price","price":{"amount":0,"currency_code":"EUR"}},"property":{"coordinates":[38.7,-9.1]}}}
 	]}}}`)
-	hotels, err := parseUniplacesOffers(raw, "lisbon", "USD")
+	hotels, err := parseUniplacesOffers(raw, "lisbon")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -107,18 +107,16 @@ func TestParseUniplacesOffersSkips(t *testing.T) {
 	}
 }
 
-// TestParseUniplacesOffersCurrencyFallback verifies the fallback currency is
-// used when an offer omits a currency code.
-func TestParseUniplacesOffersCurrencyFallback(t *testing.T) {
+func TestParseUniplacesOffersMissingCurrency(t *testing.T) {
 	raw := json.RawMessage(`{"pageProps":{"offers":{"data":[
 		{"id":"a","attributes":{"accommodation_offer":{"title":"No currency","price":{"amount":30000}},"property":{"coordinates":[1,2]}}}
 	]}}}`)
-	hotels, err := parseUniplacesOffers(raw, "lisbon", "gbp")
+	hotels, err := parseUniplacesOffers(raw, "lisbon")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if len(hotels) != 1 || hotels[0].Currency != "GBP" {
-		t.Fatalf("want GBP fallback currency, got %+v", hotels)
+	if len(hotels) != 0 {
+		t.Fatalf("unpriced currency entered comparisons: %+v", hotels)
 	}
 }
 

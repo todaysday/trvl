@@ -167,3 +167,56 @@ func TestHandleJourney_NoGroundNoOrigin_Errors(t *testing.T) {
 		t.Fatal("expected error when neither ground option nor origin is provided")
 	}
 }
+
+func TestPlanJourneyDescribe(t *testing.T) {
+	s := NewServer()
+	called := stubTarget(t, s, "plan_journey")
+	text, structured, failed := callTravel(t, s, map[string]any{"intent": "plan_journey", "action": "describe"})
+	if failed || *called != nil || structured["dispatched_to"] != "plan_journey" {
+		t.Fatalf("describe should return the journey contract without dispatch: %s", text)
+	}
+	result, _ := structured["result"].(map[string]any)
+	raw, err := json.Marshal(result["input_schema"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema InputSchema
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(schema.Required, ",") != "airport_code,date,departure_time" {
+		t.Fatalf("wrong flight requirements %v", schema.Required)
+	}
+	for key, typ := range map[string]string{
+		"airport_code": "string", "date": "string", "departure_time": "string",
+		"international": "boolean", "origin": "string", "ground_minutes": "integer", "ground_mode": "string",
+		"ground_label": "string", "origin_walk_min": "integer", "as_ics": "boolean", "reminder_minutes": "integer",
+		"sources": "array",
+	} {
+		if p := schema.Properties[key]; p.Type != typ || p.Description == "" {
+			t.Errorf("missing or invalid %s (%s): %+v", key, typ, p)
+		}
+	}
+	if _, exists := schema.Properties["currency"]; exists {
+		t.Error("journey transfer currency must be set by the server")
+	}
+	for _, phrase := range []string{"YYYY-MM-DD", "HH:MM", "both ground_minutes and ground_mode"} {
+		if !strings.Contains(text, phrase) {
+			t.Errorf("missing journey instructions %q in %s", phrase, text)
+		}
+	}
+}
+
+func TestPlanJourneyViaTravel(t *testing.T) {
+	text, structured, failed := callTravel(t, NewServer(), map[string]any{
+		"intent": "plan_journey", "params": map[string]any{
+			"airport_code": "HEL", "date": "2027-02-09", "departure_time": "09:40",
+			"ground_minutes": 30, "ground_mode": "train", "origin_walk_min": 5, "as_ics": true, "reminder_minutes": 45,
+		},
+	})
+	result, _ := structured["result"].(map[string]any)
+	ics, _ := result["ics"].(string)
+	if failed || result["leave_home_by"] != "06:45" || !strings.Contains(ics, "-PT45M") || structured["unrecognized_params"] != nil {
+		t.Fatalf("journey failed through travel: %s", text)
+	}
+}

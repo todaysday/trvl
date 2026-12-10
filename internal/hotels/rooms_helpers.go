@@ -214,6 +214,21 @@ func hotelRoomsToRoomTypes(rooms []models.Room, defaultCurrency string) []RoomTy
 // provided in opts. The error reports a failed or refused fetch; a short or
 // deferred page is no error.
 func tryEntityPage(ctx context.Context, opts RoomSearchOptions) ([]RoomType, string, string, error) {
+	page, err := googleEntityPage(ctx, opts)
+	if err != nil || page == "" {
+		return nil, "", "", err
+	}
+	rooms, hotelName := parseRoomsFromPage(page, opts.Currency)
+
+	// Extract location from the entity page so the caller can pass it to the
+	// search-page fallback when opts.Location is empty.
+	location := extractLocationFromPage(page)
+
+	return rooms, hotelName, location, nil
+}
+
+// googleEntityPage performs only the request for this specific entity.
+func googleEntityPage(ctx context.Context, opts RoomSearchOptions) (string, error) {
 	client := DefaultClient()
 	entityURL := fmt.Sprintf(
 		"https://www.google.com/travel/hotels/entity/%s?q=&dates=%s,%s&hl=en&currency=%s",
@@ -222,27 +237,20 @@ func tryEntityPage(ctx context.Context, opts RoomSearchOptions) ([]RoomType, str
 
 	status, body, err := client.Get(ctx, entityURL)
 	if err != nil {
-		return nil, "", "", googleCallErr("hotel entity page request", err)
+		return "", googleCallErr("hotel entity page request", err)
 	}
 	// The client answers a Google refusal with its status and a nil error.
 	if batchexec.QuotaRefusal(status, body) {
-		return nil, "", "", googleCooldownErr(ctx, client, "google hotel entity page", status)
+		return "", googleCooldownErr(ctx, client, "google hotel entity page", status)
 	}
 	if status != 200 {
-		return nil, "", "", fmt.Errorf("hotel entity page returned status %d", status)
+		return "", fmt.Errorf("hotel entity page returned status %d", status)
 	}
 	if len(body) < 500 {
-		return nil, "", "", nil
+		return "", nil
 	}
 
-	page := string(body)
-	rooms, hotelName := parseRoomsFromPage(page, opts.Currency)
-
-	// Extract location from the entity page so the caller can pass it to the
-	// search-page fallback when opts.Location is empty.
-	location := extractLocationFromPage(page)
-
-	return rooms, hotelName, location, nil
+	return string(body), nil
 }
 
 // tryBatchExecutePrices fetches Google's live booking-partner price matrix via

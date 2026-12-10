@@ -12,6 +12,7 @@ import (
 
 type catalogPayload struct {
 	Tool       string              `json:"tool"`
+	Note       string              `json:"note"`
 	Parameters InputSchema         `json:"parameters"`
 	Sources    []catalogEntry      `json:"sources"`
 	BySource   map[string][]string `json:"by_source"`
@@ -47,11 +48,19 @@ func travelCatalog(t *testing.T, s *Server, intent string, params map[string]any
 
 func TestTravelCatalogCoverageAndSchema(t *testing.T) {
 	s := NewServer()
-	all := travelCatalog(t, s, "list_sources", nil).Sources
+	all := travelCatalog(t, s, "providers_list", nil).Sources
 	seen := map[sources.Category]map[string]bool{}
 	for _, e := range all {
-		if e.ID == "" || e.Configuration == "" || e.Kind == "" || e.Family == "" {
+		if e.ID == "" || e.Configuration == "" || e.Kind == "" || e.Family == "" || len(e.SearchTools) == 0 || e.SellerScope == "" || e.Sellers == nil {
 			t.Errorf("incomplete source %+v", e)
+		}
+		if !slices.IsSorted(e.Sellers) || e.SellersComplete != (e.SellerScope == "full") {
+			t.Errorf("inconsistent static seller list: %+v", e)
+		}
+		for _, tool := range e.SearchTools {
+			if s.handlers[tool] == nil || s.toolDefs[tool].InputSchema.Properties["sources"].Type != "array" {
+				t.Errorf("%s points to a search without source selection: %s", e.ID, tool)
+			}
 		}
 		if seen[e.Category] == nil {
 			seen[e.Category] = map[string]bool{}
@@ -61,7 +70,10 @@ func TestTravelCatalogCoverageAndSchema(t *testing.T) {
 		}
 		seen[e.Category][e.ID] = true
 	}
-	tools := map[sources.Category]string{sources.Hotels: "search_accommodations", sources.Flights: "search_flights", sources.Ground: "search_ground"}
+	tools := map[sources.Category]string{
+		sources.Hotels: "search_accommodations", sources.Flights: "search_flights",
+		sources.Ground: "search_ground", sources.Cars: "search_cars",
+	}
 	for category, name := range tools {
 		data := travelCatalog(t, s, "list_filters", map[string]any{"category": string(category)})
 		schema := s.toolDefs[name].InputSchema
@@ -112,7 +124,7 @@ func TestTravelCatalogSourceScopes(t *testing.T) {
 			t.Errorf("wanted only %s with %+v, got %v", tc.want, tc, bySource)
 		}
 	}
-	for _, intent := range []string{"list_sources", "list_filters", "list_amenities"} {
+	for _, intent := range []string{"providers_list", "list_sources", "list_filters", "list_amenities"} {
 		for _, params := range []map[string]any{{"sources": []any{"openbnb"}}, {"provider": "openbnb"}} {
 			_, _, err := s.handlers["travel"](context.Background(), map[string]any{"intent": intent, "sources": []any{"pricewin"}, "params": params}, nil, nil, nil)
 			if err == nil {
@@ -127,24 +139,27 @@ func TestTravelCatalogMonthlyEligibility(t *testing.T) {
 	for _, tc := range []struct {
 		start, end string
 		want       bool
+		rentalEnd  string
 	}{
-		{"2027-02-01", "2027-02-04", false},
-		{"2027-02-01", "2027-03-01", true},
-		{"2028-01-31", "2028-02-28", false},
-		{"2028-01-31", "2028-02-29", true},
+		{"2027-02-01", "2027-02-04", false, ""},
+		{"2027-02-01", "2027-02-22", false, ""},
+		{"2027-02-01", "2027-02-23", true, "2027-03-01"},
+		{"2027-02-01", "2027-03-01", true, ""},
+		{"2028-01-31", "2028-02-28", true, "2028-02-29"},
+		{"2028-01-31", "2028-02-29", true, ""},
 	} {
-		rows := travelCatalog(t, s, "list_sources", map[string]any{"category": "hotels", "check_in": tc.start, "check_out": tc.end}, "wunderflats", "flatio").Sources
+		rows := travelCatalog(t, s, "providers_list", map[string]any{"category": "hotels", "check_in": tc.start, "check_out": tc.end}, "wunderflats", "flatio").Sources
 		if len(rows) != 2 {
 			t.Fatalf("source restriction lost: %v", rows)
 		}
 		for _, e := range rows {
 			switch e.ID {
 			case "wunderflats":
-				if e.Minimum != "calendar_month" || e.Eligible == nil || *e.Eligible != tc.want {
+				if e.Minimum != "calendar_month" || e.SearchMinNights != 22 || e.RentalCheckOut != tc.rentalEnd || e.Eligible == nil || *e.Eligible != tc.want {
 					t.Errorf("bad eligibility for %+v: %+v", tc, e)
 				}
 			case "flatio":
-				if e.Eligible != nil || e.Minimum != "" {
+				if e.Eligible != nil || e.Minimum != "" || e.SearchMinNights != 0 || e.RentalCheckOut != "" {
 					t.Errorf("mixed-unit provider marked monthly-only: %+v", e)
 				}
 			default:
@@ -153,7 +168,7 @@ func TestTravelCatalogMonthlyEligibility(t *testing.T) {
 		}
 	}
 	for _, end := range []string{"", "2027-02-01", "2027-01-29", "2027-02-30"} {
-		args := map[string]any{"intent": "list_sources", "params": map[string]any{"check_in": "2027-02-01", "check_out": end}}
+		args := map[string]any{"intent": "providers_list", "params": map[string]any{"check_in": "2027-02-01", "check_out": end}}
 		if _, _, err := s.handlers["travel"](context.Background(), args, nil, nil, nil); err == nil {
 			t.Errorf("invalid dates accepted: %v", args)
 		}
@@ -162,7 +177,7 @@ func TestTravelCatalogMonthlyEligibility(t *testing.T) {
 
 func TestTravelCatalogOccupancy(t *testing.T) {
 	s := NewServer()
-	rows := travelCatalog(t, s, "list_sources", map[string]any{"category": "hotels"}, "hotelscombined", "ghotels", "openbnb").Sources
+	rows := travelCatalog(t, s, "providers_list", map[string]any{"category": "hotels"}, "hotelscombined", "ghotels", "openbnb").Sources
 	want := map[string]string{"hotelscombined": "unsupported", "ghotels": "ages", "openbnb": "count_only"}
 	if len(rows) != len(want) {
 		t.Fatalf("missing occupancy details: %+v", rows)

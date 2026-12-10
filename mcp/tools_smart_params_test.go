@@ -173,15 +173,16 @@ func TestTravelDescribeReturnsSchemaWithoutDispatch(t *testing.T) {
 }
 
 func TestTravelDescribeNeverDispatches(t *testing.T) {
-	// plan_journey has a handler but no published ToolDef; describe must
-	// report that rather than fall through and run the capability.
+	// A future handler registered without its definition must still be
+	// safe to inspect. Keep this edge case independent of real capabilities.
 	s := NewServer()
-	got := stubTarget(t, s, "plan_journey")
-	text, _, isErr := callTravel(t, s, map[string]any{"intent": "plan_journey", "action": "describe"})
+	const target = "test_without_schema"
+	got := stubTarget(t, s, target)
+	text, _, isErr := callTravel(t, s, map[string]any{"intent": target, "action": "describe"})
 	if *got != nil {
 		t.Fatalf("describe must never run the capability")
 	}
-	if !isErr || !strings.Contains(text, "plan_journey") {
+	if !isErr || !strings.Contains(text, target) || !strings.Contains(text, "no published argument list") {
 		t.Fatalf("describe without a published schema must say so, got %q", text)
 	}
 }

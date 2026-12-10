@@ -10,6 +10,7 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/logredact"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/preferences"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 func searchCarsTool() ToolDef {
@@ -31,7 +32,7 @@ func searchCarsTool() ToolDef {
 				"driver_age":       {Type: "integer", Description: "Driver age for age-sensitive offers (default 30)"},
 				"max_price":        {Type: "number", Description: "Maximum total rental price filter"},
 				"vehicle_class":    {Type: "string", Description: "Vehicle class filter, e.g. economy, compact, SUV, van"},
-				"provider":         {Type: "string", Description: "Restrict to provider, currently skyscanner"},
+				"provider":         {Type: "string", Description: "Restrict to a provider within the selected sources, currently skyscanner"},
 			},
 			Required: []string{"pickup_location", "pickup_date", "dropoff_date"},
 		},
@@ -109,6 +110,24 @@ func carEndpointSchema() map[string]interface{} {
 }
 
 func handleSearchCars(ctx context.Context, args map[string]any, elicit ElicitFunc, sampling SamplingFunc, progress ProgressFunc) ([]ContentBlock, interface{}, error) {
+	selected, err := sourceArgs(args, sources.Cars)
+	if err != nil {
+		return nil, nil, err
+	}
+	var providers []string
+	if raw, exists := args["provider"]; exists {
+		provider, ok := raw.(string)
+		if !ok {
+			return nil, nil, fmt.Errorf("provider must be a car source ID")
+		}
+		if strings.TrimSpace(provider) != "" {
+			providers, err = sources.Normalize(strings.Split(provider, ","), sources.Cars)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+
 	prefs, prefsErr := preferences.Load()
 	if prefsErr != nil {
 		slog.Warn("search_cars: preferences load failed, continuing without prefs", "err", logredact.Err(prefsErr))
@@ -127,6 +146,8 @@ func handleSearchCars(ctx context.Context, args map[string]any, elicit ElicitFun
 	}
 
 	opts := cars.SearchOptions{
+		Sources:         selected,
+		Providers:       providers,
 		PickupLocation:  argString(args, "pickup_location"),
 		DropoffLocation: argString(args, "dropoff_location"),
 		PickupDate:      argString(args, "pickup_date"),
@@ -139,9 +160,6 @@ func handleSearchCars(ctx context.Context, args map[string]any, elicit ElicitFun
 		MaxPrice:        argFloat(args, "max_price", 0),
 		VehicleClass:    argString(args, "vehicle_class"),
 	}
-	if provider := argString(args, "provider"); provider != "" {
-		opts.Providers = strings.Split(provider, ",")
-	}
 
 	result, err := cars.Search(ctx, opts)
 	if err != nil {
@@ -149,11 +167,20 @@ func handleSearchCars(ctx context.Context, args map[string]any, elicit ElicitFun
 	}
 
 	summary := buildCarSearchSummary(result, opts)
-	content, err := buildAnnotatedContentBlocks(summary, result)
-	if err != nil {
-		return nil, nil, err
+	if result != nil {
+		captureSellers(ctx, result.Offers)
 	}
-	return content, result, nil
+	if result == nil {
+		return nil, nil, fmt.Errorf("no rental car result")
+	}
+	return fitSearchReply(result.Offers, dropTail[models.CarOffer](nil), func(shown []models.CarOffer, trimmed bool) (string, any) {
+		if !trimmed {
+			return summary, result
+		}
+		view := *result
+		view.Offers, view.Count = shown, len(shown)
+		return buildCarSearchSummary(&view, opts) + budgetNote(len(shown), len(result.Offers), "cars", "vehicle_class or max_price"), &view
+	})
 }
 
 func buildCarSearchSummary(result *models.CarSearchResult, opts cars.SearchOptions) string {

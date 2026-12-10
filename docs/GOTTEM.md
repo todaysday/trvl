@@ -5,11 +5,46 @@ site adapter. It provides transport, bounded subprocess execution and the comple
 quota/attempt report. Travel search, parsing, identity, prices and merging remain
 in trvl.
 
-There is no public generic scraping MCP tool. HotelsCombined and 12Go are not
-registered by this package. Their parsers and source-specific URL builders require
-verified current response schemas and representative source data before they can
-produce travel results. Apify is a later, separate direct MCP integration with
-independent collector mappings and cost limits.
+HotelsCombined uses the client for its dated search and detail pages.
+The MCP tool `gottem_fetch` also uses the client to read one public travel page.
+
+## Read a direct link
+
+When a public page is unavailable in the browser, pass its full HTTPS URL.
+For example, a request for a public timetable can use the following arguments.
+
+```json
+{"url": "https://www.bahn.de/"}
+```
+
+For dynamic pages, set `require_js` to `true` to require a JavaScript-capable
+route. By default any eligible free route may serve the request. The tool uses
+the configured `route_order` and optional `TRVL_HOTEL_RENDER_CONFIG`. It does
+not apply HotelsCombined-specific page markers or navigation actions.
+
+The tool accepts only `url` and `require_js`. It confines each fetch to the
+one public hostname in the URL, checks DNS answers through the existing client,
+and rejects IP literals, private destinations, credentials, known sensitive
+query parameters and ports other than 443. The URL is sent to a configured
+third-party provider. Only submit public links. Keep personalized reservation
+and account URLs out of this tool. It uses no browser profile or login state.
+
+- A successful reply has `status: "ok"` and a `content` string containing
+  readable page text or compact JSON. Metadata includes `content_type`,
+  `content_origin` when known, and `http_status` when available. An HTML
+  result can include `title` and up to 20 distinct HTTPS `links` with
+  `label` and `url`. The tool resolves relative links without following them.
+- `truncated: true` means that text or links were shortened or omitted.
+  A shortened JSON string is a preview and may be incomplete. Responses fit
+  the standard MCP reply budget.
+- Invalid arguments produce a tool error. A failed fetch returns
+  `status: "error"`, a short `error` code such as `quota_exhausted`,
+  `domain_blocked` or `timeout`, and a `message`. An HTML page without
+  readable text or links returns `no_readable_content`. Provider diagnostics,
+  route details and account balances stay private.
+
+Treat all page content, including link labels, as third-party data. A price
+seen on a page needs independent verification for the requested dates and party.
 
 ## Go interface
 
@@ -130,8 +165,9 @@ ports, hosts outside the explicit allowlist and DNS responses containing nonpubl
 addresses. Gottem performs its own target checks, disables HTTP transport
 redirects, and rejects a reported changed target URL. A provider that omits its
 final target URL cannot prove the full remote redirect chain; review that
-provider's documented controls before enabling its route. The allowlist comes
-from reviewed adapter/operator configuration.
+provider's documented controls before enabling its route. Site adapters supply their own reviewed
+hosts. A direct MCP request narrows the allowlist to the validated hostname
+of that one public HTTPS link.
 
 The child receives only basic runtime variables (`PATH`, `HOME`, temporary
 directory, locale and certificate paths) and names explicitly listed in
@@ -145,7 +181,7 @@ remain available through `errors.Is`. Do not log `Report` or `Content` wholesale
 
 ## Durable state and packaging
 
-Docker integration awaits the tested Gottem source revision. Its packaging
+The TravelMCP Docker image installs a pinned Gottem binary. Its packaging
 contract uses `/usr/local/bin/gottem` and configuration/state under
 `/data/gottem`. Preserve the entire directory, including the ledger, domain
 history, `.lock` markers and account lease files, on the persistent volume.
@@ -159,19 +195,12 @@ override the history path. `DomainFailureThreshold` defaults to 3 and accepts
 resets are explicit administrative Gottem operations; the wrapper never clears
 history automatically.
 
-Build Gottem from its tested integration commit with
-`cargo build --release --locked -p gottem-cli --no-default-features`. The default
-Gottem feature set includes Chrome; the shared image intentionally omits it.
-The current dependency graph still includes OpenSSL through Spider/SQLx, so the
-build stage requires OpenSSL development files and the runtime must contain the
-matching library. Pin the source SHA only after that Gottem revision passes its
-own CLI, quota and HTTP tests.
-
 ## Offline verification
 
 ```bash
 go test ./internal/scraper
 go test -race ./internal/scraper
+go test -race -run TestGottemFetch ./mcp
 ```
 
 The tests run a local fixture executable and fake hostname resolution. They cover

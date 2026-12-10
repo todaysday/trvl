@@ -81,14 +81,11 @@ func Details(ctx context.Context, source, kind string, params map[string]any) (a
 				args[key] = v
 			}
 		}
-		if v, ok := params["children_ages"]; ok {
-			args["child_ages"] = v
-			switch ages := v.(type) {
-			case []int:
-				args["children"] = len(ages)
-			case []any:
-				args["children"] = len(ages)
-			}
+		ages := params["children_ages"]
+		children := childCount(ages)
+		args["children"] = children
+		if children > 0 {
+			args["child_ages"] = ages
 		}
 	case "pricewin":
 		if kind == "reviews" {
@@ -115,7 +112,8 @@ func Details(ctx context.Context, source, kind string, params map[string]any) (a
 			if rooms, ok := params["rooms"]; ok {
 				args["rooms"] = rooms
 			}
-			if ages, ok := params["children_ages"]; ok {
+			// An absent age list is optional. JSON null fails the OTA schema.
+			if ages := params["children_ages"]; childCount(ages) > 0 {
 				args["childAges"] = ages
 			}
 		default:

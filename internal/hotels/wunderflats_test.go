@@ -40,7 +40,7 @@ func TestExtractWunderflatsPageDataDirect(t *testing.T) {
 		t.Errorf("region slug = %q, want munich", lr.Region.Slug)
 	}
 
-	hotels := parseWunderflatsListings(lr, "")
+	hotels := parseWunderflatsListings(lr)
 	if len(hotels) == 0 {
 		t.Fatal("expected at least one mapped hotel, got 0")
 	}
@@ -101,7 +101,7 @@ func TestExtractWunderflatsPageDataDoubleEncoded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("extract (double-encoded): %v", err)
 	}
-	hotels := parseWunderflatsListings(pd.ListingResults, "")
+	hotels := parseWunderflatsListings(pd.ListingResults)
 	if len(hotels) == 0 {
 		t.Fatal("expected mapped hotels from double-encoded result, got 0")
 	}
@@ -137,18 +137,19 @@ func TestDecodeNestedJSON(t *testing.T) {
 }
 
 // TestParseWunderflatsListingsSkipsBad ensures items without an id or with a
-// non-positive price are dropped, and currency falls back when absent.
+// non-positive price or missing currency are dropped.
 func TestParseWunderflatsListingsSkipsBad(t *testing.T) {
 	lr := wunderflatsListingResults{
 		Items: []wunderflatsListing{
-			{ID: "ok", Price: 90000, Currency: "", Title: map[string]string{"en": "Ok"},
+			{ID: "no-currency", Price: 90000},
+			{ID: "ok", Price: 90000, Currency: " usd ", Title: map[string]string{"en": "Ok"},
 				Address: wunderflatsAddress{Location: wunderflatsGeoPoint{Coordinates: []float64{13.4, 52.5}}}},
 			{ID: "", Price: 50000, Currency: "EUR"},   // no id -> skip
 			{ID: "free", Price: 0, Currency: "EUR"},   // zero price -> skip
 			{ID: "neg", Price: -100, Currency: "EUR"}, // negative -> skip
 		},
 	}
-	hotels := parseWunderflatsListings(lr, "usd")
+	hotels := parseWunderflatsListings(lr)
 	if len(hotels) != 1 {
 		t.Fatalf("want 1 mapped hotel, got %d", len(hotels))
 	}
@@ -160,7 +161,7 @@ func TestParseWunderflatsListingsSkipsBad(t *testing.T) {
 		t.Errorf("price = %v, want 900 (90000 cents)", h.Price)
 	}
 	if h.Currency != "USD" {
-		t.Errorf("currency fallback = %q, want USD", h.Currency)
+		t.Errorf("currency = %q, want USD", h.Currency)
 	}
 	// coord swap check.
 	if h.Lat != 52.5 || h.Lon != 13.4 {
@@ -188,17 +189,51 @@ func TestWunderflatsTitle(t *testing.T) {
 
 func TestWunderflatsSlug(t *testing.T) {
 	cases := map[string]string{
-		"Munich":      "munich",
-		"München":     "mnchen", // accents are dropped (not transliterated), matching hometogoSlug
-		"Berlin, DE":  "berlin-de",
-		"  Hamburg  ": "hamburg",
-		"a/b.c":       "a-b-c",
-		"":            "",
+		"Munich":                       "munich",
+		"München":                      "mnchen", // accents are dropped (not transliterated), matching hometogoSlug
+		"Berlin, DE":                   "berlin",
+		"Berlin, Germany":              "berlin",
+		"Berlin, Berlin, Germany":      "berlin",
+		"Berlin, Connecticut, Germany": "berlin-connecticut-germany",
+		"Paris, Texas":                 "paris-texas",
+		"Paris, Texas, France":         "paris-texas-france",
+		"Unknownville, Germany":        "unknownville-germany",
+		"  Hamburg  ":                  "hamburg",
+		"a/b.c":                        "a-b-c",
+		"":                             "",
 	}
 	for in, want := range cases {
 		if got := wunderflatsSlug(in); got != want {
 			t.Errorf("wunderflatsSlug(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestWunderflatsMonthlyBerlin(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/en/furnished-apartments/berlin" {
+			t.Errorf("unexpected Wunderflats path %q", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`<script id="data-hydrant">{"pageData":{"listingResults":{"items":[
+			{"_id":"1","title":{"en":"Berlin flat"},"price":66000,"currency":"EUR"}
+		]}}}</script>`))
+	}))
+	defer server.Close()
+	url, enabled := wunderflatsBaseURL, wunderflatsEnabled
+	wunderflatsBaseURL, wunderflatsEnabled = server.URL, true
+	defer func() { wunderflatsBaseURL, wunderflatsEnabled = url, enabled }()
+	freshHotelBreaker(t)
+	opts := stayOpts(StayIncludeMonthly, "2027-03-01", "2027-03-23")
+	opts.CenterLat, opts.CenterLon = 52.52, 13.405
+	opts.Sources = []string{"wunderflats"}
+	result, err := SearchHotelsWithClient(context.Background(), offlineSearchClient(t), "Berlin, Germany", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Hotels) != 1 || result.Hotels[0].MonthlyOption == nil || result.Hotels[0].MonthlyOption.RequestedNights != 22 {
+		t.Fatalf("missing monthly rent for 22 nights, rows=%d", len(result.Hotels))
 	}
 }
 

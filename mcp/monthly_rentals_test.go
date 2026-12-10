@@ -100,25 +100,19 @@ func TestNightlyHotelListsLeaveMonthlyRentalsOut(t *testing.T) {
 // monthly rentals belong; the rental stays, labelled with its monthly basis.
 func TestAccommodationsKeepMonthlyRentalsLabelled(t *testing.T) {
 	terms := stubNightlyAndMonthly(t)
-	text, structured, isErr := callTool(t, NewServer(), "search_accommodations", stayArgs)
+	long := map[string]any{"location": "Vienna", "check_in": "2027-04-10", "check_out": "2027-05-10"}
+	text, structured, isErr := callTool(t, NewServer(), "search_accommodations", long)
 	if isErr {
 		t.Fatalf("isError: %s", text)
 	}
-	found := false
-	for _, key := range []string{"candidates", "offers", "rejected_offers"} {
-		list, _ := structured[key].([]any)
-		for _, item := range list {
-			m, _ := item.(map[string]any)
-			if strings.Contains(strings.ToLower(asString(m["name"])+asString(m["property_name"])), "spotahome flat") {
-				found = true
-				if basis := asString(m["price_basis"]); basis != models.PriceBasisMonthly {
-					t.Errorf("%s rental price_basis = %q, want monthly", key, basis)
-				}
-			}
-		}
+	rows, _ := structured["monthly_alternatives"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("expected one monthly rental: %v", structured)
 	}
-	if !found {
-		t.Errorf("search_accommodations dropped the monthly rental: %v", structured)
+	flat, _ := rows[0].(map[string]any)
+	if asString(flat["name"]) != "Spotahome Flat" || asString(flat["price_basis"]) != models.PriceBasisMonthly ||
+		flat["price"] != float64(1850) || flat["currency"] != "EUR" || flat["monthly_option"] != nil {
+		t.Errorf("wrong monthly rent: %v", flat)
 	}
 	if len(*terms) == 0 || (*terms)[0] != hotels.StayIncludeMonthly {
 		t.Errorf("search_accommodations asked for stay terms %v, want StayIncludeMonthly", *terms)

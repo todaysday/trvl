@@ -28,7 +28,7 @@ func TestParseSpotahomeData_Fixture(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read fixture: %v", err)
 	}
-	results, err := parseSpotahomeData(raw, "lisbon", "")
+	results, err := parseSpotahomeData(raw, "lisbon")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}

@@ -110,10 +110,8 @@ const (
 	// monthly price basis, when the requested dates fit. Only the long-stay
 	// accommodation search uses it.
 	StayIncludeMonthly
-	// StayAuto is for hotel lists (trvl hotels, search_hotels): nightly, but a
-	// stay of a calendar month or more also keeps monthly rentals whose own
-	// minimum stay fits (#802). Callers that multiply a price by nights must
-	// not use it.
+	// StayAuto includes monthly alternatives for stays of 22 nights or more.
+	// Callers that multiply a price by nights must not use it.
 	StayAuto
 )
 
@@ -127,12 +125,59 @@ func MonthlyOnlyProvider(id string) bool {
 	return false
 }
 
+// MonthlySearchMinNights is the earliest point at which paying for a
+// full calendar month is considered alongside the requested dates.
+const MonthlySearchMinNights = 22
+
 // MonthlyStayEligible is the search-wide threshold, not a promise that a
 // particular apartment accepts the stay. Each listing's minimum is checked
 // only when the adapter reports it.
 func MonthlyStayEligible(checkIn, checkOut string) bool {
 	ci, co, ok := stayDates(HotelSearchOptions{CheckIn: checkIn, CheckOut: checkOut})
-	return ok && !co.Before(addCalendarMonths(ci, 1))
+	return ok && !co.Before(ci.AddDate(0, 0, MonthlySearchMinNights))
+}
+
+// MonthlyRentalCheckOut returns the end of one calendar month, clamped
+// to the final day of the next month, or empty for an invalid check-in.
+func MonthlyRentalCheckOut(checkIn string) string {
+	ci, err := time.Parse(time.DateOnly, checkIn)
+	if err != nil {
+		return ""
+	}
+	return addCalendarMonths(ci, 1).Format(time.DateOnly)
+}
+
+// MonthlyComparisonCheckOut returns a proposed monthly checkout only when
+// it extends an eligible stay. Ordinary providers always use the user's dates.
+func MonthlyComparisonCheckOut(checkIn, checkOut string) string {
+	ci, co, ok := stayDates(HotelSearchOptions{CheckIn: checkIn, CheckOut: checkOut})
+	if !ok {
+		return ""
+	}
+	if end := monthlyComparisonEnd(ci, co); end.After(co) {
+		return end.Format(time.DateOnly)
+	}
+	return ""
+}
+
+func monthlyComparisonEnd(ci, co time.Time) time.Time {
+	if !co.Before(ci.AddDate(0, 0, MonthlySearchMinNights)) {
+		if end := addCalendarMonths(ci, 1); co.Before(end) {
+			return end
+		}
+	}
+	return co
+}
+
+// Keep the checkout adjustment local to a monthly-only request. A mixed
+// adapter such as Flatio can still return nightly bookings on the same call.
+func monthlyProviderOptions(id string, opts HotelSearchOptions) HotelSearchOptions {
+	if MonthlyOnlyProvider(id) && allowsMonthly(opts) {
+		if end := MonthlyComparisonCheckOut(opts.CheckIn, opts.CheckOut); end != "" {
+			opts.CheckOut = end
+		}
+	}
+	return opts
 }
 
 func allowsMonthly(opts HotelSearchOptions) bool {
@@ -151,6 +196,10 @@ func applyStayTerm(in []models.HotelResult, opts HotelSearchOptions) ([]models.H
 // longStay keeps monthly-only rentals whose minimum stay fits; rows with a
 // nightly source keep only their nightly sources, as for a short stay.
 func longStay(in []models.HotelResult, ci, co time.Time) ([]models.HotelResult, int) {
+	// The minimum must fit the proposed lease. Do not stretch the rental
+	// beyond one month to make a 30-night minimum fit a shorter February.
+	co = monthlyComparisonEnd(ci, co)
+	nights := int(co.Sub(ci).Hours() / 24)
 	kept := make([]models.HotelResult, 0, len(in))
 	omitted := 0
 	for _, h := range in {
@@ -160,7 +209,6 @@ func longStay(in []models.HotelResult, ci, co time.Time) ([]models.HotelResult, 
 			}
 			continue
 		}
-		nights := int(co.Sub(ci).Hours() / 24)
 		if (h.MinStayMonths > 0 && co.Before(addCalendarMonths(ci, h.MinStayMonths))) ||
 			(h.MinStayNights > 0 && nights < h.MinStayNights) {
 			omitted++
@@ -212,9 +260,12 @@ var monthlyBilling = map[string]string{
 // changed. Run after each FinalizeHotelPriceTrust, which resets the headline.
 func annotateMonthlyRows(hotels []models.HotelResult, opts HotelSearchOptions) {
 	ci, co, dated := stayDates(opts)
+	monthEnd := monthlyComparisonEnd(ci, co)
+	extended := dated && monthEnd.After(co)
 	for i := range hotels {
 		h := &hotels[i]
 		h.PerNightKey = 0
+		h.MonthlyOption = nil
 		// Keep the original amount and unit on the card. A stay total is
 		// comparable to a nightly budget only for known, positive stays.
 		if h.NightlyPrice > 0 && h.Price > 0 {
@@ -230,7 +281,20 @@ func annotateMonthlyRows(hotels []models.HotelResult, opts HotelSearchOptions) {
 			h.MonthlyBilling = models.MonthlyBillingNotStated
 		}
 		h.NightlyEquivalent = 0
-		if h.MonthlyBilling == models.MonthlyBillingProratedDaily {
+		if extended {
+			// Even a provider offering daily proration has only supplied
+			// a monthly rent. Do not promise a shorter lease or a discount.
+			nights := int(co.Sub(ci).Hours() / 24)
+			h.MonthlyOption = &models.MonthlyRentOption{
+				RentalCheckOut:        monthEnd.Format(time.DateOnly),
+				RequestedNights:       nights,
+				RentalNights:          int(monthEnd.Sub(ci).Hours() / 24),
+				ComparisonTotal:       h.Price,
+				EffectiveNightlyPrice: math.Round(h.Price/float64(nights)*100) / 100,
+				Currency:              h.Currency,
+			}
+			h.PriceWarnings = appendUnique(h.PriceWarnings, models.PriceWarningMonthlyRequiresLongerStay)
+		} else if h.MonthlyBilling == models.MonthlyBillingProratedDaily {
 			h.NightlyEquivalent = math.Round(h.Price*12/365*100) / 100
 		}
 		if h.HeadlineProvider == "spotahome" {
@@ -249,6 +313,9 @@ func perNightKey(h models.HotelResult, opts HotelSearchOptions) float64 {
 		p = h.Price
 	}
 	ci, co, ok := stayDates(opts)
+	if ok && monthlyComparisonEnd(ci, co).After(co) {
+		return p / (co.Sub(ci).Hours() / 24)
+	}
 	if h.MonthlyBilling == models.MonthlyBillingProratedDaily || !ok {
 		return p * 12 / 365
 	}

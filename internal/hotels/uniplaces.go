@@ -149,8 +149,7 @@ func SearchUniplaces(ctx context.Context, location string, opts HotelSearchOptio
 		return nil, fmt.Errorf("uniplaces offers: %w", err)
 	}
 
-	currency := strings.TrimSpace(opts.Currency)
-	hotels, err := parseUniplacesOffers(raw, city, currency)
+	hotels, err := parseUniplacesOffers(raw, city)
 	if err != nil {
 		return nil, fmt.Errorf("uniplaces parse: %w", err)
 	}
@@ -252,11 +251,8 @@ func uniplacesGet(ctx context.Context, url, accept string) ([]byte, error) {
 }
 
 // parseUniplacesOffers maps a Uniplaces search JSON payload to HotelResults.
-// Offers without a positive price or that are sold out are skipped so every
-// returned result is actually comparable and bookable. fallbackCurrency is used
-// when an offer's price carries no currency code; when empty it defaults to EUR
-// (Uniplaces' default for the public endpoint).
-func parseUniplacesOffers(raw json.RawMessage, city, fallbackCurrency string) ([]models.HotelResult, error) {
+// Skip sold-out offers and those without a positive amount and currency code.
+func parseUniplacesOffers(raw json.RawMessage, city string) ([]models.HotelResult, error) {
 	var resp uniplacesResponse
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return nil, fmt.Errorf("decode: %w", err)
@@ -275,11 +271,7 @@ func parseUniplacesOffers(raw json.RawMessage, city, fallbackCurrency string) ([
 		}
 		currency := strings.ToUpper(strings.TrimSpace(ao.Price.CurrencyCode))
 		if currency == "" {
-			if fallbackCurrency != "" {
-				currency = strings.ToUpper(fallbackCurrency)
-			} else {
-				currency = "EUR"
-			}
+			continue
 		}
 
 		h := models.HotelResult{

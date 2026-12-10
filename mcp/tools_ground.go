@@ -331,6 +331,7 @@ func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitF
 	// trvl sizes the result itself (no limit knob): the best-ranked rows per
 	// direction, then fewer while the reply would pass the shared budget.
 	total := len(result.Routes)
+	captureSellers(ctx, result.Routes)
 	found, dirs := groundDirectionCounts(result.Routes)
 	dropRoute := func(rows []models.GroundRoute) ([]models.GroundRoute, bool) {
 		if len(rows) <= 1 {
@@ -338,7 +339,7 @@ func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitF
 		}
 		return dropGroundDisplayRow(rows, order == ""), true
 	}
-	return fitReply(capGroundDisplay(result.Routes, groundRowsPerDirection, order == ""), dropRoute, func(shown []models.GroundRoute, trimmed bool) (string, any) {
+	return fitSearchReply(capGroundDisplay(result.Routes, groundRowsPerDirection, order == ""), dropRoute, func(shown []models.GroundRoute, trimmed bool) (string, any) {
 		// A copy per probe: fitReply builds several candidate replies.
 		view := *result
 		view.Count = len(shown)

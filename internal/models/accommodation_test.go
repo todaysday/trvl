@@ -261,6 +261,42 @@ func TestModelPureRankingAndConfidenceHelpers(t *testing.T) {
 	}
 }
 
+func TestAmenityWiFiSpeedEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		label string
+		want  bool
+	}{
+		{"Fast WiFi – 213 Mbps", true},
+		{"fast wifi 213 mbps", true},
+		{"Fast Wi-Fi – 213 Mbps", true},
+		{"Wifi – 12 Mbps", true},
+		{"Free Wi-Fi – 25Mbps", true},
+		{"Fast WiFi – 0 Mbps", false},
+		{"Fast WiFi – 0.0 Mbps", false},
+		{"no wifi", false},
+		{"нет WiFi", false},
+		{"wifi unavailable", false},
+		{"no fast wifi 213 mbps", false},
+		{"Fast WiFi – 213 Mbps unavailable", false},
+		{"Fast WiFi – 213", false},
+		{"Ethernet – 213 Mbps", false},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			have := []string{tc.label}
+			if got := len(UnverifiedAmenities(have, []string{"wifi"})) == 0; got != tc.want {
+				t.Errorf("discovery matched Wi-Fi = %v, want %v", got, tc.want)
+			}
+			offer := EvaluateAccommodationOffer(AccommodationNeed{MustHaveWifi: true}, AccommodationOffer{Amenities: have}, time.Now())
+			if got := !containsString(offer.UnknownCriteria, "amenity:wifi"); got != tc.want {
+				t.Errorf("offer matched Wi-Fi = %v, want %v, normalized amenities %v", got, tc.want, offer.Amenities)
+			}
+		})
+	}
+	if offerHasAmenity([]string{"Fast WiFi – 213 Mbps"}, "free_wifi") {
+		t.Fatal("measured speed does not establish that Wi-Fi is free")
+	}
+}
+
 func TestAmenityEvidenceDoesNotTreatUnknownAsAbsent(t *testing.T) {
 	need := AccommodationNeed{RequiredAmenities: []string{"wifi", "washing_machine", "balcony"}}
 	got := EvaluateAccommodationOffer(need, AccommodationOffer{Amenities: []string{"free_wifi", "washer"}}, time.Now())

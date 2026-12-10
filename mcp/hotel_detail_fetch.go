@@ -1,0 +1,172 @@
+package mcp
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+
+	"github.com/MikkoParkkola/trvl/internal/hotels"
+	"github.com/MikkoParkkola/trvl/internal/models"
+	"github.com/MikkoParkkola/trvl/internal/sources"
+	"github.com/MikkoParkkola/trvl/internal/travelmcp"
+)
+
+var (
+	bookingPropertyPath  = regexp.MustCompile(`^/hotel/[a-zA-Z]{2}/[^/]+/?$`)
+	combinedPropertyPath = regexp.MustCompile(`^/hotels/[^/]+-h([0-9]+)-details/[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9]+adults$`)
+)
+
+func bookingPropertyURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.User == nil && hotels.IsBookingRoomsURL(raw) && bookingPropertyPath.MatchString(u.Path)
+}
+
+func openBNBPropertyID(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Scheme != "https" || !(u.Host == "airbnb.com" || strings.HasSuffix(u.Host, ".airbnb.com")) {
+		return ""
+	}
+	id, ok := strings.CutPrefix(strings.TrimSuffix(u.Path, "/"), "/rooms/")
+	if !ok || strings.Contains(id, "/") {
+		return ""
+	}
+	return id
+}
+
+// A source can carry several types of ID for the same hotel. Only a reference
+// accepted by its own property endpoint can be used for a direct lookup.
+func hotelDetailSupported(ref models.SourceRef) bool {
+	switch ref.Kind {
+	case "", "property", "hotel", "listing":
+	default:
+		return false
+	}
+	hasID := strings.TrimSpace(ref.ID) != ""
+	switch strings.ToLower(ref.Source) {
+	case "google_hotels":
+		return (ref.Namespace == "" || ref.Namespace == "google_hotel_id") && models.IsGoogleHotelID(ref.ID) && !strings.ContainsAny(strings.TrimPrefix(ref.ID, "/g/"), "/?#% \t\r\n")
+	case "booking", "booking.com":
+		return (ref.Namespace == "" || ref.Namespace == "booking" || ref.Namespace == "booking.com") && bookingPropertyURL(ref.URL)
+	case "ghotels":
+		// google_hotel_id, kgmid and fid are not the connector's entity_key.
+		return hasID && (ref.Namespace == "ghotels" || ref.Namespace == "" && !models.IsGoogleHotelID(ref.ID))
+	case "openbnb":
+		if ref.Namespace != "" && ref.Namespace != "airbnb" && ref.Namespace != "airbnb_listing" {
+			return false
+		}
+		if ref.URL == "" {
+			return hasID
+		}
+		id := openBNBPropertyID(ref.URL)
+		return id != "" && (!hasID || ref.ID == id)
+	case "pricewin":
+		switch ref.Namespace {
+		case "opentravel", "OpenTravel":
+			return hasID
+		case "booking", "Booking.com":
+			return bookingPropertyURL(ref.URL)
+		}
+	case "hotelscombined":
+		u, err := url.Parse(ref.URL)
+		if !hasID || err != nil || u.Scheme != "https" || u.Host != "www.hotelscombined.com" || u.User != nil || u.Fragment != "" {
+			return false
+		}
+		match := combinedPropertyPath.FindStringSubmatch(u.Path)
+		return match != nil && (ref.Namespace == "hotelscombined_hotel" && match[1] == ref.ID || ref.Namespace == "search_name")
+	}
+	return false
+}
+
+// fetchHotelDetails scopes all work to the selected acquisition channel.
+// Bridge detail endpoints return one full envelope, including any extra
+// room, photo and policy fields that a normalized hotel card cannot express.
+func fetchHotelDetails(ctx context.Context, ref models.SourceRef, args map[string]any) (map[string]any, error) {
+	if !hotelDetailSupported(ref) {
+		return nil, fmt.Errorf("%w: no property detail reference for %s", travelmcp.ErrUnsupported, ref.Source)
+	}
+	source := strings.ToLower(ref.Source)
+	if source == "booking.com" {
+		source = "booking"
+	}
+	if err := sources.Require(ctx, source); err != nil {
+		return nil, err
+	}
+	ctx, err := sources.With(ctx, []string{source})
+	if err != nil {
+		return nil, err
+	}
+	in, out := argString(args, "check_in"), argString(args, "check_out")
+	if err := models.ValidateDateRange(in, out); err != nil {
+		return nil, err
+	}
+	adults, rooms, ages := argInt(args, "adults", 2), argInt(args, "rooms", 1), argIntSlice(args, "children_ages")
+	switch source {
+	case "google_hotels":
+		if rooms > 1 {
+			return nil, fmt.Errorf("%w: Google partner prices require one room", travelmcp.ErrUnsupported)
+		}
+		return hotels.GooglePropertyDetails(ctx, hotels.HotelPriceOpts{
+			HotelID: ref.ID, CheckIn: in, CheckOut: out, Currency: sources.RequestUSD, Guests: adults, ChildrenAges: ages,
+		})
+	case "booking":
+		// This adapter can send dates and currency only. Its room data
+		// says nothing about availability for the requested party.
+		rows, err := hotels.FetchBookingRooms(ctx, ref.URL, in, out, sources.RequestUSD)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"rooms": rows, "room_occupancy_verified": false, "notice": "Booking.com room data is dated. Verify guest counts and the number of rooms separately."}, nil
+	}
+
+	params := map[string]any{
+		"id": ref.ID, "url": ref.URL, "namespace": ref.Namespace, "kind": ref.Kind, "name": argString(args, "name"),
+		"check_in": in, "check_out": out, "adults": adults, "rooms": rooms, "children_ages": ages, "currency": sources.RequestUSD,
+	}
+	raw, err := sourceHotelDetailsFunc(ctx, source, "rooms", params)
+	if err != nil {
+		return nil, err
+	}
+	details, ok := raw.(map[string]any)
+	if !ok || len(details) == 0 {
+		return nil, models.ErrParseFailed
+	}
+	if details["capability"] == "unavailable" {
+		return nil, travelmcp.ErrUnsupported
+	}
+	if err := checkHotelDetailIdentity(ref, details); err != nil {
+		return nil, err
+	}
+	return details, nil
+}
+
+// Reject contradictory provider IDs while keeping opaque detail envelopes.
+func checkHotelDetailIdentity(ref models.SourceRef, details map[string]any) error {
+	var id any
+	want := ref.ID
+	switch strings.ToLower(ref.Source) {
+	case "openbnb":
+		id = details["listingId"]
+		if want == "" {
+			want = openBNBPropertyID(ref.URL)
+		}
+	case "pricewin":
+		if ref.Namespace == "opentravel" || ref.Namespace == "OpenTravel" {
+			property, _ := details["property"].(map[string]any)
+			id = property["propertyId"]
+		}
+	case "ghotels":
+		if rows, ok := details["results"].([]any); ok {
+			if len(rows) != 1 {
+				return fmt.Errorf("expected one ghotels property")
+			}
+			row, _ := rows[0].(map[string]any)
+			id = row["entity_key"]
+		}
+	}
+	if id != nil && want != "" && fmt.Sprint(id) != want {
+		return fmt.Errorf("%s detail returned a different property ID", ref.Source)
+	}
+	return nil
+}

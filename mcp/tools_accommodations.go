@@ -12,25 +12,27 @@ import (
 )
 
 type accommodationSearchResponse struct {
-	Success                 bool                           `json:"success"`
-	Need                    models.AccommodationNeed       `json:"need"`
-	Count                   int                            `json:"count"`
-	MatchingCount           int                            `json:"matching_count"`
-	BookingReadyCount       int                            `json:"booking_ready_count"`
-	FinalTripCostReadyCount int                            `json:"final_trip_cost_ready_count"`
-	CandidateCount          int                            `json:"candidate_count"`
-	TotalAvailable          int                            `json:"total_available,omitempty"`
-	Offers                  []models.AccommodationOffer    `json:"offers"`
-	RejectedOffers          []models.AccommodationOffer    `json:"rejected_offers,omitempty"`
-	Candidates              []accommodationCandidate       `json:"candidates,omitempty"`
-	Evidence                []models.AccommodationEvidence `json:"evidence,omitempty"`
-	ProviderStatuses        []models.ProviderStatus        `json:"provider_statuses,omitempty"`
-	Completeness            models.Completeness            `json:"completeness,omitempty"`
-	Suggestions             []Suggestion                   `json:"suggestions,omitempty"`
-	Warnings                []string                       `json:"warnings,omitempty"`
-	Destination             *models.DestinationInfo        `json:"destination,omitempty"`
-	MaxDistanceKm           float64                        `json:"max_distance_km,omitempty"`
-	FartherOmitted          int                            `json:"farther_omitted,omitempty"`
+	Success                    bool                           `json:"success"`
+	Need                       models.AccommodationNeed       `json:"need"`
+	Count                      int                            `json:"count"`
+	MatchingCount              int                            `json:"matching_count"`
+	BookingReadyCount          int                            `json:"booking_ready_count"`
+	FinalTripCostReadyCount    int                            `json:"final_trip_cost_ready_count"`
+	CandidateCount             int                            `json:"candidate_count"`
+	MonthlyAlternatives        []monthlyAlternative           `json:"monthly_alternatives,omitempty"`
+	MonthlyAlternativesOmitted int                            `json:"monthly_alternatives_omitted,omitempty"`
+	TotalAvailable             int                            `json:"total_available,omitempty"`
+	Offers                     []models.AccommodationOffer    `json:"offers"`
+	RejectedOffers             []models.AccommodationOffer    `json:"rejected_offers,omitempty"`
+	Candidates                 []accommodationCandidate       `json:"candidates,omitempty"`
+	Evidence                   []models.AccommodationEvidence `json:"evidence,omitempty"`
+	ProviderStatuses           []models.ProviderStatus        `json:"provider_statuses,omitempty"`
+	Completeness               models.Completeness            `json:"completeness,omitempty"`
+	Suggestions                []Suggestion                   `json:"suggestions,omitempty"`
+	Warnings                   []string                       `json:"warnings,omitempty"`
+	Destination                *models.DestinationInfo        `json:"destination,omitempty"`
+	MaxDistanceKm              float64                        `json:"max_distance_km,omitempty"`
+	FartherOmitted             int                            `json:"farther_omitted,omitempty"`
 	// BudgetOmitted counts offers the 50 KB reply budget left out.
 	BudgetOmitted int    `json:"budget_omitted,omitempty"`
 	Error         string `json:"error,omitempty"`
@@ -87,6 +89,7 @@ var (
 // output, collected by a worker so the shortlist can be verified concurrently
 // while the final merge preserves deterministic candidate order.
 type accommodationVerifyResult struct {
+	rooms     []hotels.RoomType
 	candidate accommodationCandidate
 	offers    []models.AccommodationOffer
 	rejected  []models.AccommodationOffer
@@ -110,10 +113,10 @@ func searchAccommodationsTool() ToolDef {
 	props["accommodation_type"] = Property{Type: "string", Description: "Requested accommodation product: hotel_room, entire_apartment, private_room, shared_room, hostel_bed, or villa."}
 	props["preferred_amenities"] = Property{Type: "string", Description: "Nice-to-have amenities, comma-separated. They are echoed for ranking/explanation but do not hard-block offers."}
 	props["neighborhoods"] = Property{Type: "string", Description: "Preferred neighborhoods or areas, comma-separated."}
-	props["max_total_price"] = Property{Type: "number", Description: "Maximum total stay price for the requested dates and party. Use this for final offer matching; max_price remains per-night discovery filtering."}
+	props["max_total_price"] = Property{Type: "number", Description: "Maximum total price for the party. Monthly alternatives must fit the full rent within this limit. One monthly rent cannot establish a longer stay total. Use max_price for nightly discovery filtering."}
 	props["free_cancellation_required"] = Property{Type: "boolean", Description: "Only treat room/apartment rates with explicit free cancellation as matching the requested need. This also asks providers to filter for free-cancellation options when they support it."}
 	props["must_have_washing_machine"] = Property{Type: "boolean", Description: "Require washer/washing-machine evidence in the returned room or apartment offer."}
-	props["max_candidates"] = Property{Type: "integer", Description: "Number of candidate properties to verify with room-level availability (default: 5, max: 8)."}
+	props["max_candidates"] = Property{Type: "integer", Description: "Number of exact-date properties to check for rooms (default 5, max 8). Monthly alternatives use a separate cap of the same size."}
 	props["max_offers"] = Property{Type: "integer", Description: "Maximum criteria-matched offers to return (default: 12, max: 40)."}
 	props["include_unmatched"] = Property{Type: "boolean", Description: "Include room-level offers that were rejected with missing/unknown criteria in rejected_offers (default: true)."}
 	props["include_candidates"] = Property{Type: "boolean", Description: "Include discovery candidates and per-candidate detail errors (default: true)."}
@@ -149,20 +152,22 @@ func accommodationSearchOutputSchema() interface{} {
 	return map[string]interface{}{
 		"type": "object",
 		"properties": map[string]interface{}{
-			"success":                     schemaBool(),
-			"need":                        schemaObject(),
-			"count":                       schemaInt(),
-			"matching_count":              schemaInt(),
-			"booking_ready_count":         schemaInt(),
-			"final_trip_cost_ready_count": schemaInt(),
-			"candidate_count":             schemaInt(),
-			"total_available":             schemaInt(),
-			"max_distance_km":             schemaNumDesc("Distance cap applied around the city centre (25 by default; absent when none applied)."),
-			"farther_omitted":             schemaIntDesc("Hotels trvl left out for being farther than max_distance_km. Below 25 km Google is also asked for that radius and withholds farther hotels itself, so the count then covers only what trvl removed."),
-			"budget_omitted":              budgetOmittedSchema(),
-			"offers":                      schemaArray(accommodationOfferSchema()),
-			"rejected_offers":             schemaArray(accommodationOfferSchema()),
-			"evidence":                    schemaArray(accommodationEvidenceSchema()),
+			"success":                      schemaBool(),
+			"need":                         schemaObject(),
+			"count":                        schemaInt(),
+			"matching_count":               schemaInt(),
+			"booking_ready_count":          schemaInt(),
+			"final_trip_cost_ready_count":  schemaInt(),
+			"candidate_count":              schemaInt(),
+			"monthly_alternatives":         schemaArrayDesc("Monthly listings from 22 nights, excluded from exact-date offers and readiness counts. Priced leases requiring later checkout include monthly_option.", monthlyAlternativeSchema()),
+			"monthly_alternatives_omitted": schemaIntDesc("Additional monthly alternatives omitted by display or reply limits."),
+			"total_available":              schemaInt(),
+			"max_distance_km":              schemaNumDesc("Distance cap applied around the city centre (25 by default; absent when none applied)."),
+			"farther_omitted":              schemaIntDesc("Hotels trvl left out for being farther than max_distance_km. Below 25 km Google is also asked for that radius and withholds farther hotels itself, so the count then covers only what trvl removed."),
+			"budget_omitted":               budgetOmittedSchema(),
+			"offers":                       schemaArray(accommodationOfferSchema()),
+			"rejected_offers":              schemaArray(accommodationOfferSchema()),
+			"evidence":                     schemaArray(accommodationEvidenceSchema()),
 			"candidates": schemaArray(map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -272,8 +277,8 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 	if err != nil {
 		return nil, nil, err
 	}
-	// The long-stay search is the one place monthly rentals belong; they come
-	// back labelled with the monthly price basis.
+	// Discovery may compare a longer lease. Room verification keeps the
+	// originally requested dates and never consumes an extended quote.
 	req.Options.StayTerm = hotels.StayIncludeMonthly
 
 	need := accommodationNeedFromHotelSearchRequest(req)
@@ -293,7 +298,8 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 	offerLimit := accommodationOfferLimit(argInt(normalizedArgs, "max_offers", 12))
 	includeUnmatched := argBool(normalizedArgs, "include_unmatched", true)
 	includeCandidates := argBool(normalizedArgs, "include_candidates", true)
-	candidateHotels := selectAccommodationCandidateHotels(result.Hotels, candidateLimit, need, req.Options.Sort)
+	discovery, monthly, omittedMonthly := separateMonthlyAlternatives(result.Hotels, need, req.Options.Currency, candidateLimit)
+	candidateHotels := selectAccommodationCandidateHotels(discovery, candidateLimit, need, req.Options.Sort)
 
 	offers := make([]models.AccommodationOffer, 0)
 	rejected := make([]models.AccommodationOffer, 0)
@@ -378,6 +384,7 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 					}
 					rooms := searchInventoryRooms
 					if availability != nil {
+						res.rooms = availability.Rooms
 						rooms = mergeDetailAndSearchInventoryRooms(availability.Rooms, searchInventoryRooms)
 					}
 					if len(rooms) > 0 {
@@ -408,6 +415,7 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 		wg.Wait()
 	}
 	for _, res := range perHotel {
+		captureSellers(ctx, res.rooms)
 		offers = append(offers, res.offers...)
 		rejected = append(rejected, res.rejected...)
 		evidence = append(evidence, res.evidence...)
@@ -416,6 +424,8 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 		}
 	}
 
+	captureHotels(ctx, req, result.Hotels)
+	captureSellers(ctx, offers, rejected)
 	sortSearchOffers(offers, candidateHotels, req.Options.Sort, need)
 	sortSearchOffers(rejected, candidateHotels, req.Options.Sort, need)
 	offersLimited := len(offers) > offerLimit || len(rejected) > offerLimit
@@ -427,28 +437,30 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 	}
 
 	resp := accommodationSearchResponse{
-		Success:          result.Success,
-		Need:             need,
-		Count:            len(offers),
-		MatchingCount:    len(offers),
-		CandidateCount:   len(candidateHotels),
-		TotalAvailable:   result.Count,
-		Offers:           offers,
-		RejectedOffers:   rejected,
-		Candidates:       candidates,
-		Evidence:         evidence,
-		ProviderStatuses: result.ProviderStatuses,
-		Completeness:     result.Completeness,
-		Suggestions:      hotelSuggestions(result, req.Options),
-		Warnings:         accommodationSearchWarnings(result, offers, rejected, evidence, len(candidateHotels)),
-		MaxDistanceKm:    result.MaxDistanceKm,
-		FartherOmitted:   result.FartherOmitted,
-		Error:            result.Error,
+		Success:                    result.Success,
+		Need:                       need,
+		Count:                      len(offers),
+		MatchingCount:              len(offers),
+		CandidateCount:             len(candidateHotels),
+		MonthlyAlternatives:        monthly,
+		MonthlyAlternativesOmitted: omittedMonthly,
+		TotalAvailable:             result.Count,
+		Offers:                     offers,
+		RejectedOffers:             rejected,
+		Candidates:                 candidates,
+		Evidence:                   evidence,
+		ProviderStatuses:           result.ProviderStatuses,
+		Completeness:               result.Completeness,
+		Suggestions:                hotelSuggestions(result, req.Options),
+		Warnings:                   accommodationSearchWarnings(result, offers, rejected, evidence, len(candidateHotels)),
+		MaxDistanceKm:              result.MaxDistanceKm,
+		FartherOmitted:             result.FartherOmitted,
+		Error:                      result.Error,
 	}
 	if offersLimited {
 		resp.Warnings = append(resp.Warnings, "offer_limit_reached")
 	}
-	if len(candidateHotels) == candidateLimit && len(result.Hotels) > candidateLimit {
+	if len(candidateHotels) == candidateLimit && len(discovery) > candidateLimit {
 		resp.Warnings = append(resp.Warnings, "candidate_limit_reached")
 	}
 	for _, offer := range offers {
@@ -552,6 +564,8 @@ func handleReverifyAccommodation(ctx context.Context, req hotelSearchRequest, ne
 		rooms = availability.Rooms
 	}
 	roomOffers := accommodationOffersFromRooms(hotel, rooms, need, checkedAt)
+	captureHotels(ctx, req, []models.HotelResult{hotel})
+	captureSellers(ctx, rooms)
 	candidate.OfferCount = len(roomOffers)
 	offerID := strings.TrimSpace(argString(args, "offer_id"))
 	roomName := strings.ToLower(strings.TrimSpace(argString(args, "room_name")))
@@ -624,6 +638,7 @@ func handleReverifyAccommodation(ctx context.Context, req hotelSearchRequest, ne
 // accommodationReplyRow is one row the reply budget may drop: an offer (with
 // its evidence) or an evidence row that belongs to no offer.
 type accommodationReplyRow struct {
+	monthly    int // one based, a longer lease outside the offer ledger
 	candidate  int // one based, for alternative sources dropped before room offers
 	offer      models.AccommodationOffer
 	matched    bool
@@ -662,6 +677,9 @@ func fitAccommodationReply(resp accommodationSearchResponse, summary string) ([]
 	for _, o := range resp.RejectedOffers {
 		rows = append(rows, accommodationReplyRow{offer: o, evidenceAt: -1})
 	}
+	for i := range resp.MonthlyAlternatives {
+		rows = append(rows, accommodationReplyRow{monthly: i + 1})
+	}
 	// Trim alternate discovery quotes before sacrificing verified offers.
 	// Round-robin order keeps at least the first quote for each candidate longer.
 	for rank := 0; ; rank++ {
@@ -678,11 +696,14 @@ func fitAccommodationReply(resp accommodationSearchResponse, summary string) ([]
 	}
 	totalOffers := len(resp.Offers) + len(resp.RejectedOffers)
 	best := func(r accommodationReplyRow) bool {
-		return pinned && r.matched && r.offer.OfferID == resp.Offers[0].OfferID
+		return r.monthly == 1 && !pinned && len(resp.Candidates) == 0 ||
+			pinned && r.matched && r.offer.OfferID == resp.Offers[0].OfferID
 	}
 
-	return fitReply(rows, dropTail(best), func(shown []accommodationReplyRow, trimmed bool) (string, any) {
+	return fitSearchReply(rows, dropTail(best), func(shown []accommodationReplyRow, trimmed bool) (string, any) {
 		view := resp
+		view.MonthlyAlternatives = nil
+		view.MonthlyAlternativesOmitted += len(resp.MonthlyAlternatives)
 		view.Candidates = append([]accommodationCandidate(nil), resp.Candidates...)
 		for i := range view.Candidates {
 			c := &view.Candidates[i]
@@ -695,6 +716,9 @@ func fitAccommodationReply(resp accommodationSearchResponse, summary string) ([]
 		keptOffer, keptEvidence := map[string]bool{}, map[int]bool{}
 		for _, r := range shown {
 			switch {
+			case r.monthly > 0:
+				view.MonthlyAlternatives = append(view.MonthlyAlternatives, resp.MonthlyAlternatives[r.monthly-1])
+				view.MonthlyAlternativesOmitted--
 			case r.candidate > 0:
 				c := &view.Candidates[r.candidate-1]
 				c.Sources = c.Sources[:len(c.Sources)+1]
@@ -727,9 +751,18 @@ func fitAccommodationReply(resp accommodationSearchResponse, summary string) ([]
 		}
 		shownOffers := len(view.Offers) + len(view.RejectedOffers)
 		view.BudgetOmitted = totalOffers - shownOffers
-		if view.BudgetOmitted == 0 {
-			return summary + " Some candidate quotes or evidence were omitted to fit the reply budget.", view
+		note := summary
+		if len(view.MonthlyAlternatives) < len(resp.MonthlyAlternatives) {
+			if len(view.MonthlyAlternatives) == 0 {
+				note = accommodationSearchSummary(view)
+			}
+			note += " Some monthly alternatives were omitted to fit the reply budget."
+		} else if view.BudgetOmitted == 0 {
+			note += " Some candidate quotes or evidence were omitted to fit the reply budget."
 		}
-		return summary + budgetNote(shownOffers, totalOffers, "offers", "max_candidates or max_offers"), view
+		if view.BudgetOmitted == 0 {
+			return note, view
+		}
+		return note + budgetNote(shownOffers, totalOffers, "offers", "max_candidates or max_offers"), view
 	})
 }

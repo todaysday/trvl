@@ -20,10 +20,12 @@ const (
 	Hotels  Category = "hotels"
 	Flights Category = "flights"
 	Ground  Category = "ground"
+	Cars    Category = "cars"
 	none             = "__no_selected_sources__"
 )
 
 var catalog = map[Category][]string{
+	Cars:    {"skyscanner"},
 	Hotels:  {"google_hotels", "trivago", "hometogo", "anyplace", "uniplaces", "wunderflats", "housinganywhere", "landing", "spotahome", "flatio", "blueground", "agoda", "booking", "expedia", "airbnb", "hostelworld", "vrbo", "openstreetmap-hotels", "external", "openbnb", "ghotels", "pricewin", "hotelscombined"},
 	Flights: {"google_flights", "kiwi", "skiplagged", "ryanair", "wizzair", "transavia", "easyjet", "vueling", "norwegian", "afklm", "pricewin", "virail", "go2trip"},
 	Ground:  {"distribusion", "rome2rio", "flixbus", "regiojet", "eurostar", "eurostar snap", "ns", "db", "trainline", "oebb", "swiss_transport", "vr", "renfe", "trenitalia", "italo", "tallink", "stenaline", "dfds", "vikingline", "eckeroline", "finnlines", "ferryhopper", "european_sleeper", "snalltaget", "transitous", "sncf", "virail", "12go"},

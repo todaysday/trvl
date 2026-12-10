@@ -30,7 +30,19 @@ func sortGroundDisplay(rows []models.GroundRoute, order, currency string) {
 		return 1, strings.ToUpper(r.Currency), r.Price
 	}
 	seq := map[string]int{}
+	// Parse each distinct timestamp once. A row keeps the same key even
+	// when the other provider omits its offset.
+	times := make(map[string]string)
 	for _, r := range rows {
+		if order == "departure" || order == "arrival" {
+			raw := r.Departure.Time
+			if order == "arrival" {
+				raw = r.Arrival.Time
+			}
+			if _, ok := times[raw]; !ok {
+				times[raw] = groundLocalTime(raw)
+			}
+		}
 		if _, ok := seq[r.Direction]; !ok {
 			seq[r.Direction] = len(seq)
 		}
@@ -50,21 +62,32 @@ func sortGroundDisplay(rows []models.GroundRoute, order, currency string) {
 			}
 			return cmp.Compare(a.Duration, b.Duration)
 		case "departure":
-			return cmp.Compare(groundLocalTime(a.Departure.Time), groundLocalTime(b.Departure.Time))
+			return cmp.Compare(times[a.Departure.Time], times[b.Departure.Time])
 		case "arrival":
-			return cmp.Compare(groundLocalTime(a.Arrival.Time), groundLocalTime(b.Arrival.Time))
+			return cmp.Compare(times[a.Arrival.Time], times[b.Arrival.Time])
 		}
 		return 0
 	})
 }
 
+// Compare explicit offsets as instants. Zone-less schedules keep their
+// wall-clock key, independent of the server's location. A missing clock
+// (including a calendar fare without a departure time) sorts last.
 func groundLocalTime(raw string) string {
 	raw = strings.TrimSpace(raw)
-	if len(raw) >= 16 {
-		// The clock at the endpoint is local, independent of offset notation.
-		clock := strings.Replace(raw[:16], " ", "T", 1)
-		if _, err := time.Parse("2006-01-02T15:04", clock); err == nil {
-			return clock
+	if len(raw) < 16 {
+		return "~"
+	}
+	if raw[10] == ' ' {
+		raw = raw[:10] + "T" + raw[11:]
+	}
+	for _, layout := range []string{
+		time.RFC3339, "2006-01-02T15:04:05-0700",
+		"2006-01-02T15:04Z07:00", "2006-01-02T15:04-0700",
+		"2006-01-02T15:04:05", "2006-01-02T15:04",
+	} {
+		if t, err := time.Parse(layout, raw); err == nil {
+			return t.UTC().Format("2006-01-02T15:04:05.000000000")
 		}
 	}
 	return "~"
