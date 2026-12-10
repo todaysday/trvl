@@ -9,14 +9,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: travelmcp-binaries-2.0.0.3
+  group: travelmcp-binaries-2.0.0.4
   cancel-in-progress: false
 
 env:
-  SOURCE_COMMIT: d8e6d996404b213a00911fbc1bf9b7bfe1d47818
+  SOURCE_COMMIT: 52745f1c1de9f911c4a995d38592ad6611be97c4
   RELEASE_REPOSITORY: todaysday/trvl
-  RELEASE_VERSION: 2.0.0-travelmcp.3
-  RELEASE_TAG: trvl-fork-2.0.0.3
+  RELEASE_VERSION: 2.0.0-travelmcp.4
+  RELEASE_TAG: trvl-fork-2.0.0.4
   GOTOOLCHAIN: local
   CGO_ENABLED: "0"
   TRVL_NO_BROWSER_COOKIES: "1"
@@ -209,13 +209,13 @@ jobs:
           cat > "$RUNNER_TEMP/travelmcp-release-notes.md" <<'NOTES'
           Standalone trvl Go CLI/MCP for Linux amd64 and arm64. Gottem is not bundled.
 
-          Source: `d8e6d996404b213a00911fbc1bf9b7bfe1d47818`. CLI/MCP version: `2.0.0-travelmcp.3`.
+          Source: `52745f1c1de9f911c4a995d38592ad6611be97c4`. CLI/MCP version: `2.0.0-travelmcp.4`.
 
           Includes the OpenBNB, ghotels, PriceWin, HotelsCombined, 12Go, Virail and Go2Trip adapters. The Go binary requires runtime MCP configuration and separately installed local backends.
 
           Verify `checksums.txt`, extract the matching archive and install `trvl` manually. The archives include the license and integration guides. Upstream `self-update` has not been redirected to this fork; use `TRVL_DISABLE_UPDATE_CHECK=1` and manual updates for this build. The TravelMCP deployment also sets `TRVL_NO_BROWSER_COOKIES=1`, `TRVL_NO_TIER2_CDP=1` and `TRVL_NO_TELEMETRY=1`.
 
-          [Configuration](https://github.com/todaysday/trvl/blob/d8e6d996404b213a00911fbc1bf9b7bfe1d47818/docs/TRAVELMCP.md) · [Verification](https://github.com/todaysday/trvl/blob/d8e6d996404b213a00911fbc1bf9b7bfe1d47818/docs/TRAVELMCP_VERIFICATION.md)
+          [Configuration](https://github.com/todaysday/trvl/blob/52745f1c1de9f911c4a995d38592ad6611be97c4/docs/TRAVELMCP.md) · [Verification](https://github.com/todaysday/trvl/blob/52745f1c1de9f911c4a995d38592ad6611be97c4/docs/TRAVELMCP_VERIFICATION.md)
 
           Gottem is published separately; Apify is deferred. amd64 CLI/MCP startup is checked; arm64 is cross-built and its ELF architecture is checked, without an execution claim. These archives are not upstream-signed self-update packages.
           NOTES

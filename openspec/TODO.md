@@ -7,3 +7,4 @@
 - Verify the new amenity handling and HotelsCombined Gottem fallback on CapRover after the user authorizes the next deployment; confirm multiple eligible configured routes and the 145-second shared deadline against live provider behavior.
 - Provide multiple page-specific HotelsCombined pagination routes with equivalent navigation scripts if fallback across renderers is needed for pages beyond the first.
 - Complete the full short regression suite for hotels, travelmcp, models and MCP; focused amenity and search regressions passed, but the full run was interrupted while hotel tests were still running.
+- Pin TravelMCP Dockerfile to release trvl-fork-2.0.0.4 only after the release archives and source manifest have been published and verified.
