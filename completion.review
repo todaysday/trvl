@@ -1,0 +1,1 @@
+Code Simplifier review: updating an existing HotelsCombined cache entry at capacity no longer evicts an unrelated entry; cloned offers no longer shadow the Go copy builtin. Cache expiry and stay isolation are covered by focused tests.

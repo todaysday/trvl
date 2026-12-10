@@ -20,6 +20,12 @@ func Details(ctx context.Context, source, kind string, params map[string]any) (a
 	if u == "" {
 		u = text(params, "booking_url")
 	}
+	if source == "hotelscombined" {
+		if text(params, "namespace") != "search_name" {
+			return nil, fmt.Errorf("%w: HotelsCombined needs a search result reference", ErrUnsupported)
+		}
+		return combinedDetails(ctx, id, u, params)
+	}
 	switch source {
 	case "openbnb":
 		tool = "airbnb_listing_details"

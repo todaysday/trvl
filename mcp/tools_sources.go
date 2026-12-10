@@ -99,7 +99,7 @@ func withSourcesSchema(tool ToolDef) ToolDef {
 		return tool
 	}
 	tool.InputSchema.Properties = maps.Clone(tool.InputSchema.Properties)
-	tool.InputSchema.Properties["sources"] = Property{Type: "array", Items: &Property{Type: "string"}, Description: "Restrict acquisition sources for this request and composed subsearches. Omit or use [all] for active defaults. New IDs: openbnb, ghotels, pricewin, virail, go2trip; native IDs such as google_hotels, trivago, booking, google_flights, kiwi, db remain available. Unknown IDs are rejected before provider calls. Configured independent MCPs participate in all; missing ones are reported when explicitly selected."}
+	tool.InputSchema.Properties["sources"] = Property{Type: "array", Items: &Property{Type: "string"}, Description: "Restrict acquisition sources for this request and composed subsearches. Omit or use [all] for active defaults. New IDs: openbnb, ghotels, pricewin, hotelscombined, virail, go2trip, 12go; native IDs such as google_hotels, trivago, booking, google_flights, kiwi, db remain available. Unknown IDs are rejected before provider calls. Configured independent MCPs participate in all; missing ones are reported when explicitly selected."}
 	if tool.Name == "search_flights" || tool.Name == "search_ground" {
 		tool.InputSchema.Properties["adults"] = Property{Type: "integer", Description: "Number of adult passengers (default 1)"}
 	}

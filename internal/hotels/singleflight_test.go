@@ -58,6 +58,17 @@ func TestHotelSingleflight(t *testing.T) {
 
 // TestHotelSearchKey verifies that different parameter combinations produce
 // distinct keys, preventing incorrect deduplication.
+func TestHotelSearchKeyHotelsCombinedFilters(t *testing.T) {
+	base := HotelSearchOptions{}
+	styles := HotelSearchOptions{HotelsCombinedStyles: []string{"budget"}}
+	deals := HotelSearchOptions{HotelsCombinedDeals: []string{"member rates"}}
+	sites := HotelSearchOptions{HotelsCombinedSites: []string{"Agoda.com"}}
+	excluded := HotelSearchOptions{HotelsCombinedExcludedSites: []string{"Agoda.com"}}
+	if hotelSearchKey("Bangkok", base) == hotelSearchKey("Bangkok", styles) || hotelSearchKey("Bangkok", base) == hotelSearchKey("Bangkok", deals) || hotelSearchKey("Bangkok", base) == hotelSearchKey("Bangkok", sites) || hotelSearchKey("Bangkok", sites) == hotelSearchKey("Bangkok", excluded) {
+		t.Fatal("provider-specific filters must not share unfiltered results")
+	}
+}
+
 func TestHotelSearchKey(t *testing.T) {
 	base := HotelSearchOptions{
 		CheckIn:   "2026-06-15",

@@ -255,6 +255,9 @@ func EnrichHotel(ctx context.Context, source string, h models.HotelResult, req H
 		if source == "pricewin" {
 			valid = ref.Namespace == "booking" || ref.Namespace == "opentravel"
 		}
+		if source == "hotelscombined" {
+			valid = ref.Namespace == "search_name"
+		}
 		if ref.Source == source && valid {
 			id, u, namespace = ref.ID, ref.URL, ref.Namespace
 			break

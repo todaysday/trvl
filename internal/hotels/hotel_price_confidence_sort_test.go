@@ -42,6 +42,14 @@ func TestSortHotelsLeadsWithRoomLevelPriceConfidence(t *testing.T) {
 	}
 }
 
+func TestSortHotelsExpensive(t *testing.T) {
+	hotels := []models.HotelResult{{Name: "missing"}, {Name: "low", Price: 50, Currency: "USD"}, {Name: "high", Price: 200, Currency: "USD"}}
+	sortHotels(hotels, "expensive", 0, 0)
+	if hotels[0].Name != "high" || hotels[1].Name != "low" || hotels[2].Name != "missing" {
+		t.Fatalf("unexpected order: %#v", hotels)
+	}
+}
+
 // TestSortHotelsPricedFirstAcrossSortModes asserts the operator rule "lead with
 // the ones that have proper price available" holds for every sort mode, not just
 // "cheapest". A listing with no bookable price must never lead a priced one, even

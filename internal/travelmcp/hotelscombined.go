@@ -1,0 +1,617 @@
+package travelmcp
+
+import (
+	"context"
+	"os"
+
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/MikkoParkkola/trvl/internal/models"
+	"github.com/MikkoParkkola/trvl/internal/scraper"
+	"golang.org/x/net/html"
+)
+
+var combinedLocation = regexp.MustCompile(`^[A-Za-z0-9]+(?:[ ,_-]+[A-Za-z0-9]+)*$`)
+var combinedSiteCode = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$`)
+
+var combinedAmenities = map[string]string{
+	"air-conditioned": "ac", "air conditioning": "ac", "ac": "ac",
+	"non-smoking rooms": "nosmokerooms", "hairdryer": "hairdryer", "parking": "parking",
+	"24hr front desk": "24hfrontdesk", "elevator": "elevator", "restaurant": "restaurant",
+	"kitchen": "kitchenette", "kitchen/kitchenette": "kitchenette", "kitchenette": "kitchenette",
+	"pool": "pool", "towels": "towels", "linens": "linens", "increased accessibility": "facilitiesfordisabledguests",
+	"hot tub": "hottub", "terrace/patio": "terracepatio", "adults only": "adultsonly",
+	"ev charging station": "evcharger", "rooftop": "rooftop", "grill": "grill", "fireplace": "fireplace",
+	"soap and shampoo provided": "soapshampooprovided", "wifi": "wifi", "wi-fi": "wifi", "internet": "internet",
+	"airport shuttle": "shuttle", "spa": "spa", "business center": "bizcenter", "fitness": "fitness",
+	"golf": "golf", "game room": "gameroom", "casino": "casino", "pet friendly": "pets",
+}
+
+type combinedDestination struct {
+	ID          string `json:"id"`
+	DisplayName string `json:"displayname"`
+	CityName    string `json:"cityname"`
+	LocType     string `json:"loctype"`
+}
+
+type combinedRendered struct {
+	Name         string   `json:"name"`
+	DetailURL    string   `json:"detail_url"`
+	Price        string   `json:"price"`
+	Seller       string   `json:"seller"`
+	Images       []string `json:"images"`
+	Rating       float64
+	ReviewCount  int
+	Stars        int
+	Neighborhood string
+	Offers       []combinedOffer
+	PriceTerms   string
+	PriceBasis   string
+}
+
+type combinedOffer struct{ Seller, Price, URL, Terms string }
+
+var (
+	combinedCardStars        = regexp.MustCompile(`is a ([0-9]+) stars? property`)
+	combinedCardNeighborhood = regexp.MustCompile(`located in the (.*?) neighborhood`)
+	combinedCardRating       = regexp.MustCompile(`review score of ([0-9.]+) based on ([0-9,]+) reviews?`)
+)
+
+// combinedParseRendered only accepts rates from the dated search results page.
+func combinedParseRendered(data []combinedRendered, target string, req HotelRequest) []models.HotelResult {
+	out := make([]models.HotelResult, 0, len(data))
+	for _, row := range data {
+		if row.Name == "" || !strings.HasPrefix(row.Price, "$") {
+			continue
+		}
+		price, err := strconv.ParseFloat(strings.ReplaceAll(strings.TrimPrefix(row.Price, "$"), ",", ""), 64)
+		if err != nil || price <= 0 {
+			continue
+		}
+		basis := row.PriceBasis
+		if basis == "" {
+			basis = models.PriceBasisRoomNightly
+		}
+		nightly := price
+		if basis == models.PriceBasisRoomTotal {
+			in, e1 := time.Parse("2006-01-02", req.CheckIn)
+			out, e2 := time.Parse("2006-01-02", req.CheckOut)
+			if e1 != nil || e2 != nil || !out.After(in) {
+				continue
+			}
+			nightly = price / (out.Sub(in).Hours() / 24)
+		}
+		bookingURL := target
+		if row.DetailURL != "" {
+			bookingURL = row.DetailURL
+		}
+		source := models.PriceSource{Provider: "hotelscombined", Seller: row.Seller, Price: price, Currency: "USD", Provenance: models.PriceLive, PriceBasis: basis, PriceConfidence: models.PriceConfidenceUnverified, BookingURL: bookingURL, CheckIn: req.CheckIn, CheckOut: req.CheckOut, RequestedCheckIn: req.CheckIn, RequestedCheckOut: req.CheckOut, Adults: &req.Adults, Rooms: &req.Rooms, Warnings: []string{"hotelscombined_fees_included_taxes_excluded"}, RetrievedAt: time.Now().UTC()}
+		if strings.Contains(strings.ToLower(row.PriceTerms), "includes taxes") {
+			source.Warnings = []string{"hotelscombined_price_marked_tax_inclusive"}
+		}
+		if strings.Contains(strings.ToLower(row.PriceTerms), "free cancellation") {
+			v := true
+			source.Refundable = &v
+			source.CancellationPolicy = "Free cancellation"
+		}
+		var refs []models.SourceRef
+		if row.DetailURL != "" {
+			refs = append(refs, models.SourceRef{Source: "hotelscombined", ID: row.Name, Namespace: "search_name", URL: row.DetailURL})
+		}
+		image := ""
+		if len(row.Images) > 0 {
+			image = row.Images[0]
+		}
+		sources := []models.PriceSource{source}
+		for _, offer := range row.Offers {
+			amount, err := strconv.ParseFloat(strings.ReplaceAll(strings.TrimPrefix(offer.Price, "$"), ",", ""), 64)
+			if err != nil || amount <= 0 || !strings.HasPrefix(offer.Price, "$") {
+				continue
+			}
+			quote := source
+			quote.Seller, quote.Price, quote.BookingURL = offer.Seller, amount, offer.URL
+			quote.PriceBasis = ""
+			quote.Warnings = []string{"hotelscombined_offer_price_basis_unverified"}
+			quote.Refundable, quote.CancellationPolicy = nil, ""
+			if strings.Contains(strings.ToLower(offer.Terms), "free cancellation") {
+				v := true
+				quote.Refundable = &v
+				quote.CancellationPolicy = "Free cancellation"
+			}
+			sources = append(sources, quote)
+		}
+		warnings := append([]string(nil), source.Warnings...)
+		if basis == models.PriceBasisRoomTotal {
+			warnings = append(warnings, "nightly_average_calculated_from_stay_total")
+		}
+		out = append(out, models.HotelResult{Name: row.Name, ImageURL: image, SourceRefs: refs, SourceDetails: []models.HotelSourceDetails{{Source: "hotelscombined", ImageURLs: row.Images}}, Price: nightly, Currency: "USD", Rating: row.Rating, RatingScale: 10, ReviewCount: row.ReviewCount, Stars: row.Stars, Neighborhood: row.Neighborhood, PropertyType: req.PropertyType, Amenities: append([]string(nil), req.Amenities...), BookingURL: bookingURL, PriceProvenance: models.PriceLive, PriceBasis: models.PriceBasisRoomNightly, PriceWarnings: warnings, PriceConfidence: models.PriceConfidenceUnverified, Sources: sources})
+		if req.Limit > 0 && len(out) >= req.Limit {
+			break
+		}
+	}
+	return out
+}
+
+func combinedSearchURL(ctx context.Context, req HotelRequest) (string, error) {
+	in, e1 := time.Parse("2006-01-02", req.CheckIn)
+	out, e2 := time.Parse("2006-01-02", req.CheckOut)
+	if e1 != nil || e2 != nil || !out.After(in) {
+		return "", errors.New("HotelsCombined requires valid check-in and check-out dates")
+	}
+	if req.Rooms != 1 || len(req.ChildrenAges) != 0 {
+		return "", errors.New("HotelsCombined currently supports one room without children")
+	}
+	location := strings.TrimSpace(req.Location)
+	if !combinedLocation.MatchString(location) {
+		return "", errors.New("HotelsCombined requires an unambiguous ASCII city name")
+	}
+	u := "https://www.hotelscombined.com/mvm/smartyv2/search?where=" + url.QueryEscape(location)
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return "", err
+	}
+	r.Header.Set("User-Agent", "Mozilla/5.0")
+	client := http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, err := client.Do(r)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return "", fmt.Errorf("HotelsCombined destination lookup HTTP %d", res.StatusCode)
+	}
+	var destinations []combinedDestination
+	if err = json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&destinations); err != nil {
+		return "", err
+	}
+	var matches []combinedDestination
+	for _, d := range destinations {
+		if d.LocType == "city" && (strings.EqualFold(strings.TrimSpace(d.DisplayName), location) || (!strings.Contains(location, ",") && strings.EqualFold(strings.TrimSpace(strings.Split(d.DisplayName, ",")[0]), location))) {
+			matches = append(matches, d)
+		}
+	}
+	if len(matches) != 1 {
+		return "", fmt.Errorf("HotelsCombined destination is ambiguous or unavailable: %s", location)
+	}
+	if _, err = strconv.Atoi(matches[0].ID); err != nil {
+		return "", errors.New("invalid destination identifier")
+	}
+	slug := strings.ReplaceAll(strings.ReplaceAll(strings.TrimSpace(matches[0].DisplayName), ", ", ","), " ", "-")
+	return "https://www.hotelscombined.com/hotels/" + strings.ReplaceAll(url.PathEscape(slug+"-c"+matches[0].ID), "%2C", ",") + "/" + req.CheckIn + "/" + req.CheckOut + "/" + strconv.Itoa(req.Adults) + "adults", nil
+}
+
+func searchHotelsCombined(ctx context.Context, req HotelRequest) ([]models.HotelResult, error) {
+	target, err := combinedSearchURL(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	target, err = combinedSearchOptions(target, req)
+	if err != nil {
+		return nil, err
+	}
+	body, err := combinedFetchRendered(ctx, target, "primary-price")
+	if err != nil {
+		return nil, err
+	}
+	pageReq := req
+	pageReq.Limit = 0
+	rows, err := combinedParseHTML(strings.NewReader(body), target, pageReq)
+	if err != nil {
+		return nil, err
+	}
+	pages := req.MaxPages
+	if pages <= 0 || pages > 3 {
+		pages = 3
+	}
+	type pageResult struct {
+		rows []models.HotelResult
+		err  error
+		body string
+	}
+	results := make([]pageResult, pages)
+	var wg sync.WaitGroup
+	for page := 2; page <= pages; page++ {
+		if !combinedHasPage(body, page, false) {
+			break
+		}
+		wg.Add(1)
+		go func(page int) {
+			defer wg.Done()
+			content, err := combinedFetchPage(ctx, target, page)
+			if err == nil && !combinedHasPage(content, page, true) {
+				err = fmt.Errorf("HotelsCombined page %d was not selected", page)
+			}
+			if err == nil {
+				results[page-1].rows, err = combinedParseHTML(strings.NewReader(content), target, pageReq)
+				results[page-1].body = content
+			}
+			results[page-1].err = err
+		}(page)
+	}
+	wg.Wait()
+	for page := 2; page <= pages; page++ {
+		if results[page-1].err != nil {
+			return combinedFilterRows(rows, req), fmt.Errorf("HotelsCombined page %d: %w", page, results[page-1].err)
+		}
+		rows = append(rows, results[page-1].rows...)
+	}
+	lastBody := body
+	if pages > 1 && results[pages-1].body != "" {
+		lastBody = results[pages-1].body
+	}
+	filtered := combinedFilterRows(rows, req)
+	combinedCacheSearchRows(filtered, req, time.Now())
+	if combinedHasPage(lastBody, pages+1, false) && (req.Limit <= 0 || len(filtered) < req.Limit) {
+		return filtered, fmt.Errorf("HotelsCombined returned only the first %d pages", pages)
+	}
+	return filtered, nil
+}
+
+func combinedFilterRows(rows []models.HotelResult, req HotelRequest) []models.HotelResult {
+	filtered := make([]models.HotelResult, 0, len(rows))
+	for _, row := range rows {
+		if req.MinRating > 0 && (row.Rating == 0 || row.Rating < req.MinRating) {
+			continue
+		}
+		if req.Currency == "" || strings.EqualFold(req.Currency, "USD") {
+			if req.MinPrice > 0 && row.Price < req.MinPrice || req.MaxPrice > 0 && row.Price > req.MaxPrice {
+				continue
+			}
+		}
+		filtered = append(filtered, row)
+		if req.Limit > 0 && len(filtered) >= req.Limit {
+			break
+		}
+	}
+	return filtered
+}
+
+func combinedHasPage(body string, page int, active bool) bool {
+	doc, err := html.Parse(strings.NewReader(body))
+	if err != nil {
+		return false
+	}
+	want := "Page " + strconv.Itoa(page)
+	var found bool
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode && n.Data == "button" && combinedAttr(n, "aria-label") == want && (!active || combinedAttr(n, "aria-pressed") == "true") {
+			found = true
+		}
+		for c := n.FirstChild; c != nil && !found; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
+	return found
+}
+
+// Use only options verified against the site's own URL format.
+func combinedSearchOptions(target string, req HotelRequest) (string, error) {
+	u, err := url.Parse(target)
+	if err != nil {
+		return "", err
+	}
+	q := u.Query()
+	switch req.Sort {
+	case "", "recommended":
+	case "cheapest", "price":
+		q.Set("sort", "price_a")
+	case "expensive":
+		q.Set("sort", "price_b")
+	case "rating":
+		q.Set("sort", "userrating_b")
+	case "stars":
+		q.Set("sort", "stars_b")
+	case "distance":
+		q.Set("sort", "distance_a")
+	default:
+		return "", fmt.Errorf("HotelsCombined sort %q is not supported", req.Sort)
+	}
+	var filters []string
+	if req.MinPrice < 0 || req.MaxPrice < 0 || req.MaxPrice > 0 && req.MinPrice > req.MaxPrice {
+		return "", errors.New("invalid HotelsCombined price range")
+	}
+	if req.Stars != 0 {
+		if req.Stars < 1 || req.Stars > 5 {
+			return "", errors.New("HotelsCombined hotel class must be 1 to 5 stars")
+		}
+		if req.Stars >= 2 {
+			filters = append(filters, "stars="+strconv.Itoa(req.Stars)+",5")
+		}
+	}
+	if req.MinRating < 0 || req.MinRating > 10 {
+		return "", errors.New("HotelsCombined rating must be between 0 and 10")
+	}
+	if req.MinRating >= 8 {
+		filters = append(filters, "extendedrating=great")
+	}
+	var freebies []string
+	if req.RefundableRequired {
+		freebies = append(freebies, "freecancellation")
+	}
+	var amenities []string
+	for _, amenity := range req.Amenities {
+		name := strings.ToLower(strings.TrimSpace(amenity))
+		freebieCodes := map[string]string{"free internet": "freeinternet", "free parking": "freeparking", "free cancellation": "freecancellation", "free breakfast": "freebreakfast", "breakfast": "freebreakfast", "pay later": "postpay", "free airport shuttle": "freeairportshuttle", "all-inclusive": "allinclusive"}
+		if code, ok := freebieCodes[name]; ok {
+			freebies = append(freebies, code)
+		} else if code, ok := combinedAmenities[name]; ok {
+			amenities = append(amenities, code)
+		} else {
+			return "", fmt.Errorf("HotelsCombined amenity %q is not supported", amenity)
+		}
+	}
+	if len(freebies) > 0 {
+		filters = append(filters, "freebies="+strings.Join(freebies, ","))
+	}
+	if len(amenities) > 0 {
+		filters = append(filters, "amenities="+strings.Join(amenities, ","))
+	}
+	if req.PropertyType != "" && len(req.HotelsCombinedTypes) > 0 {
+		return "", errors.New("choose either property_type or hotelscombined_types")
+	}
+	if req.PropertyType != "" {
+		types := map[string]string{"hotel": "hotel", "apartment": "rental:apartment", "hostel": "hostel", "resort": "resort", "bnb": "bb", "villa": "rental:villa"}
+		code, ok := types[strings.ToLower(strings.TrimSpace(req.PropertyType))]
+		if !ok {
+			return "", fmt.Errorf("HotelsCombined property type %q is not supported", req.PropertyType)
+		}
+		filters = append(filters, "property-type="+code)
+	}
+	if len(req.HotelsCombinedTypes) > 0 {
+		types := map[string]string{"hotel": "hotel", "hostel": "hostel", "resort": "resort", "bed and breakfast": "bb", "guesthouse": "guesthouse", "apartment hotel": "apthotel", "inn": "inn", "motel": "motel", "apartment": "rental:apartment", "chalet": "rental:chalet", "condo": "rental:condo", "homestay": "rental:homestay", "house": "rental:holhome", "lodge": "rental:lodge", "studio": "rental:studio", "villa": "rental:villa", "campground": "rental:campgrnd", "capsule hotel": "capsulehotel", "holiday park": "rental:holpark", "houseboat": "rental:houseboat", "love hotel": "lovehotel"}
+		var values []string
+		for _, value := range req.HotelsCombinedTypes {
+			code, ok := types[strings.ToLower(strings.TrimSpace(value))]
+			if !ok {
+				return "", fmt.Errorf("HotelsCombined property type %q is not supported", value)
+			}
+			values = append(values, code)
+		}
+		filters = append(filters, "property-type="+strings.Join(values, ","))
+	}
+	for _, group := range []struct {
+		name   string
+		values []string
+		codes  map[string]string
+	}{
+		{"ambiance", req.HotelsCombinedStyles, map[string]string{"budget": "budget", "family": "familyfriendly", "golf": "golf", "luxury": "luxury", "romantic": "romantic", "spa": "spa_wellness", "trendy": "design"}},
+		{"deals", req.HotelsCombinedDeals, map[string]string{"member rates": "memberrates", "private deals": "privatedeals"}},
+	} {
+		var values []string
+		for _, value := range group.values {
+			code, ok := group.codes[strings.ToLower(strings.TrimSpace(value))]
+			if !ok {
+				return "", fmt.Errorf("HotelsCombined %s filter %q is not supported", group.name, value)
+			}
+			values = append(values, code)
+		}
+		if len(values) > 0 {
+			filters = append(filters, group.name+"="+strings.Join(values, ","))
+		}
+	}
+	if len(req.HotelsCombinedSites) > 0 && len(req.HotelsCombinedExcludedSites) > 0 {
+		return "", errors.New("choose either included or excluded HotelsCombined booking sites")
+	}
+	sites, prefix := req.HotelsCombinedSites, "~"
+	if len(req.HotelsCombinedExcludedSites) > 0 {
+		sites, prefix = req.HotelsCombinedExcludedSites, "-"
+	}
+	if len(sites) > 0 {
+		for _, site := range sites {
+			if !combinedSiteCode.MatchString(site) {
+				return "", fmt.Errorf("invalid HotelsCombined booking site code %q", site)
+			}
+		}
+		filters = append(filters, "providers="+prefix+strings.Join(sites, ","))
+	}
+	if len(filters) > 0 {
+		q.Set("fs", strings.Join(filters, ";"))
+	}
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}
+
+func combinedFetchRendered(ctx context.Context, target, marker string) (string, error) {
+	return combinedFetchWithRoutes(ctx, target, marker, os.Getenv("TRVL_HOTEL_RENDER_ROUTES"))
+}
+
+func combinedFetchPage(ctx context.Context, target string, page int) (string, error) {
+	return combinedFetchWithRoutes(ctx, target, "primary-price", os.Getenv("TRVL_HOTEL_RENDER_PAGE"+strconv.Itoa(page)+"_ROUTES"))
+}
+
+func combinedFetchWithRoutes(ctx context.Context, target, marker, routeNames string) (string, error) {
+	routeConfig := os.Getenv("TRVL_HOTEL_RENDER_CONFIG")
+	if routeConfig == "" || routeNames == "" {
+		return "", errors.New("HotelsCombined rendered-page routes are not configured")
+	}
+	routes := strings.Split(routeNames, ",")
+	for i := range routes {
+		routes[i] = strings.TrimSpace(routes[i])
+	}
+	client, err := scraper.New(scraper.Config{RoutesConfig: routeConfig, Routes: routes, AllowedHosts: []string{"www.hotelscombined.com"}, EnvFrom: []string{"SCRAPEDO_API_KEY", "SCRAPERAPI_KEY", "SCRAPINGANT_API_KEY", "SCRAPEOPS_API_KEY", "ZENROWS_API_KEY", "DECODO_API_KEY", "BRIGHTDATA_TOKEN", "CONTEXT_DEV_API_KEY"}, MaxAttempts: len(routes), Timeout: 145 * time.Second})
+	if err != nil {
+		return "", err
+	}
+	report, err := client.Fetch(ctx, scraper.Request{URL: target, Expect: "html", RequireJS: true, AllowSameOriginRedirect: true, RequiredMarkers: []string{marker}})
+	if err != nil {
+		return "", fmt.Errorf("HotelsCombined rendered-page fetch: %w", err)
+	}
+	if report.Content == nil {
+		return "", errors.New("HotelsCombined returned no rendered page")
+	}
+	return *report.Content, nil
+}
+
+// combinedParseHTML reads rendered search results, irrespective of the renderer.
+func combinedParseHTML(r io.Reader, target string, req HotelRequest) ([]models.HotelResult, error) {
+	doc, err := html.Parse(io.LimitReader(r, 8<<20))
+	if err != nil {
+		return nil, err
+	}
+	var currency, basis string
+	var cards []*html.Node
+	suggestions := false
+	var visit func(*html.Node)
+	visit = func(n *html.Node) {
+		if n.Type == html.ElementNode {
+			class := combinedAttr(n, "class")
+			switch {
+			case strings.Contains(class, "currency-code"):
+				currency = strings.TrimSpace(combinedText(n))
+			case strings.Contains(class, "resultInner") && !suggestions:
+				cards = append(cards, n)
+			}
+		}
+		if n.Type == html.TextNode && strings.Contains(n.Data, "Prices are based on 1 night, including fees but not including taxes") {
+			basis = models.PriceBasisRoomNightly
+		}
+		if n.Type == html.TextNode && strings.Contains(n.Data, "Prices are based on the total cost of the stay, including fees but not including taxes") {
+			basis = models.PriceBasisRoomTotal
+		}
+		if n.Type == html.TextNode && strings.Contains(n.Data, "Here are some other great options") {
+			suggestions = true
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			visit(c)
+		}
+	}
+	visit(doc)
+	if currency != "USD" || basis == "" {
+		return nil, errors.New("HotelsCombined price currency or basis could not be verified")
+	}
+	var data []combinedRendered
+	for _, card := range cards {
+		row := combinedRendered{PriceBasis: basis}
+		if card.Parent != nil && combinedAttr(card.Parent, "role") == "group" {
+			for child := card.Parent.FirstChild; child != nil; child = child.NextSibling {
+				if strings.Contains(combinedAttr(child, "class"), "description") {
+					facts := combinedText(child)
+					if match := combinedCardStars.FindStringSubmatch(facts); len(match) == 2 {
+						row.Stars, _ = strconv.Atoi(match[1])
+					}
+					if match := combinedCardNeighborhood.FindStringSubmatch(facts); len(match) == 2 {
+						row.Neighborhood = match[1]
+					}
+					if match := combinedCardRating.FindStringSubmatch(facts); len(match) == 3 {
+						row.Rating, _ = strconv.ParseFloat(match[1], 64)
+						row.ReviewCount, _ = strconv.Atoi(strings.ReplaceAll(match[2], ",", ""))
+					}
+				}
+			}
+		}
+		var walk func(*html.Node)
+		walk = func(n *html.Node) {
+			if n.Type == html.ElementNode {
+				if n.Data == "a" && strings.HasPrefix(combinedAttr(n, "href"), "/book/hotel?") {
+					href := combinedAttr(n, "href")
+					parsed, err := url.Parse(href)
+					if err == nil && parsed.Host == "" && parsed.Path == "/book/hotel" && parsed.RawQuery != "" {
+						row.Offers = append(row.Offers, combinedOffer{Seller: combinedFindImageAlt(n, "provider-logo"), Price: combinedFindText(n, "Ptt7-price"), URL: "https://www.hotelscombined.com" + href, Terms: combinedText(n)})
+					}
+					return
+				}
+				if n.Data == "img" && len(row.Images) < 10 {
+					if photo := combinedPhotoURL(combinedAttr(n, "src")); photo != "" {
+						row.Images = append(row.Images, photo)
+					}
+				}
+				class := combinedAttr(n, "class")
+				if strings.Contains(class, "big-name") && row.Name == "" {
+					row.Name = strings.TrimSpace(combinedText(n))
+					if n.Data == "a" {
+						row.DetailURL = combinedDetailReference(combinedAttr(n, "href"))
+					}
+				}
+				if strings.Contains(class, "priceSection") {
+					row.Price = combinedFindText(n, "primary-price")
+					row.Seller = combinedFindImageAlt(n, "price-provider")
+					row.PriceTerms = combinedText(n)
+					return
+				}
+			}
+			for c := n.FirstChild; c != nil; c = c.NextSibling {
+				walk(c)
+			}
+		}
+		walk(card)
+		data = append(data, row)
+	}
+	rows := combinedParseRendered(data, target, req)
+	if len(rows) == 0 {
+		return nil, errors.New("HotelsCombined returned no parseable dated prices")
+	}
+	return rows, nil
+}
+func combinedAttr(n *html.Node, key string) string {
+	for _, a := range n.Attr {
+		if a.Key == key {
+			return a.Val
+		}
+	}
+	return ""
+}
+func combinedText(n *html.Node) string {
+	var b strings.Builder
+	var walk func(*html.Node)
+	walk = func(x *html.Node) {
+		if x.Type == html.TextNode {
+			if text := strings.TrimSpace(x.Data); text != "" {
+				if b.Len() > 0 {
+					b.WriteByte(' ')
+				}
+				b.WriteString(text)
+			}
+		}
+		for c := x.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(n)
+	return b.String()
+}
+func combinedFindText(n *html.Node, cls string) string {
+	if strings.Contains(combinedAttr(n, "class"), cls) {
+		return strings.TrimSpace(combinedText(n))
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if s := combinedFindText(c, cls); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+func combinedFindImageAlt(n *html.Node, cls string) string {
+	if strings.Contains(combinedAttr(n, "class"), cls) {
+		var walk func(*html.Node) string
+		walk = func(x *html.Node) string {
+			if x.Data == "img" {
+				return combinedAttr(x, "alt")
+			}
+			for c := x.FirstChild; c != nil; c = c.NextSibling {
+				if s := walk(c); s != "" {
+					return s
+				}
+			}
+			return ""
+		}
+		return walk(n)
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if s := combinedFindImageAlt(c, cls); s != "" {
+			return s
+		}
+	}
+	return ""
+}

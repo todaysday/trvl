@@ -16,12 +16,13 @@ import (
 )
 
 type HotelRequest struct {
-	Location, CheckIn, CheckOut, Currency, Sort, PropertyType       string
-	Adults, Rooms, Limit, Stars, MinBedrooms, MinBeds, MinBathrooms int
-	ChildrenAges                                                    []int
-	Amenities                                                       []string
-	MinPrice, MaxPrice, MinRating                                   float64
-	RefundableRequired                                              bool
+	HotelsCombinedStyles, HotelsCombinedDeals, HotelsCombinedTypes, HotelsCombinedSites, HotelsCombinedExcludedSites []string
+	Location, CheckIn, CheckOut, Currency, Sort, PropertyType                                                        string
+	Adults, Rooms, Limit, MaxPages, Stars, MinBedrooms, MinBeds, MinBathrooms                                        int
+	ChildrenAges                                                                                                     []int
+	Amenities                                                                                                        []string
+	MinPrice, MaxPrice, MinRating                                                                                    float64
+	RefundableRequired                                                                                               bool
 }
 
 type FlightRequest struct {
@@ -126,6 +127,13 @@ func SearchHotels(ctx context.Context, source string, req HotelRequest) ([]model
 	if req.Currency == "" {
 		req.Currency = "USD"
 	}
+	if source == "hotelscombined" {
+		if !Enabled(source) {
+			return nil, providerStatus(source, 0, ErrNotConfigured)
+		}
+		rows, err := searchHotelsCombined(ctx, req)
+		return rows, providerStatus(source, len(rows), err)
+	}
 	if req.Rooms != 1 && (source == "openbnb" || source == "ghotels") {
 		return nil, providerStatus(source, 0, fmt.Errorf("%w: source cannot price multiple rooms", ErrUnsupported))
 	}
@@ -184,7 +192,7 @@ func SearchFlights(ctx context.Context, source string, req FlightRequest) ([]mod
 }
 
 func SearchGround(ctx context.Context, source string, req GroundRequest) ([]models.GroundRoute, models.ProviderStatus) {
-	if source != "virail" {
+	if source != "virail" && source != "12go" {
 		return nil, providerStatus(source, 0, ErrUnsupported)
 	}
 	if req.Adults < 1 {
@@ -192,6 +200,10 @@ func SearchGround(ctx context.Context, source string, req GroundRequest) ([]mode
 	}
 	if req.Currency == "" {
 		req.Currency = "USD"
+	}
+	if source == "12go" {
+		routes, err := newTwelveGoClient().search(ctx, req)
+		return routes, providerStatus(source, len(routes), err)
 	}
 	trips, err := virailTrips(ctx, req)
 	routes := mapVirailGround(trips, req)

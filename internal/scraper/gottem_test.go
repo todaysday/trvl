@@ -361,3 +361,28 @@ func TestConfigAndPublicAddresses(t *testing.T) {
 		t.Fatal("config was not copied")
 	}
 }
+
+func TestSameOriginRedirectRequiresExplicitRequest(t *testing.T) {
+	for _, allow := range []bool{false, true} {
+		c := fixtureClient(t, "inspect")
+		report, err := c.Fetch(context.Background(), Request{URL: "https://www.example.com/path", Expect: "json", AllowSameOriginRedirect: allow})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var output struct {
+			Args []string `json:"args"`
+		}
+		if err := json.Unmarshal([]byte(*report.Content), &output); err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, arg := range output.Args {
+			if arg == "--allow-same-origin-redirect" {
+				found = true
+			}
+		}
+		if found != allow {
+			t.Fatalf("allow=%v got flag=%v", allow, found)
+		}
+	}
+}

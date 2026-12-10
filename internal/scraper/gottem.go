@@ -53,10 +53,11 @@ type Config struct {
 }
 
 type Request struct {
-	URL             string
-	Expect          string // html, json or auto
-	RequireJS       bool
-	RequiredMarkers []string
+	URL                     string
+	Expect                  string // html, json or auto
+	RequireJS               bool
+	AllowSameOriginRedirect bool
+	RequiredMarkers         []string
 }
 
 // Report retains every attempted/skipped route even when Gottem exits nonzero.
@@ -259,6 +260,9 @@ func (c *Client) Fetch(parent context.Context, request Request) (Report, error) 
 	}
 	if request.RequireJS {
 		args = append(args, "--require-js")
+	}
+	if request.AllowSameOriginRedirect {
+		args = append(args, "--allow-same-origin-redirect")
 	}
 	for _, marker := range request.RequiredMarkers {
 		args = append(args, "--must-contain", marker)

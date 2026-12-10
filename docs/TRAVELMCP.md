@@ -11,6 +11,8 @@ TravelMCP gateway remains the external OAuth/audit endpoint.
 | --- | --- | --- | --- |
 | `openbnb` | Airbnb accommodation | Listing, dated quote, paginated reviews | Local stdio; existing TravelMCP Airbnb build |
 | `ghotels` | Google Hotels, independent RPC implementation | Property details and provider minimum rates | Local stdio; isolated Python environment |
+| `hotelscombined` | Dated hotel search and property details | Rendered nightly prices when available; property offers depend on the renderer | Bounded Gottem free-only rendering routes |
+| `12go` | Date-specific ground routes using public 12Go place and trip APIs | No confirmed individual booking details | Direct HTTPS; source returns native currency |
 | `pricewin` | Hotels and flights | Original Booking URL or OpenTravel property ID | Streamable HTTP, session polling and pagination |
 | `virail` | Flights, trains, buses, ferries and mixed transport | No verified standalone detail tool | Streamable HTTP; one logical search shared between matching modes |
 | `go2trip` | One-way and native round-trip flights | No verified standalone detail tool | Streamable HTTP |
@@ -192,8 +194,8 @@ code is retained for other trvl installations. The gateway's deployment,
 OAuth, logs and persistent data remain in its own repository.
 
 The internal Gottem client and contract are described in [GOTTEM.md](GOTTEM.md).
-HotelsCombined and 12Go need separately verified site parsers before they can
-be registered as travel sources. Scraping backends are transport and do not
+HotelsCombined parses dated, rendered hotel results; 12Go uses its public API.
+Scraping backends are transport and do not
 become additional hotel sellers. Apify is deferred until after Gottem and will
 be direct, with distinct collector mappings, source IDs and limits; it is not
 routed through Gottem.
@@ -215,3 +217,26 @@ with networking denied, verifying that an unconfigured selected source cannot
 silently launch native providers. Live provider reachability and source-specific
 account configuration are separate checks; offline passing tests do not prove
 that a remote service is reachable from every deployment.
+
+## HotelsCombined and 12Go limitations
+
+`hotelscombined` resolves an unambiguous city through the site's typeahead, then
+parses rendered search-result HTML for the requested dates and two or more
+adults in one room. Displayed USD nightly rates include fees and exclude taxes;
+room terms require verification. It does not support children or multiple
+rooms. The rendering transport is selected through the free-only Gottem route
+configuration (`TRVL_HOTEL_RENDER_CONFIG` and `TRVL_HOTEL_RENDER_ROUTES`),
+which must be configured by the operator with verified account quotas. A
+provider returning an unrendered search page or an unauthorized redirect produces
+an error, not fabricated prices. Property details mark offers as `not_observed`
+when the rendered page does not contain them; this does not mean rooms are sold
+out. Property details reuse dated search offers from a bounded in-memory cache for
+20 minutes, keyed by property, stay dates and adult count. A cache miss triggers
+a fresh property search. These are search-level offers, not confirmed room rates;
+the cache disappears when the process stops. Search supports up to three pages
+and reports when more pages are available.
+Provider-specific booking-site, style, deal and property-type filters only apply
+to HotelsCombined. The booking-site inclusion and exclusion filters cannot be
+combined.
+
+`12go` uses the source's public typeahead to resolve exact, unambiguous place names and the date-specific public trips feed. It returns only bookable options matching the requested day, preserves source currency and original source identity, and warns that final price basis and booking terms require confirmation. Dates from the provider do not carry a timezone, so none is invented. A failed or malformed source response is an error, not an empty market.

@@ -650,6 +650,9 @@ func searchByNameCore(ctx context.Context, from, to, date string, opts SearchOpt
 	if useProvider("virail") {
 		launchBridgeGround(ctx, &wg, results, from, to, date, opts)
 	}
+	if useProvider("12go") {
+		launchTwelveGo(ctx, &wg, results, from, to, date, opts)
+	}
 	go func() {
 		wg.Wait()
 		close(results)

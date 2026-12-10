@@ -1,0 +1,197 @@
+# Rendering route; the HotelsCombined parser itself is provider independent.
+[[route]]
+id = "context.hc.detail"
+adapter = "http_json"
+endpoint = "https://api.context.dev/v1/web/scrape"
+method = "POST"
+tier = 5
+cost = 50
+timeout_ms = 60000
+concurrency = 1
+
+[route.auth]
+kind = "bearer"
+env = "CONTEXT_DEV_API_KEY"
+
+[route.body]
+kind = "json"
+template = '''{"url":"{{url}}","formats":{"html":true},"maxAgeMs":0,"sharedParams":{"mainContentOnly":false}}'''
+
+[route.parse]
+kind = "json_path"
+path = "$.html.data"
+
+[route.cost_extract]
+kind = "json_path"
+path = "$.key_metadata.credits_consumed"
+unit = "credits"
+
+[route.caps]
+js = true
+
+[[route]]
+id = "scrapeops.js.residential"
+adapter = "direct_http"
+endpoint = "https://proxy.scrapeops.io/v1/?api_key={{env:SCRAPEOPS_API_KEY}}&url={{url}}&render_js=true&residential=true&wait=20000"
+method = "GET"
+tier = 5
+cost = 50
+timeout_ms = 150000
+concurrency = 1
+
+[route.parse]
+kind = "raw_text"
+
+[route.caps]
+js = true
+residential = true
+
+[[route]]
+id = "scrapedo.js.wait"
+adapter = "direct_http"
+endpoint = "https://api.scrape.do/?token={{env:SCRAPEDO_API_KEY}}&url={{url}}&render=true&super=false&customWait=25000&disableRetry=true"
+method = "GET"
+tier = 5
+cost = 50
+timeout_ms = 120000
+concurrency = 1
+
+[route.parse]
+kind = "raw_text"
+
+[route.cost_extract]
+kind = "header"
+name = "Scrape.do-Request-Cost"
+unit = "credits"
+
+[route.caps]
+datacenter_proxy = true
+js = true
+
+[[route]]
+id = "scrapingant.js.wait"
+adapter = "direct_http"
+endpoint = "https://api.scrapingant.com/v2/general?url={{url}}&browser=true&proxy_type=datacenter&wait_for_selector=%5Bclass%2A%3D%22primary-price%22%5D%2C%23overviewSection"
+method = "GET"
+tier = 5
+cost = 50
+timeout_ms = 65000
+concurrency = 1
+
+[route.auth]
+kind = "api_key"
+header = "x-api-key"
+env = "SCRAPINGANT_API_KEY"
+
+[route.parse]
+kind = "raw_text"
+
+[route.cost_extract]
+kind = "header"
+name = "Ant-credits-cost"
+unit = "credits"
+
+[route.caps]
+datacenter_proxy = true
+js = true
+
+[[route]]
+id = "zenrows.js.wait"
+adapter = "direct_http"
+endpoint = "https://api.zenrows.com/v1/?apikey={{env:ZENROWS_API_KEY}}&url={{url}}&js_render=true&premium_proxy=false&wait=25000"
+method = "GET"
+tier = 5
+cost = 50
+timeout_ms = 100000
+concurrency = 1
+
+[route.parse]
+kind = "raw_text"
+
+[route.caps]
+datacenter_proxy = true
+js = true
+
+# Page interaction is a renderer route; the HTML parser stays provider independent.
+[[route]]
+id = "scrapingant.js.page2"
+adapter = "direct_http"
+endpoint = "https://api.scrapingant.com/v2/general?url={{url}}&browser=true&proxy_type=datacenter&js_snippet=YXdhaXQgbmV3IFByb21pc2Uocj0%2Bc2V0VGltZW91dChyLDIwMDAwKSk7IGxldCBidG49ZG9jdW1lbnQucXVlcnlTZWxlY3RvcignYnV0dG9uW2FyaWEtbGFiZWw9IlBhZ2UgMiJdJyk7IGlmKGJ0bil7YnRuLmNsaWNrKCk7IGF3YWl0IG5ldyBQcm9taXNlKHI9PnNldFRpbWVvdXQociwxMDAwMCkpO30%3D"
+method = "GET"
+tier = 5
+cost = 50
+timeout_ms = 65000
+concurrency = 1
+
+[route.auth]
+kind = "api_key"
+header = "x-api-key"
+env = "SCRAPINGANT_API_KEY"
+
+[route.parse]
+kind = "raw_text"
+
+[route.cost_extract]
+kind = "header"
+name = "Ant-credits-cost"
+unit = "credits"
+
+[route.caps]
+datacenter_proxy = true
+js = true
+
+# Page interaction is a renderer route; the HTML parser stays provider independent.
+[[route]]
+id = "scrapingant.js.page3"
+adapter = "direct_http"
+endpoint = "https://api.scrapingant.com/v2/general?url={{url}}&browser=true&proxy_type=datacenter&js_snippet=YXdhaXQgbmV3IFByb21pc2Uocj0%2Bc2V0VGltZW91dChyLDIwMDAwKSk7IGxldCBidG49ZG9jdW1lbnQucXVlcnlTZWxlY3RvcignYnV0dG9uW2FyaWEtbGFiZWw9IlBhZ2UgMyJdJyk7IGlmKGJ0bil7YnRuLmNsaWNrKCk7IGF3YWl0IG5ldyBQcm9taXNlKHI9PnNldFRpbWVvdXQociwxMDAwMCkpO30%3D"
+method = "GET"
+tier = 5
+cost = 50
+timeout_ms = 65000
+concurrency = 1
+
+[route.auth]
+kind = "api_key"
+header = "x-api-key"
+env = "SCRAPINGANT_API_KEY"
+
+[route.parse]
+kind = "raw_text"
+
+[route.cost_extract]
+kind = "header"
+name = "Ant-credits-cost"
+unit = "credits"
+
+[route.caps]
+datacenter_proxy = true
+js = true
+
+# Wait for rates and expand the property's complete amenity list.
+[[route]]
+id = "scrapingant.js.details"
+adapter = "direct_http"
+endpoint = "https://api.scrapingant.com/v2/general?url={{url}}&browser=true&proxy_type=datacenter&js_snippet=YXdhaXQgbmV3IFByb21pc2Uocj0%2Bc2V0VGltZW91dChyLDE1MDAwKSk7IGxldCBhPVsuLi5kb2N1bWVudC5xdWVyeVNlbGVjdG9yQWxsKCcjYW1lbml0aWVzU2VjdGlvbiBidXR0b24nKV0uZmluZCh4PT4vc2hvdyBhbGwgLiogYW1lbml0aWVzL2kudGVzdCh4LnRleHRDb250ZW50KSk7IGlmKGEpYS5jbGljaygpOyBsZXQgbT1bLi4uZG9jdW1lbnQucXVlcnlTZWxlY3RvckFsbCgnI3JhdGVzU2VjdGlvbiBidXR0b24nKV0uZmluZCh4PT4vc2hvdyBtb3JlIG9wdGlvbnMvaS50ZXN0KHgudGV4dENvbnRlbnQpKTsgaWYobSltLmNsaWNrKCk7IGF3YWl0IG5ldyBQcm9taXNlKHI9PnNldFRpbWVvdXQociw1MDAwKSk7"
+method = "GET"
+tier = 5
+cost = 50
+timeout_ms = 65000
+concurrency = 1
+
+[route.auth]
+kind = "api_key"
+header = "x-api-key"
+env = "SCRAPINGANT_API_KEY"
+
+[route.parse]
+kind = "raw_text"
+
+[route.cost_extract]
+kind = "header"
+name = "Ant-credits-cost"
+unit = "credits"
+
+[route.caps]
+datacenter_proxy = true
+js = true

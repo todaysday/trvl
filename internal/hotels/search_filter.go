@@ -167,6 +167,27 @@ func sortHotels(hotels []models.HotelResult, sortBy string, centerLat, centerLon
 		sort.Slice(hotels, func(i, j int) bool {
 			return lessPrice(hotels[i], hotels[j])
 		})
+	case "expensive":
+		sort.Slice(hotels, func(i, j int) bool {
+			a, b := hotels[i], hotels[j]
+			if lead, decided := pricedLead(a, b); decided {
+				return lead
+			}
+			if a.Price <= 0 {
+				return a.Name < b.Name
+			}
+			ac, bc := a.ComparablePrice > 0, b.ComparablePrice > 0
+			if ac != bc {
+				return ac
+			}
+			if !ac && !strings.EqualFold(a.Currency, b.Currency) {
+				return strings.ToUpper(a.Currency) < strings.ToUpper(b.Currency)
+			}
+			if a.PriceForRanking() != b.PriceForRanking() {
+				return a.PriceForRanking() > b.PriceForRanking()
+			}
+			return a.Name < b.Name
+		})
 	case "rating":
 		// Sort by rating descending; priced listings always lead unpriced ones.
 		sort.Slice(hotels, func(i, j int) bool {

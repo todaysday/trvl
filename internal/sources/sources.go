@@ -24,9 +24,9 @@ const (
 )
 
 var catalog = map[Category][]string{
-	Hotels:  {"google_hotels", "trivago", "hometogo", "anyplace", "uniplaces", "wunderflats", "housinganywhere", "landing", "spotahome", "flatio", "blueground", "agoda", "booking", "expedia", "airbnb", "hostelworld", "vrbo", "external", "openbnb", "ghotels", "pricewin"},
+	Hotels:  {"google_hotels", "trivago", "hometogo", "anyplace", "uniplaces", "wunderflats", "housinganywhere", "landing", "spotahome", "flatio", "blueground", "agoda", "booking", "expedia", "airbnb", "hostelworld", "vrbo", "external", "openbnb", "ghotels", "pricewin", "hotelscombined"},
 	Flights: {"google_flights", "kiwi", "skiplagged", "ryanair", "wizzair", "transavia", "easyjet", "vueling", "norwegian", "afklm", "pricewin", "virail", "go2trip"},
-	Ground:  {"distribusion", "rome2rio", "flixbus", "regiojet", "eurostar", "eurostar snap", "ns", "db", "trainline", "oebb", "swiss_transport", "vr", "renfe", "trenitalia", "italo", "tallink", "stenaline", "dfds", "vikingline", "eckeroline", "finnlines", "ferryhopper", "european_sleeper", "snalltaget", "transitous", "sncf", "virail"},
+	Ground:  {"distribusion", "rome2rio", "flixbus", "regiojet", "eurostar", "eurostar snap", "ns", "db", "trainline", "oebb", "swiss_transport", "vr", "renfe", "trenitalia", "italo", "tallink", "stenaline", "dfds", "vikingline", "eckeroline", "finnlines", "ferryhopper", "european_sleeper", "snalltaget", "transitous", "sncf", "virail", "12go"},
 }
 
 type contextKey struct{}

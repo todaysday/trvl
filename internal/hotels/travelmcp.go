@@ -23,11 +23,15 @@ func selectedHotelAuxTasks(tasks []hotelAuxTask, selected []string) []hotelAuxTa
 
 func bridgeHotelTasks(location string, opts HotelSearchOptions) []hotelAuxTask {
 	var tasks []hotelAuxTask
-	for _, id := range []string{"openbnb", "pricewin", "ghotels"} {
+	for _, id := range []string{"openbnb", "pricewin", "ghotels", "hotelscombined"} {
 		if !sources.Allows(opts.Sources, id) || (len(opts.Sources) == 0 && (!travelmcp.Enabled(id))) {
 			continue
 		}
-		tasks = append(tasks, hotelAuxTask{id: id, name: id, timeout: 90 * time.Second, run: func(ctx context.Context) hotelAuxOutcome {
+		timeout := 90 * time.Second
+		if id == "hotelscombined" {
+			timeout = 150 * time.Second
+		}
+		tasks = append(tasks, hotelAuxTask{id: id, name: id, timeout: timeout, run: func(ctx context.Context) hotelAuxOutcome {
 			rows, status := travelmcp.SearchHotels(ctx, id, bridgeHotelRequest(location, opts))
 			return hotelAuxOutcome{results: rows, statuses: []models.ProviderStatus{status}}
 		}})
@@ -87,7 +91,9 @@ func NativeHotelID(h models.HotelResult) string {
 func bridgeHotelRequest(location string, opts HotelSearchOptions) travelmcp.HotelRequest {
 	return travelmcp.HotelRequest{
 		Location: location, CheckIn: opts.CheckIn, CheckOut: opts.CheckOut,
-		Adults: max(1, opts.Guests-len(opts.ChildrenAges)), ChildrenAges: append([]int(nil), opts.ChildrenAges...), Rooms: opts.Rooms,
+		HotelsCombinedSites: append([]string(nil), opts.HotelsCombinedSites...), HotelsCombinedExcludedSites: append([]string(nil), opts.HotelsCombinedExcludedSites...),
+		HotelsCombinedTypes: append([]string(nil), opts.HotelsCombinedTypes...), HotelsCombinedStyles: append([]string(nil), opts.HotelsCombinedStyles...), HotelsCombinedDeals: append([]string(nil), opts.HotelsCombinedDeals...),
+		Adults: max(1, opts.Guests-len(opts.ChildrenAges)), ChildrenAges: append([]int(nil), opts.ChildrenAges...), Rooms: opts.Rooms, MaxPages: opts.MaxPages,
 		Currency: opts.Currency, Sort: opts.Sort, PropertyType: opts.PropertyType,
 		Amenities: append([]string(nil), opts.Amenities...), MinPrice: opts.MinPrice, MaxPrice: opts.MaxPrice,
 		MinRating: opts.MinRating, Stars: opts.Stars, RefundableRequired: opts.RefundableRequired || opts.FreeCancellation,
@@ -118,11 +124,15 @@ func enrichBridgeHotelResults(ctx context.Context, rows []models.HotelResult, lo
 			seen := map[string]bool{}
 			for _, ref := range rows[i].SourceRefs {
 				id := ref.Source
-				if seen[id] || (id != "openbnb" && id != "ghotels" && id != "pricewin") || !sources.Allows(opts.Sources, id) {
+				if seen[id] || (id != "openbnb" && id != "ghotels" && id != "pricewin" && id != "hotelscombined") || !sources.Allows(opts.Sources, id) {
 					continue
 				}
 				seen[id] = true
-				detailCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+				timeout := 45 * time.Second
+				if id == "hotelscombined" {
+					timeout = 150 * time.Second
+				}
+				detailCtx, cancel := context.WithTimeout(ctx, timeout)
 				enriched, err := travelmcp.EnrichHotel(detailCtx, id, rows[i], bridgeHotelRequest(location, opts))
 				cancel()
 				if err == nil {

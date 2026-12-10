@@ -85,15 +85,20 @@ func DefaultClient() *batchexec.Client {
 
 // HotelSearchOptions configures a hotel search.
 type HotelSearchOptions struct {
-	Sources      []string // nil/all = active providers; a specific selection never fans out elsewhere
-	CheckIn      string   // YYYY-MM-DD
-	CheckOut     string   // YYYY-MM-DD
-	Guests       int
-	ChildrenAges []int
-	Rooms        int
-	Stars        int    // 0 = any, 2-5 filter
-	Sort         string // "cheapest", "rating", "distance", "stars"
-	Currency     string // default "USD"
+	HotelsCombinedSites         []string
+	HotelsCombinedExcludedSites []string
+	HotelsCombinedTypes         []string
+	HotelsCombinedStyles        []string
+	HotelsCombinedDeals         []string
+	Sources                     []string // nil/all = active providers; a specific selection never fans out elsewhere
+	CheckIn                     string   // YYYY-MM-DD
+	CheckOut                    string   // YYYY-MM-DD
+	Guests                      int
+	ChildrenAges                []int
+	Rooms                       int
+	Stars                       int    // 0 = any, 2-5 filter
+	Sort                        string // "cheapest", "rating", "distance", "stars"
+	Currency                    string // default "USD"
 
 	// Post-fetch filters.
 	MinPrice      float64 // minimum price per night (0 = no filter)
