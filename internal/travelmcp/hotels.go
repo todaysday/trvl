@@ -12,23 +12,50 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
-func searchOpenBNB(ctx context.Context, client *mcpbridge.Client, req HotelRequest) ([]models.HotelResult, error) {
-	args := map[string]any{"location": req.Location, "checkin": req.CheckIn, "checkout": req.CheckOut,
+func openBNBSearchArgs(req HotelRequest) map[string]any {
+	args := map[string]any{"location": req.Location,
 		"adults": req.Adults, "children": len(req.ChildrenAges), "currency": req.Currency, "compact": true}
+	if req.CheckIn != "" || req.CheckOut != "" {
+		args["checkin"], args["checkout"] = req.CheckIn, req.CheckOut
+	}
+	if req.PlaceID != "" {
+		args["placeId"] = req.PlaceID
+	}
+	for k, v := range map[string]*float64{
+		"ne_lat": req.NELat, "ne_lng": req.NELng, "sw_lat": req.SWLat, "sw_lng": req.SWLng,
+		"maxTotalPrice": req.MaxTotalPrice,
+	} {
+		if v != nil {
+			args[k] = *v
+		}
+	}
+	for k, v := range map[string]int{
+		"infants": req.Infants, "pets": req.Pets, "minReviewCount": req.MinReviewCount,
+		"minBedrooms": req.MinBedrooms, "minBeds": req.MinBeds, "minBathrooms": req.MinBathrooms,
+		"dateFlexibilityDays": req.DateFlexibilityDays, "minPartialNights": req.MinPartialNights,
+		"maxPartialSearches": req.MaxPartialSearches,
+	} {
+		if v != 0 {
+			args[k] = v
+		}
+	}
+	for k, enabled := range map[string]bool{
+		"discoverPartialStays": req.DiscoverPartialStays, "superhost": req.Superhost,
+		"instantBook": req.InstantBook, "guestFavorite": req.GuestFavorite,
+		"luxe": req.Luxe, "privateBathroom": req.PrivateBathroom,
+	} {
+		if enabled {
+			args[k] = true
+		}
+	}
+	if len(req.HostLanguages) > 0 {
+		args["hostLanguages"] = req.HostLanguages
+	}
 	if req.MinPrice > 0 {
 		args["minPrice"] = req.MinPrice
 	}
 	if req.MaxPrice > 0 {
 		args["maxPrice"] = req.MaxPrice
-	}
-	if req.MinBedrooms > 0 {
-		args["minBedrooms"] = req.MinBedrooms
-	}
-	if req.MinBeds > 0 {
-		args["minBeds"] = req.MinBeds
-	}
-	if req.MinBathrooms > 0 {
-		args["minBathrooms"] = req.MinBathrooms
 	}
 	if amenities := openBNBAmenityFilters(req.Amenities); len(amenities) > 0 {
 		args["amenities"] = amenities
@@ -50,64 +77,93 @@ func searchOpenBNB(ctx context.Context, client *mcpbridge.Client, req HotelReque
 	}
 	// OpenBNB sorts fetched cards locally after pagination. A display
 	// limit must not stop discovery before the best cards are fetched.
-	pages := req.MaxPages
-	if pages <= 0 {
-		pages = 5
+	// An explicit cursor alone asks for one page. The fork requires
+	// targetResults whenever maxPages is supplied.
+	if req.Cursor != "" {
+		args["cursor"] = req.Cursor
 	}
-	args["targetResults"], args["maxPages"] = 100, min(pages, 5)
-	if req.Superhost {
-		args["superhost"] = true
+	if req.Cursor == "" || req.TargetResults > 0 {
+		pages, target := req.MaxPages, req.TargetResults
+		if pages <= 0 {
+			pages = 5
+		}
+		if target <= 0 {
+			target = 100
+		}
+		args["targetResults"], args["maxPages"] = min(target, 100), min(pages, 5)
 	}
-	if req.InstantBook {
-		args["instantBook"] = true
-	}
-	switch strings.ToLower(strings.TrimSpace(req.Sort)) {
-	case "", "price", "cheapest":
+	switch sort := strings.ToLower(strings.TrimSpace(req.Sort)); sort {
+	case "", "price", "cheapest", "nightly_price":
 		args["sortBy"], args["sortOrder"] = "nightly_price", "asc"
+	case "total_price":
+		args["sortBy"], args["sortOrder"] = sort, "asc"
 	case "expensive":
 		args["sortBy"], args["sortOrder"] = "nightly_price", "desc"
-	case "rating":
-		args["sortBy"], args["sortOrder"] = "rating", "desc"
-	case "review_count":
-		args["sortBy"], args["sortOrder"] = "review_count", "desc"
+	case "rating", "review_count", "nights_covered":
+		args["sortBy"], args["sortOrder"] = sort, "desc"
 	default:
 		args["sortBy"] = "recommended"
 	}
-	r, err := client.Call(ctx, "airbnb_search", args)
+	if req.SortOrder != "" && args["sortBy"] != "recommended" {
+		args["sortOrder"] = req.SortOrder
+	}
+	return args
+}
+
+func searchOpenBNB(ctx context.Context, client *mcpbridge.Client, req HotelRequest) ([]models.HotelResult, *models.HotelSearchMetadata, error) {
+	r, err := client.Call(ctx, "airbnb_search", openBNBSearchArgs(req))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	m, err := payload(r)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	rows, err := requireArray(m, "searchResults")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	meta := &models.HotelSearchMetadata{Metadata: openBNBMetadata(m, req.Cursor)}
 	var hotels []models.HotelResult
 	for _, row := range rows {
 		h, ok := mapOpenBNB(object(row), req)
-		if ok {
+		if !ok {
+			continue
+		}
+		switch h.Sources[0].Availability {
+		case "partial_stay", "alternative_dates", "suggested_dates":
+			meta.Alternatives = append(meta.Alternatives, h)
+		default:
 			hotels = append(hotels, h)
 		}
 	}
+	parsed := len(hotels) + len(meta.Alternatives)
+	if len(meta.Alternatives) == 0 && len(meta.Metadata) == 0 {
+		meta = nil
+	}
+	return hotels, meta, openBNBCoverageError(m, len(rows), parsed)
+}
+
+func openBNBCoverageError(m map[string]any, raw, parsed int) error {
 	if pagination := object(m["autoPagination"]); len(pagination) > 0 {
 		if text(pagination, "nextCursor") != "" && text(pagination, "stopReason") == "target_reached" {
-			return hotels, fmt.Errorf("OpenBNB reached its result target with more pages available; ranked only the fetched pages")
+			return fmt.Errorf("OpenBNB reached its result target with more pages available; ranked only the fetched pages")
 		}
 		switch text(pagination, "stopReason") {
-		case "page_failed", "time_limit", "page_limit", "repeated_cursor":
-			return hotels, fmt.Errorf("OpenBNB pagination incomplete: %s", text(pagination, "stopReason"))
+		case "page_failed", "time_limit", "page_limit", "repeated_cursor", "cursor_unrecognized":
+			return fmt.Errorf("OpenBNB pagination incomplete: %s", text(pagination, "stopReason"))
 		}
 		if pagination["error"] != nil && pagination["error"] != "" {
-			return hotels, fmt.Errorf("OpenBNB pagination incomplete")
+			return fmt.Errorf("OpenBNB pagination incomplete")
 		}
 	}
-	if number(object(m["parseDiagnostics"])["skippedMalformedListings"]) > 0 {
-		return hotels, fmt.Errorf("OpenBNB skipped malformed listings; results are partial")
+	if discovery := object(m["partialStayDiscovery"]); number(discovery["failedSearches"]) > 0 || number(discovery["skippedSearches"]) > 0 {
+		return fmt.Errorf("OpenBNB could not check all planned shorter stays")
 	}
-	return hotels, checkArrayParse(len(rows), len(hotels))
+	if number(object(m["parseDiagnostics"])["skippedMalformedListings"]) > 0 {
+		return fmt.Errorf("OpenBNB skipped malformed listings; results are partial")
+	}
+	return checkArrayParse(raw, parsed)
 }
 
 // openBNBAmenityFilters forwards only filters supported by the Airbnb connector.
@@ -138,8 +194,11 @@ func mapOpenBNB(m map[string]any, req HotelRequest) (models.HotelResult, bool) {
 	}
 	q := quote("openbnb", "Airbnb", id, u, price, text(pricing, "currency"), basis)
 	datedQuote(&q, req)
+	q.Infants, q.Pets = req.Infants, req.Pets
 	q.CheckIn, q.CheckOut = text(pricing, "checkin"), text(pricing, "checkout")
 	q.Availability = first(text(availability, "matchType"), "unknown")
+	q.AvailabilityLabel = text(availability, "label")
+	q.CoveredRequestedNights = optionalInt(availability["coveredRequestedNights"])
 	q.SourceRefs = []models.SourceRef{sourceRef("openbnb", "airbnb", id, u)}
 	taxes, fees := boolean(pricing["taxesIncluded"]), boolean(pricing["feesIncluded"])
 	if taxes != nil && fees != nil {
@@ -149,10 +208,22 @@ func mapOpenBNB(m map[string]any, req HotelRequest) (models.HotelResult, bool) {
 	if q.CheckIn != req.CheckIn || q.CheckOut != req.CheckOut || q.Availability != "exact_dates" {
 		q.Warnings = append(q.Warnings, "quote_does_not_confirm_full_requested_stay")
 	}
+	// A date label never overrides an inconsistent or undated price.
 	if consistent := boolean(pricing["datesMatchPrice"]); consistent != nil && !*consistent {
-		q.Warnings = append(q.Warnings, "quote_dates_do_not_match_price")
-		q.Availability = "date_mismatch"
-	} else if q.Availability != "exact_dates" && q.Availability != "partial_stay" {
+		return models.HotelResult{}, false
+	}
+	switch q.Availability {
+	case "exact_dates":
+		if q.CheckIn != req.CheckIn || q.CheckOut != req.CheckOut {
+			return models.HotelResult{}, false
+		}
+	case "partial_stay", "alternative_dates", "suggested_dates":
+		in, errIn := time.Parse(time.DateOnly, q.CheckIn)
+		out, errOut := time.Parse(time.DateOnly, q.CheckOut)
+		if errIn != nil || errOut != nil || !out.After(in) || (q.CheckIn == req.CheckIn && q.CheckOut == req.CheckOut) {
+			return models.HotelResult{}, false
+		}
+	default:
 		q.Availability = "unknown_dates"
 	}
 	completeHotelOffer(&q, "entire_party", number(pricing["displayedNightlyRate"]), number(pricing["stayTotal"]))
@@ -165,7 +236,13 @@ func mapOpenBNB(m map[string]any, req HotelRequest) (models.HotelResult, bool) {
 	if len(images) > 0 {
 		h.ImageURL = images[0]
 	}
-	h.SourceDetails = []models.HotelSourceDetails{facts("openbnb", m, h.Rating, 5, h.ReviewCount, images, nil)}
+	detail := facts("openbnb", m, h.Rating, 5, h.ReviewCount, images, nil)
+	// The fork distinguishes an explicitly new listing from an unknown count.
+	detail.ReviewCount = optionalInt(m["reviewCount"])
+	match := object(m["amenityMatch"])
+	detail.RelaxedAmenities = stringsList(match["relaxed"])
+	detail.AmenityMatchStatus = text(match, "status")
+	h.SourceDetails = []models.HotelSourceDetails{detail}
 	return h, true
 }
 
@@ -336,6 +413,9 @@ func EnrichHotel(ctx context.Context, source string, h models.HotelResult, req H
 		return h, fmt.Errorf("%w: no original source identifier", ErrUnsupported)
 	}
 	params := map[string]any{"id": id, "url": u, "namespace": namespace, "check_in": req.CheckIn, "check_out": req.CheckOut, "adults": req.Adults, "children_ages": req.ChildrenAges, "rooms": req.Rooms, "currency": req.Currency}
+	if source == "openbnb" {
+		params["infants"], params["pets"] = req.Infants, req.Pets
+	}
 	if namespace == combinedHotelNamespace {
 		params["name"] = h.Name
 	}

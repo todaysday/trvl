@@ -1,66 +1,14 @@
 package hotels
 
-// Anyplace mid-term / nomad furnished-apartment provider.
-//
-// Anyplace (https://www.anyplace.com) lists furnished apartments for stays of a
-// month or more — the digital-nomad / relocation segment that traditional
-// nightly-hotel providers (Google Hotels, Trivago, Booking) miss entirely. Its
-// inventory is monthly-priced furnished rentals with a minimum stay (typically
-// 30 nights), which makes it high-value for long-trip and relocation planning.
-//
-// Unauthenticated feasibility (recon-verified, Tier-A):
-//   - No API key, headless browser, residential proxy, nor CAPTCHA bypass is
-//     required. Plain HTTP with a desktop User-Agent suffices.
-//   - The site is a Next.js app. Every page embeds a <script id="__NEXT_DATA__">
-//     JSON blob carrying the deploy's "buildId". The structured listing data is
-//     served from the Next.js data endpoint:
-//       GET /_next/data/<buildId>/listings/{city}.json  ->  clean JSON
-//     which returns the same pageProps the SSR HTML hydrates from (urql/GraphQL
-//     underneath, but the _next/data JSON is already flattened and key-stable).
-//   - City catalog is enumerable from the public sitemaps
-//     (/sitemap-cities.xml + /sitemap-listings.xml); the search interface here
-//     derives the city slug directly from the query, so sitemap crawling is not
-//     needed on the hot path. See enumeration note below.
-//
-// BUILDID ROTATION (verified gotcha, mirrors internal/flights/wizzair.go's API
-// version rotation): the <buildId> path segment changes on every Anyplace
-// deploy. It is NOT hardcoded. It is resolved dynamically at request time from
-// the __NEXT_DATA__ blob on a live page. Resolution order (first hit wins):
-//
-//  1. ANYPLACE_BUILD_ID env var (operator override, zero-deploy fix if the
-//     auto-resolve path ever breaks).
-//  2. Dynamic resolve: GET the city page HTML, parse __NEXT_DATA__, read buildId.
-//
-// There is deliberately NO last-known-good constant: a stale buildId 404s the
-// data endpoint, so a hardcoded fallback would be worse than resolving fresh.
-//
-// Two-step flow, mirroring HomeToGo/Trivago's resolve-then-fetch pattern:
-//  1. resolveAnyplaceBuildID(ctx, citySlug) -> buildId (from __NEXT_DATA__)
-//  2. fetchAnyplaceCity(ctx, buildId, citySlug) -> listings JSON -> []HotelResult
-//
-// Field mapping (recon-confirmed Anyplace listing fields -> models.HotelResult):
-//   id            -> HotelID
-//   title         -> Name
-//   price         -> Price            (headline, e.g. 4645)
-//   monthlyPrice  -> Description note  (e.g. 4170 USD/mo) + PriceSource
-//   currency      -> Currency         (e.g. USD)
-//   minimumStay   -> Description note  (e.g. 30-night min)
-//   bedroom       -> Description note  (e.g. 1 bed)
-//   bathroom      -> Description note  (e.g. 1 bath)
-//   lat / long    -> Lat / Lon
-//   propertyType  -> PropertyType     ("furnished_apartment" -> "apartment")
-//
-// minimumStay fills MinStayNights (and the Description); monthlyPrice and
-// bedroom/bathroom have no dedicated HotelResult field, so they are folded into
-// the user-visible Description string rather than dropped — they are the whole
-// point of the mid-term segment.
+// Anyplace publishes undated monthly base rents on public furnished apartment
+// pages. The former /listings/{city} search pages no longer carry inventory.
+// Keep the previous data parser for deployments with an explicit build ID.
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"os"
 	"regexp"
@@ -71,18 +19,8 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// anyplaceEnabled controls whether SearchAnyplace makes live HTTP requests.
-//
-// DEPRECATED / OFF BY DEFAULT (2026-06-20): Anyplace restructured its site to
-// client-side rendering. The former city routes (/listings/{city} and
-// /_next/data/<buildId>/listings/{city}.json) now 308 / serve the homepage
-// shell with empty pageProps — listings load via an opaque client-side API with
-// no clean unauthenticated SSR or _next/data endpoint. Rather than ship a flaky
-// scrape, this provider is disabled by default (honest skip, mirroring the
-// easyJet AKAMAI_BLOCK precedent). The parser/resolver code is retained so a
-// future endpoint can re-enable it; tests flip this on against fixtures/mocks.
-// Opt back in by setting anyplaceEnabled=true once a stable data path returns.
-var anyplaceEnabled = false
+// Tests disable live calls centrally and opt back in against fixtures.
+var anyplaceEnabled = true
 
 // anyplaceBaseURL is the root of the Anyplace site. Overridable in tests so an
 // httptest.Server can stand in for the live host.
@@ -94,7 +32,7 @@ const anyplaceUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
 	"AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
 // anyplaceLimiter enforces a conservative request rate to avoid tripping the
-// edge rate limits. Two requests per search (resolve buildId + fetch JSON).
+// edge rate limits. A search reads one public city page.
 // Mirrors the per-provider rate.Limiter convention in internal/flights/wizzair.go.
 var anyplaceLimiter = rate.NewLimiter(rate.Every(500*time.Millisecond), 2)
 
@@ -144,9 +82,8 @@ type anyplaceListing struct {
 	Address      string  `json:"address"`
 }
 
-// SearchAnyplace searches Anyplace for mid-term furnished apartments near a
-// location. It is non-fatal by contract: callers treat any error as "zero
-// results". Returns nil, nil when disabled (test mode).
+// SearchAnyplace reads the public city inventory once. The operator-supplied
+// build ID selects the legacy endpoint explicitly, never as a fallback.
 func SearchAnyplace(ctx context.Context, location string, opts HotelSearchOptions) ([]models.HotelResult, error) {
 	if !anyplaceEnabled {
 		return nil, nil
@@ -154,30 +91,22 @@ func SearchAnyplace(ctx context.Context, location string, opts HotelSearchOption
 	if strings.TrimSpace(location) == "" {
 		return nil, fmt.Errorf("anyplace: location is required")
 	}
-
-	citySlug := anyplaceCitySlug(location)
-
-	// Step 1: resolve the deploy's buildId (env override, else dynamic from the
-	// city page's __NEXT_DATA__ blob).
-	slog.Debug("anyplace resolve buildId", "location", location, "slug", citySlug)
-	buildID, err := resolveAnyplaceBuildID(ctx, citySlug)
-	if err != nil {
-		return nil, fmt.Errorf("anyplace resolve buildId: %w", err)
+	if buildID := strings.TrimSpace(os.Getenv("ANYPLACE_BUILD_ID")); buildID != "" {
+		raw, err := fetchAnyplaceCity(ctx, buildID, anyplaceCitySlug(location))
+		if err != nil {
+			return nil, fmt.Errorf("anyplace fetch city: %w", err)
+		}
+		return parseAnyplaceListings(raw)
 	}
-
-	// Step 2: fetch the _next/data listings JSON for that city.
-	slog.Debug("anyplace fetch city", "location", location, "buildId", buildID)
-	raw, err := fetchAnyplaceCity(ctx, buildID, citySlug)
-	if err != nil {
-		return nil, fmt.Errorf("anyplace fetch city: %w", err)
+	slug := anyplaceMarket(location)
+	if slug == "" {
+		return nil, fmt.Errorf("anyplace: %w", models.ErrNotApplicable)
 	}
-
-	hotels, err := parseAnyplaceListings(raw)
+	body, err := anyplaceGet(ctx, anyplaceBaseURL+"/furnished-apartments/"+slug, "text/html,application/xhtml+xml")
 	if err != nil {
-		return nil, fmt.Errorf("anyplace parse: %w", err)
+		return nil, fmt.Errorf("anyplace fetch apartments: %w", err)
 	}
-	slog.Debug("anyplace results", "location", location, "count", len(hotels))
-	return hotels, nil
+	return parseAnyplaceMarket(body, slug, opts)
 }
 
 // anyplaceCitySlug converts a free-text location into the URL slug Anyplace uses

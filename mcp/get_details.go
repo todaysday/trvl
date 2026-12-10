@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/MikkoParkkola/trvl/internal/hotels"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/sources"
 	"github.com/MikkoParkkola/trvl/internal/travelmcp"
@@ -19,11 +20,13 @@ import (
 func getDetailsTool() ToolDef {
 	return ToolDef{
 		Name: "get_details", Title: "Inspect a search result",
-		Description: "Inspect one result using its detail_id or its source_refs and the search response's detail_params. For a single OpenBNB property, supply source_ref with source=openbnb and its numeric id or full Airbnb /rooms/ URL. Omit both dates to read listing information without a stay quote. Dates and guest counts in the URL apply unless explicitly overridden. After 10 minutes of inactivity or eviction, retry an expired ID with the original references and trip parameters. By default request all available details for this property from the supported channels, including offers, policies, photos and review samples where available. Restrict sources to inspect a particular channel. search_snapshot records the original result only. Transport without a detail endpoint returns unsupported and never repeats a broad search.",
+		Description: "Inspect one result using its detail_id or its source_refs and the search response's detail_params. For OpenBNB use source_ref with source=openbnb and its numeric id or full Airbnb /rooms/ URL. Dates and guests in the Airbnb URL apply unless overridden. For PriceWin direct hotels use source=pricewin, namespace=opentravel and id=propertyId. Omit both dates for static OpenBNB or OpenTravel information. Use rate_plan_id for one plan's cancellation terms or compare_url to compare a hotel link via PriceWin. After 10 minutes of inactivity or eviction, retry an expired ID with the original references and trip parameters. By default request available details including offers, policies, photos and review samples. Restrict sources to inspect a particular channel. search_snapshot records the original result only. Transport without a detail endpoint returns unsupported and never repeats a broad search.",
 		InputSchema: InputSchema{Type: "object", Properties: map[string]Property{
-			"detail_id":     {Type: "string", Description: "Opaque short-lived ID from one search result. Use alone or with sources."},
+			"detail_id":     {Type: "string", Description: "Opaque short-lived ID from one search result. Use alone or with sources or rate_plan_id."},
+			"rate_plan_id":  {Type: "string", Description: "Read only the cancellation terms of this OpenTravel roomTypes[].ratePlanId from dated details. Supply the same OpenTravel property reference and check_in or its detail_id."},
+			"compare_url":   {Type: "string", Description: "Compare a single HTTPS hotel link from Booking.com, Agoda, Traveloka, Trip.com, Hotels.com or Airbnb via PriceWin. Supply check_in and check_out, optionally adults and children_ages. Link dates and guests take priority. Use instead of a detail_id or references. Keep the returned currency."},
 			"source_refs":   {Type: "array", Items: &Property{Type: "object"}, Description: "Copy all source_refs from a single result, preserving source, id, url, namespace and kind."},
-			"source_ref":    {Type: "object", Description: "One original reference instead of source_refs, for a specific property."},
+			"source_ref":    {Type: "object", Description: "One original property reference instead of source_refs. For monthly rentals and Flatio, use the original listing URL. The page provides static details only, without checking dates or party availability."},
 			"sources":       {Type: "array", Items: &Property{Type: "string"}, Description: "Optional channel IDs from providers_list. Never seller names."},
 			"detail_params": {Type: "object", Description: "Copy this object from the search response when using original references."},
 			"category":      {Type: "string", Description: "hotels (default), flights, ground or cars. May also come from detail_params."},
@@ -90,10 +93,19 @@ func detailStay(params map[string]any, targets []models.SourceRef) error {
 		in, out = q.Get("check_in"), q.Get("check_out")
 		hasIn, hasOut = q.Has("check_in"), q.Has("check_out")
 	}
-	if hasIn != hasOut {
-		return fmt.Errorf("provide both check_in and check_out together")
+	openTravel := len(targets) == 1 && priceWinOpenTravel(targets[0])
+	rentals := len(targets) > 0
+	for _, ref := range targets {
+		rentals = rentals && hotels.RentalListingKey(ref) != ""
 	}
-	if !openBNB || hasIn {
+	policy := openTravel && argString(params, "rate_plan_id") != ""
+	if policy && !hasOut {
+		if err := models.ValidateDate(in); err != nil {
+			return err
+		}
+	} else if hasIn != hasOut {
+		return fmt.Errorf("provide both check_in and check_out together")
+	} else if !openBNB && !openTravel && !rentals || hasIn {
 		if err := models.ValidateDateRange(in, out); err != nil {
 			return err
 		}
@@ -134,14 +146,20 @@ func detailStay(params map[string]any, targets []models.SourceRef) error {
 // an ID and a deep link, or several seller quotes for that same ID.
 func propertyTarget(ref models.SourceRef) (string, string) {
 	group, id := ref.Source, ref.ID
+	if key := hotels.RentalListingKey(ref); key != "" {
+		return group, key
+	}
 	switch ref.Source {
 	case "openbnb":
 		if id == "" {
 			id = openBNBPropertyID(ref.URL)
 		}
 	case "pricewin":
-		if ref.Namespace == "opentravel" || ref.Namespace == "OpenTravel" {
+		if priceWinOpenTravel(ref) {
 			return "pricewin.opentravel", id
+		}
+		if ref.Namespace == "compare_link" {
+			return "pricewin.compare_link", ref.URL
 		}
 		group = "pricewin.booking"
 		fallthrough
@@ -158,9 +176,28 @@ func propertyTarget(ref models.SourceRef) (string, string) {
 func detailTargets(refs []models.SourceRef) ([]models.SourceRef, bool) {
 	var targets []models.SourceRef
 	seen := make(map[string]int)
+	// Native results may emit the listing URL and its ID as separate
+	// references. Pair them only within one unambiguous rental provider.
+	rentalIDs := map[string]string{}
+	for _, ref := range refs {
+		if ref.ID == "" || (!hotels.MonthlyOnlyProvider(ref.Source) && ref.Source != "flatio") ||
+			ref.Namespace != "" && ref.Namespace != ref.Source || ref.Kind != "" && ref.Kind != "property" && ref.Kind != "listing" && ref.Kind != "hotel" {
+			continue
+		}
+		if prior := rentalIDs[ref.Source]; prior != "" && prior != ref.ID {
+			return nil, true
+		}
+		rentalIDs[ref.Source] = ref.ID
+	}
 	for _, ref := range refs {
 		if !hotelDetailSupported(ref) {
 			continue
+		}
+		if id := rentalIDs[ref.Source]; id != "" && ref.ID == "" {
+			ref.ID = id
+			if hotels.RentalListingKey(ref) == "" {
+				return nil, true
+			}
 		}
 		group, id := propertyTarget(ref)
 		if i, ok := seen[group]; ok {
@@ -191,6 +228,18 @@ func (s *Server) handleGetDetails(ctx context.Context, args map[string]any, _ El
 			return nil, nil, fmt.Errorf("pass source_ref or source_refs, not both")
 		}
 		raw = []any{v}
+	}
+	_, compare := args["compare_url"]
+	_, policy := args["rate_plan_id"]
+	if compare {
+		if raw != nil || id != "" || policy {
+			return nil, nil, fmt.Errorf("use compare_url with trip parameters only")
+		}
+		link := strings.TrimSpace(argString(args, "compare_url"))
+		if !travelmcp.PriceWinComparisonURL(link) {
+			return nil, nil, fmt.Errorf("compare_url must be an HTTPS hotel link from Booking.com, Agoda, Traveloka, Trip.com, Hotels.com or Airbnb")
+		}
+		raw = []models.SourceRef{{Source: "pricewin", Namespace: "compare_link", URL: link}}
 	}
 	if id != "" {
 		if raw != nil || args["detail_params"] != nil {
@@ -234,6 +283,12 @@ func (s *Server) handleGetDetails(ctx context.Context, args map[string]any, _ El
 		}
 	}
 	category := sources.Category(firstNonEmpty(argString(params, "category"), "hotels"))
+	if (compare || policy) && category != sources.Hotels {
+		return nil, nil, fmt.Errorf("compare_url and rate_plan_id apply to hotels only")
+	}
+	if _, ok := params["rate_plan_id"]; ok {
+		return nil, nil, fmt.Errorf("pass rate_plan_id as a top-level argument")
+	}
 	switch category {
 	case sources.Hotels, sources.Flights, sources.Ground, sources.Cars:
 	default:
@@ -244,19 +299,37 @@ func (s *Server) handleGetDetails(ctx context.Context, args map[string]any, _ El
 		return nil, nil, err
 	}
 	if len(refs) == 0 && id == "" {
-		return nil, nil, fmt.Errorf("pass detail_id or a source_ref or source_refs from one search result")
+		return nil, nil, fmt.Errorf("pass detail_id, source_ref or source_refs from one search result, or compare_url")
 	}
 	selected := make([]models.SourceRef, 0, len(refs))
 	for _, r := range refs {
+		if r.Source == "pricewin" && r.Namespace == "compare_link" && !compare {
+			return nil, nil, fmt.Errorf("pass the link explicitly as compare_url to compare prices")
+		}
+		if policy && !priceWinOpenTravel(r) {
+			continue
+		}
 		if sources.Selected(ctx, r.Source) {
 			selected = append(selected, r)
 		}
+	}
+	if policy {
+		rate := strings.TrimSpace(argString(args, "rate_plan_id"))
+		if rate == "" || len(selected) == 0 {
+			return nil, nil, fmt.Errorf("rate_plan_id requires a nonempty ratePlanId and the corresponding PriceWin OpenTravel property")
+		}
+		params["rate_plan_id"] = rate
 	}
 	if len(selected) == 0 && len(sources.From(ctx)) > 0 {
 		return nil, nil, fmt.Errorf("no source reference on the result matches sources")
 	}
 	body["source_refs"] = selected
 	body["detail_params"] = params
+	if policy {
+		trip := maps.Clone(params)
+		delete(trip, "rate_plan_id")
+		body["detail_params"] = trip
+	}
 	if category != sources.Hotels {
 		return detailReply(body, "unsupported", "This transport source has no verified single-result lookup. Any search_snapshot is the original result. No fare was rechecked.", nil)
 	}

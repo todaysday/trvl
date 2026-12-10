@@ -74,6 +74,7 @@ func providersListOutputSchema() map[string]any {
 		"type":     "object",
 		"required": []string{"sources", "note"},
 		"properties": map[string]any{
+			"monthly_sources": schemaStringArrayDesc("In-scope native rental providers for the requested dates. Pass a nonempty list as sources. No city, inventory or minimum-stay checks are made here."),
 			"sources": schemaArray(map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -86,7 +87,9 @@ func providersListOutputSchema() map[string]any {
 					"sellers_complete":     schemaBoolDesc("Whether the adapter's entire static set of labels is known."),
 					"seller_parameter":     schemaStringDesc("Optional upstream site filter supported by this channel."),
 					"modes":                schemaStringArray(), "minimum_stay": schemaString(), "search_min_nights": schemaInt(),
-					"rental_check_out": schemaString(), "date_eligible": schemaBool(), "max_rooms": schemaInt(), "children_input": schemaString(),
+					"monthly_mode":          schemaStringDesc("monthly_only or mixed (also returns nightly rates)."),
+					"monthly_date_eligible": schemaBoolDesc("Whether monthly rents are included for this date range. Nightly rates remain eligible on mixed sources."),
+					"rental_check_out":      schemaString(), "date_eligible": schemaBool(), "max_rooms": schemaInt(), "children_input": schemaString(),
 				},
 			}),
 			"note": schemaString(),
@@ -100,10 +103,17 @@ func providersListReply(entries []catalogEntry) ([]ContentBlock, any, error) {
 		note += fmt.Sprintf(" For example, use sources=[%q] with %s.", entries[0].ID, entries[0].SearchTools[0])
 	}
 	note += " Seller labels may identify agencies, marketplaces or operators. Only full lists cover the published set. Read observed_sellers in the search response for actual labels by source. Configuration does not verify availability. Use list_providers for optional provider extensions."
-	if slices.ContainsFunc(entries, func(e catalogEntry) bool { return e.SearchMinNights > 0 }) {
-		note += " A later rental_check_out assumes paying for a full month. Check each listing's minimum stay."
-	}
 	result := map[string]any{"sources": entries, "note": note}
+	if slices.ContainsFunc(entries, func(e catalogEntry) bool { return e.MonthlyMode != "" }) {
+		ids := []string{}
+		for _, e := range entries {
+			if e.MonthlyMode != "" && (e.MonthlyEligible == nil || *e.MonthlyEligible) {
+				ids = append(ids, e.ID)
+			}
+		}
+		note += " From 22 nights pass nonempty monthly_sources as sources to search_accommodations and read monthly_alternatives. Mixed sources may also have nightly offers. A later rental_check_out assumes paying for a full month. Check each listing's minimum stay and availability."
+		result["monthly_sources"], result["note"] = ids, note
+	}
 	// Preserve every channel. Only the duplicate JSON text may be removed
 	// by the common reply budget when the full catalogue grows.
 	return fitReply(entries, func(rows []catalogEntry) ([]catalogEntry, bool) {

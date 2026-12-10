@@ -37,6 +37,9 @@ type HotelSourceDetails struct {
 	Description string   `json:"description,omitempty"`
 	ImageURLs   []string `json:"image_urls,omitempty"`
 	Amenities   []string `json:"amenities,omitempty"`
+	// Relaxed filters are provider signals, never proof of a listed amenity.
+	RelaxedAmenities   []string `json:"relaxed_amenities,omitempty"`
+	AmenityMatchStatus string   `json:"amenity_match_status,omitempty"`
 	// Details preserves an original structured detail response when the
 	// source exposes additional fields outside the shared typed model.
 	Details json.RawMessage `json:"details,omitempty"`

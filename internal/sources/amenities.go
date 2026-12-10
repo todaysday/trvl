@@ -45,7 +45,7 @@ func CanonicalAmenity(name string) string {
 
 // Search keys are independent of amenity IDs returned on a property page.
 var amenityCodes = map[string]map[string]string{
-	"openbnb": identityCodes("wifi kitchen washer dryer air_conditioning heating dedicated_workspace tv hair_dryer iron pool hot_tub free_parking ev_charger crib king_bed gym bbq_grill breakfast indoor_fireplace self_check_in smoking_allowed smoke_alarm carbon_monoxide_alarm waterfront step_free_access wide_guest_entrance disabled_parking step_free_bedroom wide_bedroom_entrance step_free_bathroom wide_bathroom_entrance ceiling_or_mobile_hoist shower_grab_bar toilet_grab_bar step_free_shower shower_or_bath_chair"),
+	"openbnb": identityCodes(openBNBAmenities),
 	"ghotels": {
 		"parking": "PARKING", "indoor_pool": "INDOOR_POOL", "outdoor_pool": "OUTDOOR_POOL", "pool": "POOL",
 		"gym": "GYM", "restaurant": "RESTAURANT", "breakfast": "BREAKFAST", "spa": "SPA", "beach_access": "BEACH_ACCESS",
@@ -69,9 +69,9 @@ var amenityCodes = map[string]map[string]string{
 	},
 }
 
-func identityCodes(names string) map[string]string {
-	codes := map[string]string{}
-	for _, key := range strings.Fields(names) {
+func identityCodes(filters map[string]AmenityFilter) map[string]string {
+	codes := make(map[string]string, len(filters))
+	for key := range filters {
 		codes[key] = key
 	}
 	return codes

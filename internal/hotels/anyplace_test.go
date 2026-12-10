@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // loadAnyplaceCityFixture reads the saved Anyplace _next/data listings payload.
@@ -217,8 +218,7 @@ func TestResolveAnyplaceBuildID(t *testing.T) {
 	}
 }
 
-// TestSearchAnyplaceEndToEnd wires resolve + fetch against a mock server,
-// exercising the full SearchAnyplace pipeline deterministically.
+// Exercise the explicit legacy endpoint against the original fixtures.
 func TestSearchAnyplaceEndToEnd(t *testing.T) {
 	html, err := os.ReadFile("testdata/anyplace_resolve_lisbon.html")
 	if err != nil {
@@ -246,7 +246,7 @@ func TestSearchAnyplaceEndToEnd(t *testing.T) {
 	origURL, origEnabled := anyplaceBaseURL, anyplaceEnabled
 	anyplaceBaseURL = srv.URL
 	anyplaceEnabled = true
-	t.Setenv("ANYPLACE_BUILD_ID", "") // force dynamic resolve through the mock
+	t.Setenv("ANYPLACE_BUILD_ID", "AbC123dEf456")
 	defer func() { anyplaceBaseURL, anyplaceEnabled = origURL, origEnabled }()
 
 	hotels, err := SearchAnyplace(context.Background(), "Lisbon, Portugal", HotelSearchOptions{Currency: "USD"})
@@ -268,20 +268,7 @@ func TestSearchAnyplaceEndToEnd(t *testing.T) {
 	}
 }
 
-// TestSearchAnyplaceLiveIntegration probes the real Anyplace endpoints. Opt-in
-// only: gated behind TRVL_TEST_LIVE_INTEGRATIONS=1 and skipped by -short.
-//
-// Anyplace is DEPRECATED / off by default (see anyplaceEnabled, 2026-06-20):
-// the site moved to client-side rendering and the former SSR / _next/data city
-// routes now 308-redirect to the homepage shell. The shipped contract — parser
-// correctness against fixtures and the honest-skip (disabled -> nil,nil) path —
-// is covered deterministically by TestSearchAnyplaceEndToEnd. This live test is
-// therefore a *resurrection probe*: it force-enables the provider and reports
-// whether a stable data path has returned. A live transport/endpoint failure
-// (the current, expected reality) is an honest Skip, not a test failure —
-// mirroring the easyJet AKAMAI_BLOCK precedent. The test only FAILS if the live
-// call succeeds yet yields zero listings, which would be a genuine parser
-// regression worth surfacing.
+// TestSearchAnyplaceLiveIntegration reads the public, undated city pages.
 func TestSearchAnyplaceLiveIntegration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping live integration in -short mode")
@@ -293,15 +280,22 @@ func TestSearchAnyplaceLiveIntegration(t *testing.T) {
 	anyplaceEnabled = true
 	defer func() { anyplaceEnabled = origEnabled }()
 
-	hotels, err := SearchAnyplace(context.Background(), "Lisbon", HotelSearchOptions{Currency: "USD"})
-	if err != nil {
-		// Expected while Anyplace remains deprecated (dead SSR/_next/data path).
-		// Honest skip: signals "upstream still down", not a code defect.
-		t.Skipf("anyplace live endpoint still unavailable (provider remains deprecated): %v", err)
+	t.Setenv("ANYPLACE_BUILD_ID", "")
+	start := time.Date(time.Now().Year()+1, time.March, 1, 0, 0, 0, 0, time.UTC)
+	for _, location := range []string{"New York", "San Francisco"} {
+		t.Run(location, func(t *testing.T) {
+			coverage := &hotelPageCoverage{}
+			rows, err := SearchAnyplace(t.Context(), location, HotelSearchOptions{
+				CheckIn: start.Format(time.DateOnly), CheckOut: start.AddDate(0, 1, 0).Format(time.DateOnly),
+				Currency: "USD", Guests: 2, pageCoverage: coverage,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) == 0 {
+				t.Fatal("live call succeeded but returned zero apartments")
+			}
+			t.Logf("%s returned %d listings, coverage=%q", location, len(rows), coverage.reason)
+		})
 	}
-	if len(hotels) == 0 {
-		t.Fatal("live call succeeded but returned zero hotels (parser regression)")
-	}
-	t.Logf("live Anyplace returned %d listings; first: %s @ %.0f %s — endpoint resurrected, candidate to re-enable",
-		len(hotels), hotels[0].Name, hotels[0].Price, hotels[0].Currency)
 }

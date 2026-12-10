@@ -268,8 +268,11 @@ type algoliaResponse struct {
 }
 
 type algoliaResult struct {
-	Hits   []algoliaHit `json:"hits"`
-	NbHits int          `json:"nbHits"`
+	Hits        []algoliaHit `json:"hits"`
+	NbHits      int          `json:"nbHits"`
+	NbPages     int          `json:"nbPages"`
+	Page        *int         `json:"page"` // omitted by some responses, 0 is the first page
+	HitsPerPage int          `json:"hitsPerPage"`
 }
 
 type algoliaGeoloc struct {
@@ -359,25 +362,22 @@ func buildAlgoliaParams(city string, hitsPerPage, page int, minPrice, maxPrice f
 	v.Set("hitsPerPage", strconv.Itoa(hitsPerPage))
 	v.Set("page", strconv.Itoa(page))
 	if city != "" {
-		v.Set("facetFilters", fmt.Sprintf(`[["city:%s"]]`, city))
+		facet, _ := json.Marshal([][]string{{"city:" + city}})
+		v.Set("facetFilters", string(facet))
 	}
 	var nums []string
 	if minPrice > 0 {
 		nums = append(nums, fmt.Sprintf("priceEUR>=%d", int(minPrice)))
+	} else {
+		// mapHAHit cannot use unpriced listings. Exclude them before the
+		// ascending-price index can fill the first page with zero rents.
+		nums = append(nums, "priceEUR>0")
 	}
 	if maxPrice > 0 {
 		nums = append(nums, fmt.Sprintf("priceEUR<=%d", int(maxPrice)))
 	}
-	if len(nums) > 0 {
-		// Build the JSON array literally rather than via json.Marshal, which
-		// HTML-escapes '>' and '<' to >/<. Algolia accepts both, but
-		// the literal form matches the documented contract and is human-legible.
-		quoted := make([]string, len(nums))
-		for i, n := range nums {
-			quoted[i] = `"` + n + `"`
-		}
-		v.Set("numericFilters", "["+strings.Join(quoted, ",")+"]")
-	}
+	// These expressions contain only numeric literals and comparison signs.
+	v.Set("numericFilters", `["`+strings.Join(nums, `","`)+`"]`)
 	return v.Encode()
 }
 
@@ -466,16 +466,14 @@ func SearchHousingAnywhere(ctx context.Context, location string, opts HotelSearc
 	if !housinganywhereEnabled {
 		return nil, nil
 	}
-	if strings.TrimSpace(location) == "" {
+	city, country := haDestinationFromLocation(location)
+	if city == "" {
 		return nil, fmt.Errorf("housinganywhere: location is required")
 	}
 
-	city, country := haDestinationFromLocation(location)
 	index := haIndexForSort(opts.Sort)
-	hitsPerPage := 20
-	// No price bounds: priceEUR is a monthly rent and opts.Min/MaxPrice are per
-	// night; the shared filter compares the rent per night (#802).
-	params := buildAlgoliaParams(city, hitsPerPage, 0, 0, 0)
+	// Never apply per-night user bounds to a monthly rent (#802).
+	params := buildAlgoliaParams(city, haHitsPerPage, 0, 0, 0)
 
 	res, err := haSearchOnce(ctx, index, params)
 	if err != nil {
@@ -490,21 +488,92 @@ func SearchHousingAnywhere(ctx context.Context, location string, opts HotelSearc
 		}
 	}
 
-	currency := strings.TrimSpace(opts.Currency)
-	if res.NbHits > len(res.Hits) || (res.NbHits == 0 && len(res.Hits) >= hitsPerPage) {
-		opts.markLimited("page_limit")
-	}
-	results := make([]models.HotelResult, 0, len(res.Hits))
-	for _, h := range res.Hits {
-		if !haHitMatchesRequestedDestination(h.City, h.Country, city, country) {
-			continue
-		}
-		if mapped, ok := mapHAHit(h, currency); ok {
-			results = append(results, mapped)
-		}
-	}
+	results := haCollectPages(city, country, opts, res, func(page int) (*algoliaResult, error) {
+		return haSearchOnce(ctx, index, buildAlgoliaParams(city, haHitsPerPage, page, 0, 0))
+	})
 	slog.Debug("housinganywhere results", "location", location, "count", len(results), "nbHits", res.NbHits)
 	return results, nil
+}
+
+const haHitsPerPage = 20
+
+// Count raw hits to decide whether a next page exists. A whole page can be
+// discarded by the exact destination or price checks. Stop at one page unless
+// the caller explicitly requested more, and keep prior results on a late error.
+func haCollectPages(city, country string, opts HotelSearchOptions, res *algoliaResult, next func(int) (*algoliaResult, error)) []models.HotelResult {
+	limit := min(max(opts.MaxPages, 1), maxPages)
+	seen := make(map[string]bool)
+	var results []models.HotelResult
+	fetched, distinct := 0, 0
+	for page := 0; ; page++ {
+		if res.Page != nil && *res.Page != page {
+			opts.markLimited("page_mismatch")
+			break
+		}
+		fetched += len(res.Hits)
+		repeat := page > 0 && len(res.Hits) > 0
+		for _, h := range res.Hits {
+			key := h.ObjectID
+			if key == "" {
+				key = h.Path
+			}
+			if key != "" && seen[key] {
+				continue
+			}
+			repeat = false
+			if key != "" {
+				seen[key] = true
+			}
+			// Overlapping pages can exhaust the raw hit count before we
+			// see every listing. Count distinct hits before local filters.
+			distinct++
+			if !haHitMatchesRequestedDestination(h.City, h.Country, city, country) {
+				continue
+			}
+			if mapped, ok := mapHAHit(h, opts.Currency); ok {
+				results = append(results, mapped)
+			}
+		}
+		if repeat {
+			opts.markLimited("repeated_page")
+			break
+		}
+		if res.NbPages > 0 && page+1 >= res.NbPages {
+			if distinct < res.NbHits {
+				opts.markLimited("page_limit")
+			}
+			break
+		}
+		if res.NbPages == 0 && fetched >= res.NbHits {
+			size := res.HitsPerPage
+			if size <= 0 {
+				size = haHitsPerPage
+			}
+			if distinct < res.NbHits || res.NbHits == 0 && len(res.Hits) >= size {
+				opts.markLimited("page_limit")
+			}
+			break
+		}
+		if page+1 >= limit || len(res.Hits) == 0 {
+			opts.markLimited("page_limit")
+			break
+		}
+		var err error
+		res, err = next(page + 1)
+		if err != nil || res == nil {
+			opts.markLimited("page_failed")
+			break
+		}
+	}
+	// A replica can return ties or overlapping pages. Re-rank all retained
+	// euro rents before the caller applies its display limit.
+	switch haIndexForSort(opts.Sort) {
+	case "production_listings_price_low_to_high":
+		sortHotels(results, "price", 0, 0)
+	case "production_listings_price_high_to_low":
+		sortHotels(results, "expensive", 0, 0)
+	}
+	return results
 }
 
 // haSearchOnce harvests creds (cached) and runs a single Algolia query.

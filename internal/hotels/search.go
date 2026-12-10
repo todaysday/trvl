@@ -5,7 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"strings"
+	"slices"
 	"sync"
 	"time"
 
@@ -180,6 +180,15 @@ type HotelSearchOptions struct {
 	MealPlan       bool   // breakfast/meal included (Booking nflt=mealplan)
 	IncludeSoldOut bool   // include sold-out properties (Booking nflt=oos)
 
+	// OpenBNB filters. Nil means omitted, including when a supplied map
+	// coordinate or maximum quoted price is exactly zero.
+	PlaceID, Cursor, SortOrder                                 string
+	NELat, NELng, SWLat, SWLng, MaxTotalPrice                  *float64
+	HostLanguages                                              []string
+	GuestFavorite, Luxe, PrivateBathroom, DiscoverPartialStays bool
+	Infants, Pets, MinReviewCount, TargetResults               int
+	DateFlexibilityDays, MinPartialNights, MaxPartialSearches  int
+
 	// Need-level amenities that should survive into provider/detail searches.
 	MustHaveKitchen   bool
 	MustHaveWifi      bool
@@ -225,7 +234,7 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 	// Ask Google for the intended ranking before the page cap. Only an
 	// unranked, multi-page exploration benefits from diverse sort orders.
 	sortOrders := googleSortOrders
-	switch strings.ToLower(strings.TrimSpace(opts.Sort)) {
+	switch nativeHotelOrder(opts) {
 	case "price", "cheapest":
 		sortOrders = []string{"8"}
 	case "rating":
@@ -363,6 +372,7 @@ googleSearch:
 	// user-configured external providers. All auxiliary providers are non-fatal:
 	// failures log a warning and contribute zero results.
 	auxOpts := opts
+	auxOpts.Sort = nativeHotelOrder(opts)
 	auxTasks := make([]hotelAuxTask, 0, 14)
 
 	// addAux registers one auxiliary scraper under the shared circuit breaker.
@@ -553,7 +563,7 @@ googleSearch:
 				MinPrice:          opts.MinPrice,
 				MaxPrice:          opts.MaxPrice,
 				PropertyType:      opts.PropertyType,
-				Sort:              opts.Sort,
+				Sort:              nativeHotelOrder(opts),
 				Stars:             opts.Stars,
 				MinRating:         opts.MinRating,
 				Amenities:         opts.Amenities,
@@ -619,8 +629,12 @@ googleSearch:
 	auxTasks = append(auxTasks, bridgeTasks...)
 	auxOutcomes = append(auxOutcomes, (<-bridgeDone)...)
 	var externalResults []models.HotelResult
+	var searchMetadata *models.HotelSearchMetadata
 	for index, outcome := range auxOutcomes {
 		applyHotelAuxBreakerOutcome(auxTasks[index], outcome)
+		if outcome.metadata != nil {
+			searchMetadata = outcome.metadata
+		}
 		if len(outcome.results) > 0 {
 			rawBatches = append(rawBatches, outcome.results)
 			if auxTasks[index].id == "external" {
@@ -645,16 +659,9 @@ googleSearch:
 
 	hotels := models.MergeHotelResults(allBatches...)
 
-	// If Google's primary fetch failed AND no other provider returned anything,
-	// surface the Google error — there is genuinely nothing to show. Otherwise
-	// the search degrades gracefully to whatever providers did succeed.
-	if len(hotels) == 0 && googlePrimaryErr != nil {
-		statuses := coalesceProviderStatuses(providerStatuses)
-		return &models.HotelSearchResult{
-			Hotels: []models.HotelResult{}, ProviderStatuses: statuses,
-			Completeness: models.ComputeCompleteness(statuses),
-		}, googlePrimaryErr
-	}
+	// Decide this before stay filters, but preserve and filter any dated
+	// alternatives before returning the primary error.
+	noExactOnGoogleFailure := len(hotels) == 0 && googlePrimaryErr != nil
 
 	// Monthly rents are not nightly prices: every search leaves them out before
 	// the headline is picked, except the long-stay one (StayIncludeMonthly) and
@@ -673,7 +680,12 @@ googleSearch:
 	// even when no distance filter is active).
 	// A name lookup has its own town and radius checks. In particular,
 	// choosing among matches must not discard a sole exact-name match.
-	if len(hotels) > 0 && opts.CenterLat == 0 && opts.CenterLon == 0 && opts.Scope != SearchScopeProperty && opts.propertyQuery == "" {
+	explicitArea := len(opts.Sources) == 1 && opts.Sources[0] == "openbnb" && (opts.NELat != nil || opts.PlaceID != "") && opts.MaxDistanceKm == 0
+	geoRows := hotels
+	if len(geoRows) == 0 && searchMetadata != nil {
+		geoRows = searchMetadata.Alternatives
+	}
+	if !explicitArea && len(geoRows) > 0 && opts.CenterLat == 0 && opts.CenterLon == 0 && opts.Scope != SearchScopeProperty && opts.propertyQuery == "" {
 		lat, lon, err := ResolveLocation(ctx, location)
 		if err == nil {
 			opts.CenterLat = lat
@@ -683,11 +695,29 @@ googleSearch:
 			// Fallback: use the median of hotel coordinates as the center.
 			// This gives a reasonable approximation when the external geocoder
 			// is unavailable (rate-limited, network error, etc.).
-			if lat, lon, ok := medianHotelCoords(hotels); ok {
+			if lat, lon, ok := medianHotelCoords(geoRows); ok {
 				opts.CenterLat = lat
 				opts.CenterLon = lon
 			}
 		}
+	}
+
+	if searchMetadata != nil && len(searchMetadata.Alternatives) > 0 {
+		// The same local criteria apply, but these quotes keep their own
+		// dates, price units and provider order. Never deduplicate by listing.
+		alts, _ := filterHotelsCounted(slices.Clone(searchMetadata.Alternatives), opts)
+		for i := range alts {
+			alts[i].AdultsOnly = alts[i].AdultsOnly || models.IsAdultsOnly(alts[i].Name, alts[i].Description)
+		}
+		searchMetadata.Alternatives = alts
+	}
+	if noExactOnGoogleFailure {
+		statuses := coalesceProviderStatuses(providerStatuses)
+		return &models.HotelSearchResult{
+			Hotels: []models.HotelResult{}, ProviderStatuses: statuses,
+			SearchMetadata: searchMetadata,
+			Completeness:   models.ComputeCompleteness(statuses),
+		}, googlePrimaryErr
 	}
 
 	// Log pre-filter counts by source for debugging merge visibility.
@@ -716,7 +746,7 @@ googleSearch:
 	}
 
 	// Sort results.
-	sortHotels(hotels, opts.Sort, opts.CenterLat, opts.CenterLon)
+	sortHotelSearch(hotels, opts)
 
 	// Compute distance from city center for every hotel with coordinates.
 	// This is always useful context for the user, not just for filtering.
@@ -752,7 +782,7 @@ googleSearch:
 		annotateMonthlyRows(hotels, opts)
 		// A new verified price can cross a requested budget boundary.
 		hotels, _ = filterHotelsCounted(hotels, opts)
-		sortHotels(hotels, opts.Sort, opts.CenterLat, opts.CenterLon)
+		sortHotelSearch(hotels, opts)
 	}
 
 	for i := range hotels {
@@ -796,6 +826,7 @@ googleSearch:
 		MonthlyOmitted:   monthlyOmitted,
 		Hotels:           hotels,
 		ProviderStatuses: providerStatuses,
+		SearchMetadata:   searchMetadata,
 		Completeness:     models.ComputeCompleteness(providerStatuses),
 	}
 	return result, nil
@@ -809,6 +840,7 @@ func cloneHotelSearchResult(shared *models.HotelSearchResult) *models.HotelSearc
 	// callers. Trip planning and preference filters rewrite Count / Hotels and may
 	// mutate nested hotel slices, so each caller needs an independent deep copy.
 	cp := *shared
+	cp.SearchMetadata = shared.SearchMetadata.Clone()
 	if shared.Hotels != nil {
 		cp.Hotels = make([]models.HotelResult, len(shared.Hotels))
 		for i, hotel := range shared.Hotels {

@@ -18,6 +18,14 @@ import (
 )
 
 type HotelRequest struct {
+	// OpenBNB accepts zero coordinates and a literal zero total budget.
+	PlaceID, Cursor, SortOrder                                 string
+	NELat, NELng, SWLat, SWLng, MaxTotalPrice                  *float64
+	HostLanguages                                              []string
+	GuestFavorite, Luxe, PrivateBathroom, DiscoverPartialStays bool
+	Infants, Pets, MinReviewCount, TargetResults               int
+	DateFlexibilityDays, MinPartialNights, MaxPartialSearches  int
+
 	Superhost, InstantBook                                                                                           bool
 	RoomType                                                                                                         string
 	EcoCertified                                                                                                     bool
@@ -142,7 +150,14 @@ func providerStatus(source string, count int, err error) models.ProviderStatus {
 	return s
 }
 
-func SearchHotels(ctx context.Context, source string, req HotelRequest) (results []models.HotelResult, status models.ProviderStatus) {
+func SearchHotels(ctx context.Context, source string, req HotelRequest) ([]models.HotelResult, models.ProviderStatus) {
+	rows, status, _ := SearchHotelsWithMetadata(ctx, source, req)
+	return rows, status
+}
+
+// SearchHotelsWithMetadata keeps coverage and other-date quotes separate
+// from the rows eligible for comparison on the requested dates.
+func SearchHotelsWithMetadata(ctx context.Context, source string, req HotelRequest) (results []models.HotelResult, status models.ProviderStatus, metadata *models.HotelSearchMetadata) {
 	defer recordSourceHealth(source, "hotels", time.Now(), &status)
 	if req.Adults < 1 {
 		req.Adults = 2
@@ -155,23 +170,23 @@ func SearchHotels(ctx context.Context, source string, req HotelRequest) (results
 	}
 	if source == "hotelscombined" {
 		if _, err := sourceConfig(source); err != nil {
-			return nil, providerStatus(source, 0, err)
+			return nil, providerStatus(source, 0, err), nil
 		}
 		rows, err := searchHotelsCombined(ctx, req)
-		return rows, providerStatus(source, len(rows), err)
+		return rows, providerStatus(source, len(rows), err), nil
 	}
 	if req.Rooms != 1 && (source == "openbnb" || source == "ghotels") {
-		return nil, providerStatus(source, 0, fmt.Errorf("%w: source cannot price multiple rooms", ErrUnsupported))
+		return nil, providerStatus(source, 0, fmt.Errorf("%w: source cannot price multiple rooms", ErrUnsupported)), nil
 	}
 	ctx, client, close, err := connect(ctx, source)
 	if err != nil {
-		return nil, providerStatus(source, 0, err)
+		return nil, providerStatus(source, 0, err), nil
 	}
 	defer close()
 	var hotels []models.HotelResult
 	switch source {
 	case "openbnb":
-		hotels, err = searchOpenBNB(ctx, client, req)
+		hotels, metadata, err = searchOpenBNB(ctx, client, req)
 	case "ghotels":
 		hotels, err = searchGHotels(ctx, client, req)
 	case "pricewin":
@@ -179,7 +194,11 @@ func SearchHotels(ctx context.Context, source string, req HotelRequest) (results
 	default:
 		err = ErrUnsupported
 	}
-	return hotels, providerStatus(source, len(hotels), err)
+	status = providerStatus(source, len(hotels), err)
+	if err != nil && metadata != nil && len(metadata.Alternatives) > 0 {
+		status.Status = models.StatusPartial
+	}
+	return hotels, status, metadata
 }
 
 func SearchFlights(ctx context.Context, source string, req FlightRequest) (results []models.FlightResult, status models.ProviderStatus) {

@@ -173,6 +173,12 @@ operation concerns optional extensions. Existing clients can still send
 the core tool list and `all_tools_list`.
 
 Pass both dates to `providers_list` to check monthly eligibility.
+For a rental-only search copy a **nonempty** `monthly_sources` array to
+`sources`. An empty list means there are no eligible monthly providers in
+the selected scope. Sending an empty `sources` array can instead activate
+the default search. Each entry shows `monthly_mode` and, with dates,
+`monthly_date_eligible`. Flatio also supports nightly listings, so
+`monthly_mode: "mixed"` keeps it available for shorter searches.
 
 ```json
 {
@@ -253,11 +259,59 @@ seller confirms it. Check `unverified_amenities`, room-level evidence and
 each rate's own terms. Generic breakfast availability and breakfast included
 in the price are separate criteria.
 
+## OpenBNB dates and search controls
+
+The MCP inputs mirror the [community branch of the Airbnb fork](https://github.com/todaysday/mcp-server-airbnb/tree/fae6bfd60d65b534cce1be4119799908f3206363).
+Use `search_hotels` for discovery or `search_accommodations` for room offers.
+The following request explores up to two additional windows if moving is possible.
+
+```json
+{
+  "location": "Lisbon",
+  "check_in": "2027-03-01",
+  "check_out": "2027-03-23",
+  "sources": ["openbnb"],
+  "guests": 2,
+  "amenities": "wifi,kitchen",
+  "min_review_count": 5,
+  "date_flexibility_days": 2,
+  "discover_partial_stays": true,
+  "min_partial_nights": 17,
+  "max_partial_searches": 2,
+  "sort": "nights_covered",
+  "sort_order": "desc",
+  "target_results": 10,
+  "max_pages": 1
+}
+```
+
+- Treat `date_alternatives` as a separate list even when the main list is empty.
+  Check `check_in`, `check_out`, `covered_requested_nights` and `total_price`
+  on each row. A price covers that row's dates. To inspect the stay use its
+  `detail_id`, or its own `source_refs` **and its own** `detail_params`.
+  Check `date_alternatives_omitted` for rows outside the reply budget.
+- Review `openbnb.partial_stay_discovery` for the windows actually attempted.
+  Inspect `openbnb.auto_pagination` and `openbnb.sorting` before reporting coverage.
+  Sorts apply to retrieved rows. For an ordinary next page use `openbnb.next_cursor`
+  as `cursor` with only `sources: ["openbnb"]`. Omit partial discovery and its
+  options on continuation. An explicit cursor alone fetches a single page.
+- For map searches pass `place_id` or all four of `ne_lat`, `ne_lng`, `sw_lat`,
+  `sw_lng` along with `location`. Use `host_languages`, `guest_favorite`, `luxe`
+  and `private_bathroom` as needed. Include `infants` and `pets` separately.
+- Inspect `list_amenities` for OpenBNB labels, explanations and usage.
+  Check `relaxed_amenities` and `amenity_match_status` on candidate rows,
+  date alternatives and the OpenBNB entry in a hotel's `source_details`.
+  A relaxed amenity requires a listing check.
+
 ## Dates, prices and result limits
 
 The seven monthly-only channels are `anyplace`, `wunderflats`,
 `housinganywhere`, `uniplaces`, `spotahome`, `landing` and `blueground`.
-These channels participate from **22 requested nights**. In `providers_list`,
+These channels participate from **22 requested nights**. Anyplace currently
+supports New York and San Francisco. Its first page lists base rents. USD
+is inferred from the verified US markets when a card lacks a currency.
+HousingAnywhere requests one page by default and accepts up to three with
+`max_pages`. A page limit or repeated page leaves partial coverage. In `providers_list`,
 `search_min_nights: 22` describes when discovery starts and
 `minimum_stay: "calendar_month"` describes the rental period. The paired dates
 set `date_eligible`. For a shorter stay that qualifies for comparison, the
@@ -418,6 +472,27 @@ information, house rules, policies and booking data when provided.
 HotelsCombined publishes its photo URLs in `details.photos[]`.
 No gallery or image file is written to the detail cache. A large result can
 carry `truncated`. Select one channel to give its details more space.
+
+### Check a rental listing
+
+Choose a row in `monthly_alternatives` or `hotels` and call `get_details`
+with its `detail_id` or its original references including the listing link.
+All seven monthly channels and Flatio can read a single property page.
+A successful response can include a description, photos, amenities, base
+rents or a minimum stay, depending on the page. Treat `availability_checked`
+and `stay_price_verified` as false. At Wunderflats, `listing_scope: "group"`
+marks shared information about several units. Verify the specific unit separately.
+A link without identifiable facts can yield `unsupported`.
+
+### Check PriceWin details
+
+For an OpenTravel reference, omit dates to request static hotel information.
+For the cancellation terms of a specific room, provide its `rate_plan_id`
+with the hotel's dated `detail_id` or the original OpenTravel reference
+and `check_in`. To compare a hotel link explicitly, pass `compare_url`,
+`check_in` and `check_out` to `get_details`. Check the dates, guests and
+currency in the response because link parameters can take precedence.
+All three operations are read-only.
 
 ### Review samples
 

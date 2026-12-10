@@ -18,6 +18,7 @@ type searchCapture struct {
 	server   *Server
 	category sources.Category
 	hotels   []models.HotelResult
+	openbnb  *models.HotelSearchMetadata
 	stay     map[string]any
 	evidence []any
 }
@@ -39,7 +40,7 @@ func searchCategory(name string) sources.Category {
 func searchSections(category sources.Category) []string {
 	switch category {
 	case sources.Hotels:
-		return []string{"hotels", "candidates", "offers", "monthly_alternatives", "rejected_offers"}
+		return []string{"hotels", "candidates", "offers", "monthly_alternatives", "date_alternatives", "rejected_offers"}
 	case sources.Flights:
 		return []string{"flights"}
 	case sources.Ground:
@@ -64,6 +65,9 @@ func withSearchMetadata(tool ToolDef) ToolDef {
 	tool.Description += " Open one result with get_details(detail_id). If the ID expires, use that row's source_refs and the response's detail_params."
 	props["detail_params"] = schemaObject()
 	props["detail_metadata_partial"] = schemaBoolDesc("Some optional links or seller names did not fit. Narrow the search for a smaller response.")
+	if cat == sources.Hotels && tool.Name != "search_hotel_by_name" {
+		openBNBOutputSchema(props)
+	}
 	for _, key := range searchSections(cat) {
 		section, _ := props[key].(map[string]any)
 		item, _ := section["items"].(map[string]any)
@@ -98,6 +102,12 @@ func captureHotels(ctx context.Context, req hotelSearchRequest, rows []models.Ho
 	c.stay = map[string]any{"check_in": req.CheckIn, "check_out": req.CheckOut, "adults": adults, "rooms": max(1, req.Options.Rooms), "category": "hotels"}
 	if len(req.Options.ChildrenAges) > 0 {
 		c.stay["children_ages"] = req.Options.ChildrenAges
+	}
+	if req.Options.Infants > 0 {
+		c.stay["infants"] = req.Options.Infants
+	}
+	if req.Options.Pets > 0 {
+		c.stay["pets"] = req.Options.Pets
 	}
 }
 
@@ -208,6 +218,16 @@ func (c *searchCapture) annotate(content []ContentBlock, structured any) ([]Cont
 		list, _ := body[key].([]any)
 		visible += len(list)
 	}
+	if c.openbnb != nil {
+		note := c.addOpenBNB(body, params, remaining-detailIDBytes*visible)
+		if note != "" && len(out) > 0 && out[0].Type == "text" && mirror != 0 {
+			out[0].Text += note
+		}
+		if alts, ok := body["date_alternatives"].([]any); ok {
+			visible += len(alts)
+		}
+		remaining = replyBudget - size() - 48
+	}
 	var rows []map[string]any
 	for _, key := range searchSections(c.category) {
 		list, _ := body[key].([]any)
@@ -243,7 +263,11 @@ func (c *searchCapture) annotate(content []ContentBlock, structured any) ([]Cont
 			if refs == nil {
 				refs = c.references(row)
 			}
-			entries[i] = map[string]any{"detail_params": params, "search_snapshot": searchSnapshot(row), "captured_at": now, "source_refs": refs}
+			detailParams := params
+			if actual, ok := row["detail_params"].(map[string]any); ok {
+				detailParams = actual
+			}
+			entries[i] = map[string]any{"detail_params": detailParams, "search_snapshot": searchSnapshot(row), "captured_at": now, "source_refs": refs}
 		}
 		for i, id := range c.server.saveDetails(entries) {
 			if id != "" {

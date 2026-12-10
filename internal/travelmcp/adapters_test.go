@@ -50,10 +50,11 @@ func TestOpenBNBPreservesPartialStayAndUnknownTaxes(t *testing.T) {
 		return map[string]any{"searchResults": []any{map[string]any{"id": "100", "name": "Condo 12A", "url": "https://www.airbnb.com/rooms/100", "rating": 4.8, "reviewCount": 12,
 			"pricing": map[string]any{"stayTotal": 100, "currency": "USD", "checkin": "2027-01-22", "checkout": "2027-01-24", "taxesIncluded": nil, "feesIncluded": true}, "availability": map[string]any{"matchType": "partial_stay"}}}}
 	}})
-	hotels, status := SearchHotels(context.Background(), "openbnb", hotelRequest())
-	if status.Status != models.StatusOK || len(hotels) != 1 {
+	hotels, status, meta := SearchHotelsWithMetadata(context.Background(), "openbnb", hotelRequest())
+	if status.Status != models.StatusOK || status.Results != 0 || len(hotels) != 0 || meta == nil || len(meta.Alternatives) != 1 {
 		t.Fatalf("%#v %#v", hotels, status)
 	}
+	hotels = meta.Alternatives
 	q := hotels[0].Sources[0]
 	if q.CheckIn == q.RequestedCheckIn || q.CheckOut == q.RequestedCheckOut || q.Availability != "partial_stay" || q.TaxesFeesIncluded != nil {
 		t.Fatalf("lost actual dates or fabricated tax fact: %#v", q)

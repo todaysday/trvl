@@ -21,6 +21,7 @@ func fitHotelDetailsReply(req hotelSearchRequest, result *models.HotelSearchResu
 			Count:            len(shown),
 			TotalAvailable:   result.Count,
 			Hotels:           shown,
+			searchMetadata:   result.SearchMetadata,
 			ProviderStatuses: result.ProviderStatuses,
 			Completeness:     result.Completeness,
 			Suggestions:      hotelSuggestions(result, req.Options),

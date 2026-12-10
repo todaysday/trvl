@@ -71,111 +71,26 @@ var googleSortOrders = []string{"", "3", "8"}
 // hotelSearchKey builds a singleflight dedup key from every option that can
 // affect fetched, enriched, or post-filtered hotel results.
 func hotelSearchKey(location string, opts HotelSearchOptions) string {
-	amenities := normalizedHotelSearchAmenities(opts.Amenities)
-	sort.Strings(amenities)
-	key := struct {
-		SourceConfig                string
-		PropertyQuery               string   `json:"property_query,omitempty"`
-		HotelsCombinedSites         []string `json:"hotelscombined_sites,omitempty"`
-		HotelsCombinedExcludedSites []string `json:"hotelscombined_excluded_sites,omitempty"`
-		HotelsCombinedTypes         []string `json:"hotelscombined_types,omitempty"`
-		HotelsCombinedStyles        []string `json:"hotelscombined_styles,omitempty"`
-		HotelsCombinedDeals         []string `json:"hotelscombined_deals,omitempty"`
-		Sources                     []string `json:"sources,omitempty"`
-		Location                    string   `json:"location"`
-		CheckIn                     string   `json:"check_in"`
-		CheckOut                    string   `json:"check_out"`
-		Guests                      int      `json:"guests"`
-		ChildrenAges                []int    `json:"children_ages,omitempty"`
-		Rooms                       int      `json:"rooms"`
-		Stars                       int      `json:"stars"`
-		Sort                        string   `json:"sort"`
-		Currency                    string   `json:"currency"`
-		MinPrice                    float64  `json:"min_price"`
-		MaxPrice                    float64  `json:"max_price"`
-		MinRating                   float64  `json:"min_rating"`
-		MaxDistanceKm               float64  `json:"max_distance_km"`
-		StayTerm                    StayTerm `json:"stay_term"`
-		Amenities                   []string `json:"amenities,omitempty"`
-		CenterLat                   float64  `json:"center_lat"`
-		CenterLon                   float64  `json:"center_lon"`
-		EnrichRooms                 bool
-		EnrichRoomsLimit            int
-		EnrichAmenities             bool   `json:"enrich_amenities"`
-		EnrichLimit                 int    `json:"enrich_limit"`
-		MaxPages                    int    `json:"max_pages"`
-		FreeCancellation            bool   `json:"free_cancellation"`
-		Refundable                  bool   `json:"refundable"`
-		PropertyType                string `json:"property_type"`
-		Brand                       string `json:"brand"`
-		EcoCertified                bool   `json:"eco_certified"`
-		MinBedrooms                 int    `json:"min_bedrooms"`
-		MinBathrooms                int    `json:"min_bathrooms"`
-		MinBeds                     int    `json:"min_beds"`
-		RoomType                    string `json:"room_type"`
-		Superhost                   bool   `json:"superhost"`
-		InstantBook                 bool   `json:"instant_book"`
-		MaxDistanceM                int    `json:"max_distance_m"`
-		Sustainable                 bool   `json:"sustainable"`
-		MealPlan                    bool   `json:"meal_plan"`
-		IncludeSoldOut              bool   `json:"include_sold_out"`
-		MustHaveKitchen             bool   `json:"must_have_kitchen"`
-		MustHaveWifi                bool   `json:"must_have_wifi"`
-		MustHaveWorkspace           bool   `json:"must_have_workspace"`
-		// An area search and a property search for the same text run
-		// different providers, so they must never share a result.
-		Scope HotelSearchScope `json:"scope"`
-	}{
-		SourceConfig:                sources.ConfigurationKey(),
-		PropertyQuery:               opts.propertyQuery,
-		HotelsCombinedSites:         opts.HotelsCombinedSites,
-		HotelsCombinedExcludedSites: opts.HotelsCombinedExcludedSites,
-		HotelsCombinedTypes:         opts.HotelsCombinedTypes,
-		HotelsCombinedStyles:        opts.HotelsCombinedStyles,
-		HotelsCombinedDeals:         opts.HotelsCombinedDeals,
-		Sources:                     opts.Sources,
-		Scope:                       opts.Scope,
-		Location:                    location,
-		CheckIn:                     opts.CheckIn,
-		CheckOut:                    opts.CheckOut,
-		Guests:                      opts.Guests,
-		ChildrenAges:                append([]int(nil), opts.ChildrenAges...),
-		Rooms:                       opts.Rooms,
-		Stars:                       opts.Stars,
-		Sort:                        opts.Sort,
-		Currency:                    strings.ToUpper(opts.Currency),
-		MinPrice:                    opts.MinPrice,
-		MaxPrice:                    opts.MaxPrice,
-		MinRating:                   opts.MinRating,
-		MaxDistanceKm:               opts.MaxDistanceKm,
-		StayTerm:                    opts.StayTerm,
-		Amenities:                   amenities,
-		CenterLat:                   opts.CenterLat,
-		CenterLon:                   opts.CenterLon,
-		EnrichRooms:                 opts.EnrichRooms,
-		EnrichRoomsLimit:            opts.EnrichRoomsLimit,
-		EnrichAmenities:             opts.EnrichAmenities,
-		EnrichLimit:                 opts.EnrichLimit,
-		MaxPages:                    hotelPageLimit(opts.MaxPages),
-		FreeCancellation:            opts.FreeCancellation,
-		Refundable:                  opts.RefundableRequired,
-		PropertyType:                opts.PropertyType,
-		Brand:                       strings.ToLower(strings.TrimSpace(opts.Brand)),
-		EcoCertified:                opts.EcoCertified,
-		MinBedrooms:                 opts.MinBedrooms,
-		MinBathrooms:                opts.MinBathrooms,
-		MinBeds:                     opts.MinBeds,
-		RoomType:                    opts.RoomType,
-		Superhost:                   opts.Superhost,
-		InstantBook:                 opts.InstantBook,
-		MaxDistanceM:                opts.MaxDistanceM,
-		Sustainable:                 opts.Sustainable,
-		MealPlan:                    opts.MealPlan,
-		IncludeSoldOut:              opts.IncludeSoldOut,
-		MustHaveKitchen:             opts.MustHaveKitchen,
-		MustHaveWifi:                opts.MustHaveWifi,
-		MustHaveWorkspace:           opts.MustHaveWorkspace,
+	// Marshal a normalized copy so new exported filters automatically take part
+	// in both singleflight and per-request cache keys. Private query state needs
+	// an explicit field. The private page coverage sink is output-only.
+	opts.Amenities = normalizedHotelSearchAmenities(opts.Amenities)
+	sort.Strings(opts.Amenities)
+	opts.Brand = strings.ToLower(strings.TrimSpace(opts.Brand))
+	opts.Currency = strings.ToUpper(opts.Currency)
+	config := sources.ConfigurationKey()
+	// The native cap of three is unsafe for OpenBNB (up to five) and
+	// PriceWin (up to twenty). HousingAnywhere defaults to a single page.
+	bridge := (len(opts.Sources) > 0 || config != "none") &&
+		(sources.Allows(opts.Sources, "openbnb") || sources.Allows(opts.Sources, "pricewin"))
+	monthlyDefault := opts.MaxPages <= 0 && sources.Allows(opts.Sources, "housinganywhere") && allowsMonthly(opts)
+	if !bridge && !monthlyDefault {
+		opts.MaxPages = hotelPageLimit(opts.MaxPages)
 	}
+	key := struct {
+		SourceConfig, Location, PropertyQuery string
+		Options                               HotelSearchOptions
+	}{config, location, opts.propertyQuery, opts}
 	data, err := json.Marshal(key)
 	if err != nil {
 		return fmt.Sprintf("hotel|%s|%s|%s|%s|%d|%s|stay=%d", location, opts.propertyQuery, opts.CheckIn, opts.CheckOut, opts.Guests, opts.Currency, opts.StayTerm)

@@ -105,11 +105,11 @@ func buildHotelSearchRequest(args map[string]any) (hotelSearchRequest, error) {
 
 	order := strings.ToLower(strings.TrimSpace(argString(args, "sort")))
 	switch order {
-	case "", "price", "expensive", "rating", "distance", "stars", "recommended":
+	case "", "price", "expensive", "rating", "distance", "stars", "recommended", "nightly_price", "total_price", "review_count", "nights_covered":
 	case "cheapest":
 		order = "price"
 	default:
-		return hotelSearchRequest{}, fmt.Errorf("unsupported hotel sort %q (choose price, expensive, rating, distance, stars, or recommended)", order)
+		return hotelSearchRequest{}, fmt.Errorf("unsupported hotel sort %q (choose price, expensive, rating, distance, stars, recommended, nightly_price, total_price, review_count, or nights_covered)", order)
 	}
 
 	// Parse amenities filter: comma-separated or JSON array, trimmed, lowercased.
@@ -185,6 +185,10 @@ func buildHotelSearchRequest(args map[string]any) (hotelSearchRequest, error) {
 		MustHaveKitchen:             argBool(args, "must_have_kitchen", false),
 		MustHaveWifi:                argBool(args, "must_have_wifi", false),
 		MustHaveWorkspace:           argBool(args, "must_have_workspace", false),
+	}
+
+	if err := applyOpenBNBSearchOptions(args, &opts); err != nil {
+		return hotelSearchRequest{}, err
 	}
 
 	// Apply user preferences when MCP caller hasn't set these explicitly.
@@ -269,8 +273,8 @@ func runHotelSearch(ctx context.Context, req hotelSearchRequest) (*models.HotelS
 	// surface adults-only properties. Same applicator the CLI uses, so the two
 	// surfaces cannot drift. hidden count is ignored here — the structured Count
 	// already reflects the exclusion.
-	hotels.ApplySharedHotelPolicy(result, len(req.Options.ChildrenAges) > 0)
-
+	hotels.ApplySharedHotelPolicy(result, len(req.Options.ChildrenAges) > 0 || req.Options.Infants > 0)
+	captureOpenBNB(ctx, req, result.SearchMetadata)
 	return result, nil
 }
 

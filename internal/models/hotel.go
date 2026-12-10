@@ -83,6 +83,8 @@ type PriceSource struct {
 	RequestedCheckOut   string           `json:"requested_check_out,omitempty"`
 	Adults              *int             `json:"adults,omitempty"`
 	ChildrenAges        []int            `json:"children_ages,omitempty"`
+	Infants             int              `json:"infants,omitempty"`
+	Pets                int              `json:"pets,omitempty"`
 	Rooms               *int             `json:"rooms,omitempty"`
 	Passengers          *int             `json:"passengers,omitempty"`
 	PassengerPrices     []PassengerPrice `json:"passenger_prices,omitempty"`
@@ -109,6 +111,11 @@ type PriceSource struct {
 	Amenities           []string         `json:"amenities,omitempty"`
 	SeatsLeft           *int             `json:"seats_left,omitempty"`
 	Confidence          *Confidence      `json:"confidence,omitempty"`
+
+	// An alternative stay can cover zero requested nights. Keep that
+	// distinct from a provider that supplied no coverage information.
+	CoveredRequestedNights *int   `json:"covered_requested_nights,omitempty"`
+	AvailabilityLabel      string `json:"availability_label,omitempty"`
 }
 
 // Room represents a single bookable room type at a property.
@@ -257,8 +264,19 @@ type ProviderStatus struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// HotelSearchMetadata travels with the provider even when there were no
+// matching hotels. Quotes on other dates must bypass full-stay ranking and dedup.
+type HotelSearchMetadata struct {
+	Metadata     map[string]any
+	Alternatives []HotelResult
+}
+
 // HotelSearchResult is the top-level response for a hotel search.
 type HotelSearchResult struct {
+	// Render the provider's search coverage and alternatives separately,
+	// never inside generic provider health reports.
+	SearchMetadata *HotelSearchMetadata `json:"-"`
+
 	Success          bool             `json:"success"`
 	Count            int              `json:"count"`
 	TotalAvailable   int              `json:"total_available,omitempty"`

@@ -20,9 +20,9 @@ import (
 // describe. No searches, probes or external tools are needed for discovery.
 func (s *Server) registerCatalogTools() {
 	for name, description := range map[string]string{
-		"providers_list": "List search providers and sellers for hotels, flights, ground transport and cars. Use one provider ID in sources to restrict a search. Read observed_sellers in the search response for sellers actually found by each source. Use list_providers for optional provider extensions.",
+		"providers_list": "List providers and sellers for hotels, flights, ground transport and cars. Pass hotel dates for monthly_sources usable in sources. Read observed_sellers for actual sellers. Use list_providers for optional extensions.",
 		"list_filters":   "List shared search parameters and which filters each source supports before local evaluation.",
-		"list_amenities": "List normalized accommodation filters and the sources that can apply each during search.",
+		"list_amenities": "List accommodation amenities by provider, including OpenBNB labels, descriptions and usage.",
 	} {
 		props := map[string]Property{
 			"category": {Type: "string", Description: "hotels, flights, ground or cars. Omit for all categories in providers_list. Filters default to hotels."},
@@ -63,6 +63,8 @@ type catalogEntry struct {
 	SellerParameter string           `json:"seller_parameter,omitempty"`
 	Modes           []string         `json:"modes,omitempty"`
 	SearchMinNights int              `json:"search_min_nights,omitempty"`
+	MonthlyMode     string           `json:"monthly_mode,omitempty"`
+	MonthlyEligible *bool            `json:"monthly_date_eligible,omitempty"`
 	RentalCheckOut  string           `json:"rental_check_out,omitempty"`
 	Minimum         string           `json:"minimum_stay,omitempty"`
 	Eligible        *bool            `json:"date_eligible,omitempty"`
@@ -147,13 +149,20 @@ func (s *Server) sourceCatalog(ctx context.Context, name string, args map[string
 						entry.MaxRooms, entry.ChildrenInput = 1, "count_only"
 					}
 				}
-				if c == sources.Hotels && hotels.MonthlyOnlyProvider(id) {
-					entry.Minimum = "calendar_month"
-					entry.SearchMinNights = hotels.MonthlySearchMinNights
+				if c == sources.Hotels && (hotels.MonthlyOnlyProvider(id) || id == "flatio") {
+					entry.MonthlyMode = "mixed"
+					if hotels.MonthlyOnlyProvider(id) {
+						entry.MonthlyMode = "monthly_only"
+						entry.Minimum = "calendar_month"
+						entry.SearchMinNights = hotels.MonthlySearchMinNights
+					}
 					if ci != "" {
 						ok := hotels.MonthlyStayEligible(ci, co)
-						entry.Eligible = &ok
-						entry.RentalCheckOut = hotels.MonthlyComparisonCheckOut(ci, co)
+						entry.MonthlyEligible = &ok
+						if entry.MonthlyMode == "monthly_only" {
+							entry.Eligible = &ok
+							entry.RentalCheckOut = hotels.MonthlyComparisonCheckOut(ci, co)
+						}
 					}
 				}
 				entries = append(entries, entry)
@@ -168,13 +177,17 @@ func (s *Server) sourceCatalog(ctx context.Context, name string, args map[string
 	case "list_amenities":
 		result["amenities"], result["by_source"] = byAmenity, perSource
 		note = "Use these names in amenities. Empty lists mean no verified search filter. A requested filter alone does not confirm a room feature."
+		if _, ok := perSource["openbnb"]; ok {
+			result["details_by_source"] = map[string]any{"openbnb": sources.OpenBNBAmenities()}
+			result["usage"] = "Use comma-separated names such as wifi,washer in amenities. OpenBNB requests them together. Check relaxed_amenities and amenity_match_status because Airbnb can drop filters. Verify the actual amenities and access conditions with get_details."
+		}
 	case "list_filters":
 		def := s.toolDefs[target[category][0]]
 		result["tool"], result["parameters"], result["by_source"] = def.Name, def.InputSchema, perSource
 		result["request_currency"] = sources.RequestUSD
 		note = "Search requests ask for USD where supported. Quotes retain the currency actually returned. by_source lists supported upstream inputs. Other options may apply locally, during verification, or only to specific sources."
 		if _, ok := perSource["openbnb"]; ok {
-			note += " OpenBNB uses children_ages only to count children. Individual ages are not sent."
+			note += " OpenBNB uses children_ages only to count children. Individual ages are not sent. Supply infants and pets separately. Check the quoted dates and any relaxed amenities for each listing."
 		}
 	}
 	result["note"] = note
@@ -268,7 +281,9 @@ func searchFilters(c sources.Category, id string) []string {
 		case "google_hotels":
 			fields = dated + " children_ages rooms min_price max_price stars min_rating max_distance free_cancellation refundable_required property_type eco_certified max_pages"
 		case "openbnb":
-			fields = dated + " children_ages min_price max_price min_rating min_bedrooms min_beds min_bathrooms property_type room_type sort max_pages superhost instant_book"
+			fields = dated + " children_ages infants pets min_price max_price max_total_price min_rating min_review_count min_bedrooms min_beds min_bathrooms property_type room_type" +
+				" sort sort_order max_pages target_results cursor superhost instant_book guest_favorite luxe private_bathroom host_languages" +
+				" place_id ne_lat ne_lng sw_lat sw_lng date_flexibility_days discover_partial_stays min_partial_nights max_partial_searches"
 		case "ghotels":
 			fields = dated + " children_ages min_price max_price min_rating property_type stars sort free_cancellation refundable_required eco_certified"
 		case "pricewin":
@@ -281,7 +296,7 @@ func searchFilters(c sources.Category, id string) []string {
 		case "booking", "expedia", "airbnb":
 			fields = dated
 		case "housinganywhere":
-			fields = "location sort"
+			fields = "location sort max_pages"
 		default:
 			fields = "location"
 		}

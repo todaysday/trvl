@@ -67,6 +67,9 @@ func filterHotelsCounted(hotels []models.HotelResult, opts HotelSearchOptions) (
 	farther := 0
 	filtered := hotels[:0]
 	for _, h := range hotels {
+		if opts.MinReviewCount > 0 && h.ReviewCount < opts.MinReviewCount {
+			continue
+		}
 		// Stars filter: h.Stars==0 means Google didn't annotate this hotel
 		// with star data (~92% of hotels). Pass those through rather than
 		// treating "unknown" as "zero stars".
@@ -149,6 +152,90 @@ func priceComparableToTarget(h models.HotelResult, target string) bool {
 // should not be treated as "zero stars".
 func filterByStars(hotels []models.HotelResult, minStars int) []models.HotelResult {
 	return filterHotels(hotels, HotelSearchOptions{Stars: minStars})
+}
+
+// For one fixed stay, monetary sorts can use the same provider ranking
+// before page limits. The OpenBNB bridge receives the original field.
+func nativeHotelOrder(opts HotelSearchOptions) string {
+	order := strings.ToLower(strings.TrimSpace(opts.Sort))
+	if order == "nightly_price" || order == "total_price" {
+		if opts.SortOrder == "desc" {
+			return "expensive"
+		}
+		return "price"
+	}
+	return order
+}
+
+// Alternatives keep the provider's ordering within each quoted date range.
+// Only full-stay rows reach this cross-provider ranking.
+func sortHotelSearch(rows []models.HotelResult, opts HotelSearchOptions) {
+	var score func(models.HotelResult) (float64, bool)
+	switch opts.Sort {
+	case "rating":
+		if opts.SortOrder == "" {
+			sortHotels(rows, opts.Sort, opts.CenterLat, opts.CenterLon)
+			return
+		}
+		score = func(h models.HotelResult) (float64, bool) { return comparableRating(h), h.Rating > 0 }
+	case "review_count":
+		score = func(h models.HotelResult) (float64, bool) {
+			if h.ReviewCount > 0 {
+				return float64(h.ReviewCount), true
+			}
+			for _, d := range h.SourceDetails {
+				if d.Source == "openbnb" && d.ReviewCount != nil {
+					return float64(*d.ReviewCount), true
+				}
+			}
+			return 0, false
+		}
+	case "nights_covered":
+		score = func(h models.HotelResult) (float64, bool) {
+			for _, q := range h.Sources {
+				if q.CoveredRequestedNights != nil {
+					return float64(*q.CoveredRequestedNights), true
+				}
+			}
+			return 0, false
+		}
+	case "nightly_price", "total_price":
+		// Use the whole quoted amount when available, even if an
+		// advertised base nightly rate excludes part of the charges.
+		ci, co, dated := stayDates(opts)
+		score = func(h models.HotelResult) (float64, bool) {
+			if h.Price <= 0 || h.Currency == "" || !priceComparableToTarget(h, opts.Currency) {
+				return 0, false
+			}
+			if h.TotalPrice > 0 && dated {
+				total := h.TotalPrice
+				if h.ComparablePrice > 0 {
+					total *= h.ComparablePrice / h.Price
+				}
+				return total / (co.Sub(ci).Hours() / 24), true
+			}
+			if opts.Sort == "total_price" && h.MonthlyOption == nil && !(h.PriceBasis == models.PriceBasisMonthly && dated && co.Equal(addCalendarMonths(ci, 1))) {
+				return 0, false
+			}
+			p := h.PriceForRanking()
+			return p, p > 0
+		}
+	default:
+		sortHotels(rows, opts.Sort, opts.CenterLat, opts.CenterLon)
+		return
+	}
+	asc := opts.SortOrder == "asc" || opts.SortOrder == "" && (opts.Sort == "nightly_price" || opts.Sort == "total_price")
+	sort.SliceStable(rows, func(i, j int) bool {
+		a, aOK := score(rows[i])
+		b, bOK := score(rows[j])
+		if !aOK || !bOK {
+			return aOK
+		}
+		if asc {
+			return a < b
+		}
+		return a > b
+	})
 }
 
 // sortHotels sorts hotel results in-place by the given criteria.

@@ -12,6 +12,7 @@ import (
 )
 
 type accommodationSearchResponse struct {
+	searchMetadata             *models.HotelSearchMetadata
 	Success                    bool                           `json:"success"`
 	Need                       models.AccommodationNeed       `json:"need"`
 	Count                      int                            `json:"count"`
@@ -44,6 +45,8 @@ type accommodationCandidate struct {
 	SourceRefs             []models.SourceRef   `json:"source_refs,omitempty"`
 	HeadlineProvider       string               `json:"headline_provider,omitempty"`
 	UnverifiedAmenities    []string             `json:"unverified_amenities,omitempty"`
+	RelaxedAmenities       []string             `json:"relaxed_amenities,omitempty"`
+	AmenityMatchStatus     string               `json:"amenity_match_status,omitempty"`
 	Name                   string               `json:"name"`
 	HotelID                string               `json:"hotel_id,omitempty"`
 	Rating                 float64              `json:"rating,omitempty"`
@@ -113,7 +116,7 @@ func searchAccommodationsTool() ToolDef {
 	props["accommodation_type"] = Property{Type: "string", Description: "Requested accommodation product: hotel_room, entire_apartment, private_room, shared_room, hostel_bed, or villa."}
 	props["preferred_amenities"] = Property{Type: "string", Description: "Nice-to-have amenities, comma-separated. They are echoed for ranking/explanation but do not hard-block offers."}
 	props["neighborhoods"] = Property{Type: "string", Description: "Preferred neighborhoods or areas, comma-separated."}
-	props["max_total_price"] = Property{Type: "number", Description: "Maximum total price for the party. Monthly alternatives must fit the full rent within this limit. One monthly rent cannot establish a longer stay total. Use max_price for nightly discovery filtering."}
+	props["max_total_price"] = Property{Type: "number", Description: "Maximum total price for the party. Monthly alternatives must fit the full rent within this limit. One monthly rent cannot establish a longer stay total. OpenBNB also filters each quoted stay in USD before pagination, including partial stays. Omit for no cap. Use max_price for nightly discovery filtering."}
 	props["free_cancellation_required"] = Property{Type: "boolean", Description: "Only treat room/apartment rates with explicit free cancellation as matching the requested need. This also asks providers to filter for free-cancellation options when they support it."}
 	props["must_have_washing_machine"] = Property{Type: "boolean", Description: "Require washer/washing-machine evidence in the returned room or apartment offer."}
 	props["max_candidates"] = Property{Type: "integer", Description: "Number of exact-date properties to check for rooms (default 5, max 8). Monthly alternatives use a separate cap of the same size."}
@@ -181,6 +184,8 @@ func accommodationSearchOutputSchema() interface{} {
 					"sources_omitted":           schemaIntDesc("Number of alternative quotes omitted for the reply budget."),
 					"headline_provider":         schemaString(),
 					"unverified_amenities":      schemaStringArray(),
+					"relaxed_amenities":         schemaStringArrayDesc("Requested filters relaxed on the OpenBNB listing."),
+					"amenity_match_status":      schemaStringDesc("OpenBNB's match status for requested amenities."),
 					"lead_in_price":             schemaNumDesc("Discovery-only property-level price. Do not rank as a final booking quote."),
 					"currency":                  schemaString(),
 					"address":                   schemaString(),
@@ -426,8 +431,15 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 
 	captureHotels(ctx, req, result.Hotels)
 	captureSellers(ctx, offers, rejected)
-	sortSearchOffers(offers, candidateHotels, req.Options.Sort, need)
-	sortSearchOffers(rejected, candidateHotels, req.Options.Sort, need)
+	offerSort := req.Options.Sort
+	if offerSort == "total_price" || offerSort == "nightly_price" {
+		offerSort = "price"
+		if req.Options.SortOrder == "desc" {
+			offerSort = "expensive"
+		}
+	}
+	sortSearchOffers(offers, candidateHotels, offerSort, need)
+	sortSearchOffers(rejected, candidateHotels, offerSort, need)
 	offersLimited := len(offers) > offerLimit || len(rejected) > offerLimit
 	if len(offers) > offerLimit {
 		offers = offers[:offerLimit]
@@ -449,6 +461,7 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 		RejectedOffers:             rejected,
 		Candidates:                 candidates,
 		Evidence:                   evidence,
+		searchMetadata:             result.SearchMetadata,
 		ProviderStatuses:           result.ProviderStatuses,
 		Completeness:               result.Completeness,
 		Suggestions:                hotelSuggestions(result, req.Options),

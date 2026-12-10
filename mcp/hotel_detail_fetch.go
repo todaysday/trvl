@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -14,6 +15,8 @@ import (
 )
 
 var (
+	rentalListingDetails = hotels.RentalListingDetails
+
 	// Keep the listing ID and recognized sites aligned with OpenBNB's normalizeListingInput.
 	openBNBID            = regexp.MustCompile(`^[1-9][0-9]*$`)
 	openBNBHost          = regexp.MustCompile(`^(?:(?:www[0-9]?|m)\.)?airbnb\.(?:com|ca|co\.uk|com\.au|co\.nz|co\.in|ie|fr|de|es|it|pt|nl|be|at|ch|dk|no|se|fi|is|pl|cz|hu|gr|com\.br|mx|cl|com\.ar|co\.cr|com\.co|co\.ve|com\.pe|co\.kr|jp|cn|com\.hk|com\.tw|com\.sg|com\.my|co\.id|com\.ph|co\.th|co\.za|ae|ru|com\.tr)$`)
@@ -24,6 +27,10 @@ var (
 func bookingPropertyURL(raw string) bool {
 	u, err := url.Parse(raw)
 	return err == nil && u.User == nil && hotels.IsBookingRoomsURL(raw) && bookingPropertyPath.MatchString(u.Path)
+}
+
+func priceWinOpenTravel(ref models.SourceRef) bool {
+	return ref.Source == "pricewin" && (ref.Namespace == "opentravel" || ref.Namespace == "OpenTravel")
 }
 
 func openBNBPropertyID(raw string) string {
@@ -67,6 +74,8 @@ func hotelDetailSupported(ref models.SourceRef) bool {
 		return id != "" && (!hasID || ref.ID == id)
 	case "pricewin":
 		switch ref.Namespace {
+		case "compare_link":
+			return !hasID && travelmcp.PriceWinComparisonURL(ref.URL)
 		case "opentravel", "OpenTravel":
 			return hasID
 		case "booking", "Booking.com":
@@ -79,6 +88,8 @@ func hotelDetailSupported(ref models.SourceRef) bool {
 		}
 		match := combinedPropertyPath.FindStringSubmatch(u.Path)
 		return match != nil && (ref.Namespace == "hotelscombined_hotel" && match[1] == ref.ID || ref.Namespace == "search_name")
+	default:
+		return hotels.RentalListingKey(ref) != ""
 	}
 	return false
 }
@@ -101,10 +112,29 @@ func fetchHotelDetails(ctx context.Context, ref models.SourceRef, args map[strin
 	if err != nil {
 		return nil, err
 	}
+	if hotels.RentalListingKey(ref) != "" {
+		facts, err := rentalListingDetails(ctx, ref)
+		if errors.Is(err, hotels.ErrNoRentalFacts) {
+			return nil, fmt.Errorf("%w: %v", travelmcp.ErrUnsupported, err)
+		}
+		return facts, err
+	}
 	in, out := argString(args, "check_in"), argString(args, "check_out")
-	if source != "openbnb" || in != "" || out != "" {
+	kind := "rooms"
+	switch {
+	case priceWinOpenTravel(ref) && argString(args, "rate_plan_id") != "":
+		kind = "cancellation_policy"
+		if err := models.ValidateDate(in); err != nil {
+			return nil, err
+		}
+	case priceWinOpenTravel(ref) && in == "" && out == "":
+		kind = "info"
+	case source != "openbnb" || in != "" || out != "":
 		if err := models.ValidateDateRange(in, out); err != nil {
 			return nil, err
+		}
+		if source == "pricewin" && ref.Namespace == "compare_link" {
+			kind = "compare_link"
 		}
 	}
 	if source != "openbnb" && (argInt(args, "infants", 0) > 0 || argInt(args, "pets", 0) > 0) {
@@ -146,7 +176,10 @@ func fetchHotelDetails(ctx context.Context, ref models.SourceRef, args map[strin
 			}
 		}
 	}
-	raw, err := sourceHotelDetailsFunc(ctx, source, "rooms", params)
+	if kind == "cancellation_policy" {
+		params["rate_plan_id"] = args["rate_plan_id"]
+	}
+	raw, err := sourceHotelDetailsFunc(ctx, source, kind, params)
 	if err != nil {
 		return nil, err
 	}
@@ -159,6 +192,15 @@ func fetchHotelDetails(ctx context.Context, ref models.SourceRef, args map[strin
 	}
 	if err := checkHotelDetailIdentity(ref, details); err != nil {
 		return nil, err
+	}
+	if kind == "cancellation_policy" && argString(details, "ratePlanId") != argString(args, "rate_plan_id") {
+		return nil, fmt.Errorf("PriceWin did not confirm the selected rate plan ID")
+	}
+	if kind == "info" {
+		property, _ := details["property"].(map[string]any)
+		if argString(property, "id") != ref.ID {
+			return nil, fmt.Errorf("PriceWin did not confirm the requested OpenTravel property ID")
+		}
 	}
 	return details, nil
 }
@@ -174,9 +216,12 @@ func checkHotelDetailIdentity(ref models.SourceRef, details map[string]any) erro
 			want = openBNBPropertyID(ref.URL)
 		}
 	case "pricewin":
-		if ref.Namespace == "opentravel" || ref.Namespace == "OpenTravel" {
+		if priceWinOpenTravel(ref) {
 			property, _ := details["property"].(map[string]any)
 			id = property["propertyId"]
+			if id == nil {
+				id = details["propertyId"]
+			}
 		}
 	case "ghotels":
 		if rows, ok := details["results"].([]any); ok {

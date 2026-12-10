@@ -272,7 +272,8 @@ func TestSearchWunderflatsEndToEnd(t *testing.T) {
 	wunderflatsEnabled = true
 	defer func() { wunderflatsBaseURL, wunderflatsEnabled = origURL, origEnabled }()
 
-	hotels, err := SearchWunderflats(context.Background(), "Munich", HotelSearchOptions{Currency: "EUR"})
+	coverage := &hotelPageCoverage{}
+	hotels, err := SearchWunderflats(context.Background(), "Munich", HotelSearchOptions{Currency: "EUR", pageCoverage: coverage})
 	if err != nil {
 		t.Fatalf("SearchWunderflats: %v", err)
 	}
@@ -281,6 +282,9 @@ func TestSearchWunderflatsEndToEnd(t *testing.T) {
 	}
 	if hotels[0].Sources[0].Provider != "wunderflats" {
 		t.Errorf("source provider = %q, want wunderflats", hotels[0].Sources[0].Provider)
+	}
+	if coverage.reason != "page_limit" {
+		t.Errorf("one page out of 1144 listings must be marked partial, got %q", coverage.reason)
 	}
 
 	// Disabled -> nil, nil.

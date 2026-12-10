@@ -8,6 +8,13 @@ import (
 // Details routes only to the named source and preserves its original envelope.
 // No endpoint or identifier is invented when a source has no detail capability.
 func Details(ctx context.Context, source, kind string, params map[string]any) (any, error) {
+	if source == "pricewin" && (kind == "info" || kind == "cancellation_policy" || kind == "compare_link") {
+		tool, args, err := priceWinPropertyRead(kind, params)
+		if err != nil {
+			return nil, err
+		}
+		return callHotelDetail(ctx, source, tool, args)
+	}
 	if kind != "prices" && kind != "rooms" && kind != "reviews" {
 		return nil, ErrUnsupported
 	}
@@ -144,6 +151,10 @@ func Details(ctx context.Context, source, kind string, params map[string]any) (a
 		return map[string]any{"source": source, "capability": "unavailable", "id": id, "url": u,
 			"message": "This source has no verified detail tool. Keep the returned offer, or search the same source again with exact route/date/party; a new search is a new quote."}, nil
 	}
+	return callHotelDetail(ctx, source, tool, args)
+}
+
+func callHotelDetail(ctx context.Context, source, tool string, args map[string]any) (any, error) {
 	ctx, c, close, err := connect(ctx, source)
 	if err != nil {
 		return nil, err
@@ -152,6 +163,11 @@ func Details(ctx context.Context, source, kind string, params map[string]any) (a
 	r, err := c.Call(ctx, tool, args)
 	if err != nil {
 		return nil, err
+	}
+	// Unlike the property endpoints, compare_hotel_link advertises no
+	// structured response schema. Never infer a verified fare from text.
+	if tool == "compare_hotel_link" && len(r.Data) == 0 && r.Text != "" {
+		return map[string]any{"provider_text": r.Text, "price_verified": false}, nil
 	}
 	return payload(r)
 }

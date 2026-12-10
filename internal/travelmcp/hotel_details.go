@@ -70,7 +70,8 @@ func enrichOpenBNB(h models.HotelResult, m map[string]any, req HotelRequest) (mo
 	verified := boolean(booking["datesVerified"])
 	validContext := text(booking, "source") == "airbnb_dated_quote" && text(booking, "quoteStatus") == "checked" && verified != nil && *verified &&
 		text(booking, "requestedCheckin") == req.CheckIn && text(booking, "requestedCheckout") == req.CheckOut &&
-		int(number(guests["adults"])) == req.Adults && int(number(guests["children"])) == len(req.ChildrenAges)
+		int(number(guests["adults"])) == req.Adults && int(number(guests["children"])) == len(req.ChildrenAges) &&
+		number(guests["infants"]) == float64(req.Infants) && number(guests["pets"]) == float64(req.Pets)
 	if !validContext {
 		h.PriceWarnings = append(h.PriceWarnings, "openbnb_dated_quote_not_verified")
 		return h, nil
@@ -114,6 +115,7 @@ func enrichOpenBNB(h models.HotelResult, m map[string]any, req HotelRequest) (mo
 	}
 	q := quote("openbnb", "Airbnb", id, u, amount, text(pricing, "currency"), basis)
 	datedQuote(&q, req)
+	q.Infants, q.Pets = req.Infants, req.Pets
 	completeHotelOffer(&q, "entire_party", number(pricing["displayedNightlyRate"]), number(pricing["stayTotal"]))
 	q.SourceRefs, q.Availability, q.PriceConfidence = refs, "available", models.PriceConfidenceRoomLevel
 	q.CancellationPolicy = text(object(booking["cancellationPolicy"]), "summary")

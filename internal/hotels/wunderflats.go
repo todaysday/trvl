@@ -173,6 +173,11 @@ func SearchWunderflats(ctx context.Context, location string, opts HotelSearchOpt
 		return nil, fmt.Errorf("wunderflats extract: %w", err)
 	}
 
+	// Compare against the raw page, before discarding unpriced listings.
+	if lr := pd.ListingResults; lr.Total > len(lr.Items) || lr.Page > 0 ||
+		(lr.Total == 0 && lr.ItemsPerPage > 0 && len(lr.Items) >= lr.ItemsPerPage) {
+		opts.markLimited("page_limit")
+	}
 	hotels := parseWunderflatsListings(pd.ListingResults)
 	slog.Debug("wunderflats results", "location", location,
 		"count", len(hotels), "total", pd.ListingResults.Total)

@@ -42,6 +42,7 @@ func (f FlightResult) Clone() FlightResult {
 func (s PriceSource) Clone() PriceSource {
 	s.SourceRefs = slices.Clone(s.SourceRefs)
 	s.MatchesRequest = cloneValue(s.MatchesRequest)
+	s.CoveredRequestedNights = cloneValue(s.CoveredRequestedNights)
 	s.Adults = cloneValue(s.Adults)
 	s.ChildrenAges = slices.Clone(s.ChildrenAges)
 	s.Rooms = cloneValue(s.Rooms)
@@ -101,6 +102,41 @@ func (r Room) Clone() Room {
 	return r
 }
 
+// Clone keeps the provider reports and every alternative quote caller-private.
+func (m *HotelSearchMetadata) Clone() *HotelSearchMetadata {
+	if m == nil {
+		return nil
+	}
+	out := &HotelSearchMetadata{Alternatives: slices.Clone(m.Alternatives)}
+	for i, row := range m.Alternatives {
+		out.Alternatives[i] = row.Clone()
+	}
+	if m.Metadata != nil {
+		out.Metadata = cloneHotelReport(m.Metadata).(map[string]any)
+	}
+	return out
+}
+
+// Provider reports are JSON scalars, string-keyed objects and arrays.
+func cloneHotelReport(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for key, child := range v {
+			out[key] = cloneHotelReport(child)
+		}
+		return out
+	case []any:
+		out := slices.Clone(v)
+		for i, child := range v {
+			out[i] = cloneHotelReport(child)
+		}
+		return out
+	default:
+		return value
+	}
+}
+
 // Clone returns a caller-private hotel and every source-specific quote/fact.
 func (h HotelResult) Clone() HotelResult {
 	h.MonthlyOption = cloneValue(h.MonthlyOption)
@@ -113,6 +149,7 @@ func (h HotelResult) Clone() HotelResult {
 			d.ReviewCount = cloneValue(d.ReviewCount)
 			d.ImageURLs = slices.Clone(d.ImageURLs)
 			d.Amenities = slices.Clone(d.Amenities)
+			d.RelaxedAmenities = slices.Clone(d.RelaxedAmenities)
 			d.Details = slices.Clone(d.Details)
 			details[i] = d
 		}

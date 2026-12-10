@@ -30,6 +30,7 @@ const (
 type hotelAuxOutcome struct {
 	results       []models.HotelResult
 	statuses      []models.ProviderStatus
+	metadata      *models.HotelSearchMetadata
 	breakerAction hotelAuxBreakerAction
 }
 

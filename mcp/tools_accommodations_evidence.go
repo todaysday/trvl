@@ -341,7 +341,7 @@ func appendAccommodationSearchAmenity(value any, amenity string) any {
 }
 
 func accommodationCandidateFromHotel(hotel models.HotelResult) accommodationCandidate {
-	return accommodationCandidate{
+	candidate := accommodationCandidate{
 		Sources:             append([]models.PriceSource(nil), hotel.Sources...),
 		UnverifiedAmenities: append([]string(nil), hotel.UnverifiedAmenities...),
 		SourceRefs:          append([]models.SourceRef(nil), hotel.SourceRefs...),
@@ -363,6 +363,14 @@ func accommodationCandidateFromHotel(hotel models.HotelResult) accommodationCand
 		Freshness:       hotel.Freshness,
 		PriceWarnings:   append([]string(nil), hotel.PriceWarnings...),
 	}
+	for _, d := range hotel.SourceDetails {
+		if d.Source == "openbnb" {
+			candidate.RelaxedAmenities = append([]string(nil), d.RelaxedAmenities...)
+			candidate.AmenityMatchStatus = d.AmenityMatchStatus
+			break
+		}
+	}
+	return candidate
 }
 
 func accommodationCandidateLimit(requested, available int) int {

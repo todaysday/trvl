@@ -32,8 +32,8 @@ func bridgeHotelTasks(location string, opts HotelSearchOptions) []hotelAuxTask {
 			timeout = 150 * time.Second
 		}
 		tasks = append(tasks, hotelAuxTask{id: id, name: id, timeout: timeout, run: func(ctx context.Context) hotelAuxOutcome {
-			rows, status := travelmcp.SearchHotels(ctx, id, bridgeHotelRequest(location, opts))
-			return hotelAuxOutcome{results: rows, statuses: []models.ProviderStatus{status}}
+			rows, status, metadata := travelmcp.SearchHotelsWithMetadata(ctx, id, bridgeHotelRequest(location, opts))
+			return hotelAuxOutcome{results: rows, statuses: []models.ProviderStatus{status}, metadata: metadata}
 		}})
 	}
 	return tasks
@@ -105,6 +105,13 @@ func bridgeHotelRequest(location string, opts HotelSearchOptions) travelmcp.Hote
 		filters = append(filters, "breakfast", "free_breakfast")
 	}
 	return travelmcp.HotelRequest{
+		PlaceID: opts.PlaceID, NELat: opts.NELat, NELng: opts.NELng, SWLat: opts.SWLat, SWLng: opts.SWLng,
+		GuestFavorite: opts.GuestFavorite, Luxe: opts.Luxe, PrivateBathroom: opts.PrivateBathroom,
+		HostLanguages: append([]string(nil), opts.HostLanguages...), MinReviewCount: opts.MinReviewCount,
+		Infants: opts.Infants, Pets: opts.Pets, MaxTotalPrice: opts.MaxTotalPrice,
+		DateFlexibilityDays: opts.DateFlexibilityDays, DiscoverPartialStays: opts.DiscoverPartialStays,
+		MinPartialNights: opts.MinPartialNights, MaxPartialSearches: opts.MaxPartialSearches,
+		Cursor: opts.Cursor, TargetResults: opts.TargetResults, SortOrder: opts.SortOrder,
 		RoomType: opts.RoomType, EcoCertified: opts.EcoCertified,
 		Superhost: opts.Superhost, InstantBook: opts.InstantBook,
 		Location: location, CheckIn: opts.CheckIn, CheckOut: opts.CheckOut,

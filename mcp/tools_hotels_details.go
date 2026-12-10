@@ -61,6 +61,7 @@ type hotelDetailError struct {
 }
 
 type hotelDetailsSearchResponse struct {
+	searchMetadata   *models.HotelSearchMetadata
 	Success          bool                    `json:"success"`
 	Count            int                     `json:"count"`
 	TotalAvailable   int                     `json:"total_available,omitempty"`
