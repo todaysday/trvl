@@ -9,14 +9,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: travelmcp-binaries-2.0.0.1
+  group: travelmcp-binaries-2.0.0.2
   cancel-in-progress: false
 
 env:
-  SOURCE_COMMIT: 73e8ff179681852eb154eba17e76515f28eafdf7
+  SOURCE_COMMIT: c266076680104b749a902ef1415dc071f8e17958
   RELEASE_REPOSITORY: todaysday/trvl
-  RELEASE_VERSION: 2.0.0-travelmcp.1
-  RELEASE_TAG: trvl-fork-2.0.0.1
+  RELEASE_VERSION: 2.0.0-travelmcp.2
+  RELEASE_TAG: trvl-fork-2.0.0.2
   GOTOOLCHAIN: local
   CGO_ENABLED: "0"
   TRVL_NO_BROWSER_COOKIES: "1"
@@ -198,30 +198,29 @@ jobs:
             echo 'Release already exists; refusing to replace or modify it.' >&2
             exit 1
           fi
-          gh api "repos/$RELEASE_REPOSITORY/git/matching-refs/tags/$RELEASE_TAG" > "$RUNNER_TEMP/travelmcp-tagrefs.json"
+          gh api "repos/$RELEASE_REPOSITORY/git/ref/tags/$RELEASE_TAG" > "$RUNNER_TEMP/travelmcp-tagrefs.json"
           python3 - <<'PY'
           import json, os
           from pathlib import Path
-          refs = json.loads((Path(os.environ['RUNNER_TEMP']) / 'travelmcp-tagrefs.json').read_text())
-          for ref in refs:
-              if ref['ref'] == 'refs/tags/' + os.environ['RELEASE_TAG']:
-                  assert ref['object']['type'] == 'commit' and ref['object']['sha'] == os.environ['SOURCE_COMMIT'], 'existing tag has a different target'
+          ref = json.loads((Path(os.environ['RUNNER_TEMP']) / 'travelmcp-tagrefs.json').read_text())
+          assert ref['ref'] == 'refs/tags/' + os.environ['RELEASE_TAG']
+          assert ref['object']['type'] == 'commit' and ref['object']['sha'] == os.environ['SOURCE_COMMIT'], 'existing tag has a different target'
           PY
           cat > "$RUNNER_TEMP/travelmcp-release-notes.md" <<'NOTES'
           Standalone trvl Go CLI/MCP for Linux amd64 and arm64. Gottem is not bundled.
 
-          Source: `73e8ff179681852eb154eba17e76515f28eafdf7`. CLI/MCP version: `2.0.0-travelmcp.1`.
+          Source: `c266076680104b749a902ef1415dc071f8e17958`. CLI/MCP version: `2.0.0-travelmcp.2`.
 
-          Includes the OpenBNB, ghotels, PriceWin, Virail and Go2Trip adapters. The Go binary requires runtime MCP configuration and separately installed local backends.
+          Includes the OpenBNB, ghotels, PriceWin, HotelsCombined, 12Go, Virail and Go2Trip adapters. The Go binary requires runtime MCP configuration and separately installed local backends.
 
           Verify `checksums.txt`, extract the matching archive and install `trvl` manually. The archives include the license and integration guides. Upstream `self-update` has not been redirected to this fork; use `TRVL_DISABLE_UPDATE_CHECK=1` and manual updates for this build. The TravelMCP deployment also sets `TRVL_NO_BROWSER_COOKIES=1`, `TRVL_NO_TIER2_CDP=1` and `TRVL_NO_TELEMETRY=1`.
 
-          [Configuration](https://github.com/todaysday/trvl/blob/73e8ff179681852eb154eba17e76515f28eafdf7/docs/TRAVELMCP.md) · [Verification](https://github.com/todaysday/trvl/blob/73e8ff179681852eb154eba17e76515f28eafdf7/docs/TRAVELMCP_VERIFICATION.md)
+          [Configuration](https://github.com/todaysday/trvl/blob/c266076680104b749a902ef1415dc071f8e17958/docs/TRAVELMCP.md) · [Verification](https://github.com/todaysday/trvl/blob/c266076680104b749a902ef1415dc071f8e17958/docs/TRAVELMCP_VERIFICATION.md)
 
-          Gottem packaging and site parsers remain pending; Apify is deferred. amd64 CLI/MCP startup is checked; arm64 is cross-built and its ELF architecture is checked, without an execution claim. These archives are not upstream-signed self-update packages.
+          Gottem is published separately; Apify is deferred. amd64 CLI/MCP startup is checked; arm64 is cross-built and its ELF architecture is checked, without an execution claim. These archives are not upstream-signed self-update packages.
           NOTES
           gh release create "$RELEASE_TAG" ./*.tar.gz checksums.txt manifest.json \
-            --repo "$RELEASE_REPOSITORY" --target "$SOURCE_COMMIT" \
+            --repo "$RELEASE_REPOSITORY" \
             --draft --prerelease --latest=false --title "trvl fork $RELEASE_VERSION" \
             --notes-file "$RUNNER_TEMP/travelmcp-release-notes.md"
           gh release download "$RELEASE_TAG" --repo "$RELEASE_REPOSITORY" --dir "$RUNNER_TEMP/travelmcp-upload-check"
