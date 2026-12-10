@@ -229,8 +229,8 @@ func TestHandleListProviders_Empty(t *testing.T) {
 	if len(content) == 0 {
 		t.Fatal("expected content blocks")
 	}
-	if !containsString(content[0].Text, "No reviewed external providers are enabled") {
-		t.Errorf("expected empty message, got: %s", content[0].Text)
+	if !containsString(content[0].Text, "HotelsCombined") {
+		t.Errorf("expected fork sources even with an empty native registry, got: %s", content[0].Text)
 	}
 }
 
@@ -267,7 +267,7 @@ func TestHandleListProviders_WithProviders(t *testing.T) {
 	if len(content) < 2 {
 		t.Fatal("expected annotated content blocks (summary + JSON)")
 	}
-	if !containsString(content[0].Text, "1 provider(s) configured") {
+	if !containsString(content[0].Text, "8 provider(s)") {
 		t.Errorf("expected provider count in summary, got: %s", content[0].Text)
 	}
 	if !containsString(content[0].Text, "Test List Provider") {
@@ -295,14 +295,14 @@ func TestHandleListProviders_WithProviders(t *testing.T) {
 	if err := json.Unmarshal(data, &parsed); err != nil {
 		t.Fatalf("structured output must be a JSON object with 'providers' array, got %s: %v", string(data), err)
 	}
-	if len(parsed.Providers) != 1 {
-		t.Fatalf("expected 1 provider in structured output, got %d (payload: %s)", len(parsed.Providers), string(data))
+	if len(parsed.Providers) != 8 {
+		t.Fatalf("expected seven fork sources and one native provider, got %d (payload: %s)", len(parsed.Providers), string(data))
 	}
-	if parsed.Providers[0].ID != "test-list" {
-		t.Errorf("structured.providers[0].id = %q, want %q", parsed.Providers[0].ID, "test-list")
+	if parsed.Providers[7].ID != "test-list" {
+		t.Errorf("native provider id = %q, want %q", parsed.Providers[7].ID, "test-list")
 	}
-	if parsed.Providers[0].Name != "Test List Provider" {
-		t.Errorf("structured.providers[0].name = %q, want %q", parsed.Providers[0].Name, "Test List Provider")
+	if parsed.Providers[7].Name != "Test List Provider" {
+		t.Errorf("native provider name = %q, want %q", parsed.Providers[7].Name, "Test List Provider")
 	}
 }
 

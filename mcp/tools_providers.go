@@ -555,7 +555,7 @@ func listProvidersTool() ToolDef {
 	return ToolDef{
 		Name:        "list_providers",
 		Title:       "List External Providers",
-		Description: "List all configured external data providers with their status, consent, and error counts.",
+		Description: "List reviewed external providers and fork travel sources. Configuration status is not a health check.",
 		InputSchema: InputSchema{
 			Type:       "object",
 			Properties: map[string]Property{},
@@ -566,13 +566,17 @@ func listProvidersTool() ToolDef {
 				"providers": schemaArray(map[string]interface{}{
 					"type": "object",
 					"properties": map[string]interface{}{
-						"id":           schemaString(),
-						"name":         schemaString(),
-						"category":     schemaString(),
-						"domain":       schemaString(),
-						"consent":      schemaBool(),
-						"last_success": schemaString(),
-						"error_count":  schemaInt(),
+						"id":                   schemaString(),
+						"name":                 schemaString(),
+						"type":                 schemaString(),
+						"categories":           schemaStringArray(),
+						"configuration_status": schemaString(),
+						"health_status":        schemaString(),
+						"category":             schemaString(),
+						"domain":               schemaString(),
+						"consent":              schemaBool(),
+						"last_success":         schemaString(),
+						"error_count":          schemaInt(),
 					},
 				}),
 			},
@@ -592,22 +596,11 @@ func handleListProviders(_ context.Context, _ map[string]any, _ ElicitFunc, _ Sa
 	// concurrently from an in-flight search (#144 class; MIK-5858).
 	configs := reg.ListSafe()
 
-	if len(configs) == 0 {
-		return textContent("No reviewed external providers are enabled. Use `trvl providers enable <id>` for a provider shipped with this binary."), nil, nil
-	}
-
-	type providerSummary struct {
-		ID          string `json:"id"`
-		Name        string `json:"name"`
-		Category    string `json:"category"`
-		Domain      string `json:"domain"`
-		Consent     bool   `json:"consent"`
-		LastSuccess string `json:"last_success,omitempty"`
-		ErrorCount  int    `json:"error_count"`
-	}
-
-	summaries := make([]providerSummary, 0, len(configs))
+	summaries := listForkSources()
 	var lines []string
+	for _, source := range summaries {
+		lines = append(lines, fmt.Sprintf("- %s (%s) [%s; health not checked]", source["name"], source["id"], source["configuration_status"]))
+	}
 
 	for _, c := range configs {
 		domain := extractDomain(c.Endpoint)
@@ -617,14 +610,11 @@ func handleListProviders(_ context.Context, _ map[string]any, _ ElicitFunc, _ Sa
 		}
 
 		consentGranted := c.Consent != nil && c.Consent.Granted
-		summaries = append(summaries, providerSummary{
-			ID:          c.ID,
-			Name:        c.Name,
-			Category:    c.Category,
-			Domain:      domain,
-			Consent:     consentGranted,
-			LastSuccess: lastSuccess,
-			ErrorCount:  c.ErrorCount,
+		summaries = append(summaries, map[string]any{
+			"id": c.ID, "name": c.Name, "type": "native", "categories": []string{c.Category},
+			"category": c.Category, "domain": domain, "consent": consentGranted,
+			"last_success": lastSuccess, "error_count": c.ErrorCount,
+			"configuration_status": "configured", "health_status": "not_checked",
 		})
 
 		status := "enabled"
@@ -638,7 +628,7 @@ func handleListProviders(_ context.Context, _ map[string]any, _ ElicitFunc, _ Sa
 		lines = append(lines, line)
 	}
 
-	summary := fmt.Sprintf("%d provider(s) configured:\n%s", len(configs), strings.Join(lines, "\n"))
+	summary := fmt.Sprintf("%d provider(s); configuration is not a health check:\n%s", len(summaries), strings.Join(lines, "\n"))
 	structured := map[string]any{"providers": summaries}
 	content, err := buildAnnotatedContentBlocks(summary, structured)
 	if err != nil {
