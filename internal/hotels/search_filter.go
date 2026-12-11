@@ -12,6 +12,7 @@ import (
 
 	"github.com/MikkoParkkola/trvl/internal/fareintel"
 	"github.com/MikkoParkkola/trvl/internal/models"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 // DefaultMaxDistanceKm is the distance cap the hotel list entry points (trvl
@@ -157,12 +158,24 @@ func filterByStars(hotels []models.HotelResult, minStars int) []models.HotelResu
 // For one fixed stay, monetary sorts can use the same provider ranking
 // before page limits. The OpenBNB bridge receives the original field.
 func nativeHotelOrder(opts HotelSearchOptions) string {
-	order := strings.ToLower(strings.TrimSpace(opts.Sort))
-	if order == "nightly_price" || order == "total_price" {
-		if opts.SortOrder == "desc" {
+	if strings.TrimSpace(opts.Sort) == "" && strings.TrimSpace(opts.SortOrder) == "" {
+		// An implicit default still permits providers' ordinary discovery
+		// modes, including Google's diverse multi-page exploration.
+		return ""
+	}
+	order, direction := sources.NormalizeHotelSort(opts.Sort, opts.SortOrder)
+	if order == "price" || order == "cheapest" || order == "nightly_price" || order == "total_price" {
+		if direction == "desc" {
 			return "expensive"
 		}
+		if order == "cheapest" {
+			return order
+		}
 		return "price"
+	}
+	if order == "newest" && direction == "asc" {
+		// No adapter using this selector has a verified oldest-first order.
+		return "oldest"
 	}
 	return order
 }
@@ -221,7 +234,7 @@ func sortHotelSearch(rows []models.HotelResult, opts HotelSearchOptions) {
 			return p, p > 0
 		}
 	default:
-		sortHotels(rows, opts.Sort, opts.CenterLat, opts.CenterLon)
+		sortHotels(rows, nativeHotelOrder(opts), opts.CenterLat, opts.CenterLon)
 		return
 	}
 	monetary := opts.Sort == "nightly_price" || opts.Sort == "total_price"

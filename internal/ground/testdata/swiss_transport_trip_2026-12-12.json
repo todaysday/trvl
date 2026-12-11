@@ -1,0 +1,478 @@
+{
+  "trips": [
+    {
+      "name": "000808",
+      "category": "IC",
+      "subcategory": null,
+      "categoryCode": 1,
+      "number": "8",
+      "operator": "SBB",
+      "to": "Brig",
+      "passList": [
+        {
+          "station": {
+            "id": "8506121",
+            "name": "Romanshorn",
+            "score": null,
+            "coordinate": {
+              "type": "WGS84",
+              "x": 47.565521,
+              "y": 9.379373
+            },
+            "distance": null
+          },
+          "arrival": null,
+          "arrivalTimestamp": null,
+          "departure": "2026-12-12T06:47:00+0100",
+          "departureTimestamp": 1797054420,
+          "delay": null,
+          "platform": "3",
+          "prognosis": {
+            "platform": null,
+            "arrival": null,
+            "departure": null,
+            "capacity1st": 1,
+            "capacity2nd": 1
+          },
+          "realtimeAvailability": null,
+          "location": {
+            "id": "8506121",
+            "name": "Romanshorn",
+            "score": null,
+            "coordinate": {
+              "type": "WGS84",
+              "x": 47.565521,
+              "y": 9.379373
+            },
+            "distance": null
+          }
+        },
+        {
+          "station": {
+            "id": "8506109",
+            "name": "Amriswil",
+            "score": null,
+            "coordinate": {
+              "type": "WGS84",
+              "x": 47.55045,
+              "y": 9.302225
+            },
+            "distance": null
+          },
+          "arrival": "2026-12-12T06:53:00+0100",
+          "arrivalTimestamp": 1797054780,
+          "departure": "2026-12-12T06:53:00+0100",
+          "departureTimestamp": 1797054780,
+          "delay": null,
+          "platform": "1",
+          "prognosis": {
+            "platform": null,
+            "arrival": null,
+            "departure": null,
+            "capacity1st": 1,
+            "capacity2nd": 1
+          },
+          "realtimeAvailability": null,
+          "location": {
+            "id": "8506109",
+            "name": "Amriswil",
+            "score": null,
+            "coordinate": {
+              "type": "WGS84",
+              "x": 47.55045,
+              "y": 9.302225
+            },
+            "distance": null
+          }
+        },
+        {
+          "station": {
+            "id": "8506105",
+            "name": "Weinfelden",
+            "score": null,
+            "coordinate": {
+              "type": "WGS84",
+              "x": 47.566224,
+              "y": 9.106366
+            },
+            "distance": null
+          },
+          "arrival": "2026-12-12T07:05:00+0100",
+          "arrivalTimestamp": 1797055500,
+          "departure": "2026-12-12T07:06:00+0100",
+          "departureTimestamp": 1797055560,
+          "delay": null,
+          "platform": "3",
+          "prognosis": {
+            "platform": null,
+            "arrival": null,
+            "departure": null,
+            "capacity1st": 1,
+            "capacity2nd": 1
+          },
+          "realtimeAvailability": null,
+          "location": {
+            "id": "8506105",
+            "name": "Weinfelden",
+            "score": null,
+            "coordinate": {
+              "type": "WGS84",
+              "x": 47.566224,
+              "y": 9.106366
+            },
+            "distance": null
+          }
+        },
+        {
+          "station": {
+            "id": "8506100",
+            "name": "Frauenfeld",
+            "score": null,
+            "coordinate": {
+              "type": "WGS84",
+              "x": 47.558162,
+              "y": 8.896564
+            },
+            "distance": null
+          },
+          "arrival": "2026-12-12T07:17:00+0100",
+          "arrivalTimestamp": 1797056220,
+          "departure": "2026-12-12T07:18:00+0100",
+          "departureTimestamp": 1797056280,
+          "delay": null,
+          "platform": "1",
+          "prognosis": {
+            "platform": null,
+            "arrival": null,
+            "departure": null,
+            "capacity1st": 1,
+            "capacity2nd": 1
+          },
+          "realtimeAvailability": null,
+          "location": {
+            "id": "8506100",
+            "name": "Frauenfeld",
+            "score": null,
+            "coordinate": {
+              "type": "WGS84",
+              "x": 47.558162,
+              "y": 8.896564
+            },
+            "distance": null
+          }
+        },
+        {
+          "station": {
+            "id": "8506000",
+            "name": "Winterthur",
+            "score": null,
+            "coordinate": {
+              "type": "WGS84",
+              "x": 47.500333,
+              "y": 8.723818
+            },
+            "distance": null
+          },
+          "arrival": "2026-12-12T07:29:00+0100",
+          "arrivalTimestamp": 1797056940,
+          "departure": "2026-12-12T07:31:00+0100",
+          "departureTimestamp": 1797057060,
+          "delay": null,
+          "platform": "4",
+          "prognosis": {
+            "platform": null,
+            "arrival": null,
+            "departure": null,
+            "capacity1st": 1,
+            "capacity2nd": 1
+          },
+          "realtimeAvailability": null,
+          "location": {
+            "id": "8506000",
+            "name": "Winterthur",
+            "score": null,
+            "coordinate": {
+              "type": "WGS84",
+              "x": 47.500333,
+              "y": 8.723818
+            },
+            "distance": null
+          }
+        },
+        {
+          "station": {
+            "id": "8503016",
+            "name": "Zürich Flughafen",
+            "score": null,
+            "coordinate": {
+              "type": "WGS84",
+              "x": 47.450387,
+              "y": 8.5624
+            },
+            "distance": null
+          },
+          "arrival": "2026-12-12T07:45:00+0100",
+          "arrivalTimestamp": 1797057900,
+          "departure": "2026-12-12T07:46:00+0100",
+          "departureTimestamp": 1797057960,
+          "delay": null,
+          "platform": "4",
+          "prognosis": {
+            "platform": null,
+            "arrival": null,
+            "departure": null,
+            "capacity1st": 1,
+            "capacity2nd": 1
+          },
+          "realtimeAvailability": null,
+          "location": {
+            "id": "8503016",
+            "name": "Zürich Flughafen",
+            "score": null,
+            "coordinate": {
+              "type": "WGS84",
+              "x": 47.450387,
+              "y": 8.5624
+            },
+            "distance": null
+          }
+        },
+        {
+          "station": {
+            "id": "8503000",
+            "name": "Zürich HB",
+            "score": null,
+            "coordinate": {
+              "type": "WGS84",
+              "x": 47.378176,
+              "y": 8.540212
+            },
+            "distance": null
+          },
+          "arrival": "2026-12-12T07:56:00+0100",
+          "arrivalTimestamp": 1797058560,
+          "departure": "2026-12-12T08:02:00+0100",
+          "departureTimestamp": 1797058920,
+          "delay": null,
+          "platform": "31",
+          "prognosis": {
+            "platform": null,
+            "arrival": null,
+            "departure": null,
+            "capacity1st": 1,
+            "capacity2nd": 1
+          },
+          "realtimeAvailability": null,
+          "location": {
+            "id": "8503000",
+            "name": "Zürich HB",
+            "score": null,
+            "coordinate": {
+              "type": "WGS84",
+              "x": 47.378176,
+              "y": 8.540212
+            },
+            "distance": null
+          }
+        },
+        {
+          "station": {
+            "id": "8507000",
+            "name": "Bern",
+            "score": null,
+            "coordinate": {
+              "type": "WGS84",
+              "x": 46.948831,
+              "y": 7.439129
+            },
+            "distance": null
+          },
+          "arrival": "2026-12-12T08:58:00+0100",
+          "arrivalTimestamp": 1797062280,
+          "departure": "2026-12-12T09:07:00+0100",
+          "departureTimestamp": 1797062820,
+          "delay": null,
+          "platform": "6",
+          "prognosis": {
+            "platform": null,
+            "arrival": null,
+            "departure": null,
+            "capacity1st": 1,
+            "capacity2nd": 1
+          },
+          "realtimeAvailability": null,
+          "location": {
+            "id": "8507000",
+            "name": "Bern",
+            "score": null,
+            "coordinate": {
+              "type": "WGS84",
+              "x": 46.948831,
+              "y": 7.439129
+            },
+            "distance": null
+          }
+        },
+        {
+          "station": {
+            "id": "8507100",
+            "name": "Thun",
+            "score": null,
+            "coordinate": {
+              "type": "WGS84",
+              "x": 46.754852,
+              "y": 7.629607
+            },
+            "distance": null
+          },
+          "arrival": "2026-12-12T09:26:00+0100",
+          "arrivalTimestamp": 1797063960,
+          "departure": "2026-12-12T09:27:00+0100",
+          "departureTimestamp": 1797064020,
+          "delay": null,
+          "platform": "2",
+          "prognosis": {
+            "platform": null,
+            "arrival": null,
+            "departure": null,
+            "capacity1st": 1,
+            "capacity2nd": 1
+          },
+          "realtimeAvailability": null,
+          "location": {
+            "id": "8507100",
+            "name": "Thun",
+            "score": null,
+            "coordinate": {
+              "type": "WGS84",
+              "x": 46.754852,
+              "y": 7.629607
+            },
+            "distance": null
+          }
+        },
+        {
+          "station": {
+            "id": "8507483",
+            "name": "Spiez",
+            "score": null,
+            "coordinate": {
+              "type": "WGS84",
+              "x": 46.686394,
+              "y": 7.680102
+            },
+            "distance": null
+          },
+          "arrival": "2026-12-12T09:37:00+0100",
+          "arrivalTimestamp": 1797064620,
+          "departure": "2026-12-12T09:38:00+0100",
+          "departureTimestamp": 1797064680,
+          "delay": null,
+          "platform": "3",
+          "prognosis": {
+            "platform": null,
+            "arrival": null,
+            "departure": null,
+            "capacity1st": 1,
+            "capacity2nd": 1
+          },
+          "realtimeAvailability": null,
+          "location": {
+            "id": "8507483",
+            "name": "Spiez",
+            "score": null,
+            "coordinate": {
+              "type": "WGS84",
+              "x": 46.686394,
+              "y": 7.680102
+            },
+            "distance": null
+          }
+        },
+        {
+          "station": {
+            "id": "8501605",
+            "name": "Visp",
+            "score": null,
+            "coordinate": {
+              "type": "WGS84",
+              "x": 46.294026,
+              "y": 7.881468
+            },
+            "distance": null
+          },
+          "arrival": "2026-12-12T10:04:00+0100",
+          "arrivalTimestamp": 1797066240,
+          "departure": "2026-12-12T10:05:00+0100",
+          "departureTimestamp": 1797066300,
+          "delay": null,
+          "platform": "7",
+          "prognosis": {
+            "platform": null,
+            "arrival": null,
+            "departure": null,
+            "capacity1st": 1,
+            "capacity2nd": 1
+          },
+          "realtimeAvailability": null,
+          "location": {
+            "id": "8501605",
+            "name": "Visp",
+            "score": null,
+            "coordinate": {
+              "type": "WGS84",
+              "x": 46.294026,
+              "y": 7.881468
+            },
+            "distance": null
+          }
+        },
+        {
+          "station": {
+            "id": "8501609",
+            "name": "Brig",
+            "score": null,
+            "coordinate": {
+              "type": "WGS84",
+              "x": 46.319426,
+              "y": 7.988098
+            },
+            "distance": null
+          },
+          "arrival": "2026-12-12T10:13:00+0100",
+          "arrivalTimestamp": 1797066780,
+          "departure": null,
+          "departureTimestamp": null,
+          "delay": null,
+          "platform": "3",
+          "prognosis": {
+            "platform": null,
+            "arrival": null,
+            "departure": null,
+            "capacity1st": null,
+            "capacity2nd": null
+          },
+          "realtimeAvailability": null,
+          "location": {
+            "id": "8501609",
+            "name": "Brig",
+            "score": null,
+            "coordinate": {
+              "type": "WGS84",
+              "x": 46.319426,
+              "y": 7.988098
+            },
+            "distance": null
+          }
+        }
+      ],
+      "capacity1st": 1,
+      "capacity2nd": 1,
+      "trip": {
+        "id": ".ojp-91-8-E.1.TA.1688.j26",
+        "date": "2026-12-12"
+      },
+      "cancelled": false
+    }
+  ]
+}

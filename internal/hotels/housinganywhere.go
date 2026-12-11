@@ -475,7 +475,7 @@ func SearchHousingAnywhere(ctx context.Context, location string, opts HotelSearc
 		return haDatedSearch(ctx, city, country, monthlyProviderOptions("housinganywhere", opts))
 	}
 
-	index := haIndexForSort(opts.Sort)
+	index := haIndexForSort(nativeHotelOrder(opts))
 	// Never apply per-night user bounds to a monthly rent (#802).
 	params := buildAlgoliaParams(city, haHitsPerPage, 0, 0, 0)
 
@@ -571,7 +571,7 @@ func haCollectPages(city, country string, opts HotelSearchOptions, res *algoliaR
 	}
 	// A replica can return ties or overlapping pages. Re-rank all retained
 	// euro rents before the caller applies its display limit.
-	switch haIndexForSort(opts.Sort) {
+	switch haIndexForSort(nativeHotelOrder(opts)) {
 	case "production_listings_price_low_to_high":
 		sortHotels(results, "price", 0, 0)
 	case "production_listings_price_high_to_low":

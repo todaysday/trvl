@@ -18,10 +18,21 @@ type detailCapabilities struct {
 
 func sourceDetailCapabilities(category sources.Category, id string) detailCapabilities {
 	c := detailCapabilities{Lookup: "snapshot_only"}
-	if category == sources.Ground && id == "transitous" {
-		c.Lookup = "trip"
-		c.Data = []string{"realtime", "schedule", "stops"}
-		c.Limitations = []string{"Original trip reference required; no fare or seat availability check."}
+	if category == sources.Ground {
+		switch id {
+		case "transitous":
+			c.Lookup = "trip"
+			c.Data = []string{"realtime", "schedule", "stops"}
+			c.Limitations = []string{"Original trip reference required; no fare or seat availability check."}
+		case "swiss_transport":
+			c.Lookup = "trip"
+			c.Data = []string{"cancellation", "occupancy_forecast", "realtime", "schedule", "stops"}
+			c.Limitations = []string{"Original trip ID and service date required. Occupancy is a forecast, not available seat inventory; no fare check."}
+		case "regiojet":
+			c.Lookup = "trip"
+			c.Data = []string{"class_fares", "fare_conditions", "schedule", "seat_availability", "surcharges"}
+			c.Limitations = []string{"Original route ID, departure and arrival station IDs and source currency required. Fares cover one REGULAR adult; mandatory surcharges and credit fares are separate. No final party-total guarantee."}
+		}
 		return c
 	}
 	if category != sources.Hotels {
@@ -56,6 +67,9 @@ func sourceDetailCapabilities(category sources.Category, id string) detailCapabi
 			if hotels.RentalQuoteSupported(id) {
 				c.Data = append(c.Data, "dated_quote")
 			}
+			if hotels.RentalEstimateSupported(id) {
+				c.Data = append(c.Data, "dated_rent_estimate")
+			}
 			if id == "flatio" || id == "anyplace" {
 				c.Data = append(c.Data, "reviews")
 			}
@@ -64,8 +78,13 @@ func sourceDetailCapabilities(category sources.Category, id string) detailCapabi
 				c.Data = append(c.Data, "availability_calendar")
 			}
 			c.Limitations = []string{"Inspect checked_stay, availability_checked, room_occupancy_verified and stay_price_verified; a calendar match alone does not establish eligibility or a final total."}
-			if id == "wunderflats" {
-				c.Limitations = append(c.Limitations, "A group listing can describe several units; it does not confirm a specific apartment.")
+			switch id {
+			case "housinganywhere":
+				c.Limitations = append(c.Limitations, "Public rental-condition calculations are estimates. Known rent and fees, unknown costs and refundable deposits remain separate; stay_price_verified remains false.")
+			case "uniplaces":
+				c.Limitations = append(c.Limitations, "Public dated listing pages may expose a payment schedule and tenant fee. Verification requires matching listing, dates, party and reconciled payments; billed lease dates can differ from the requested nights. The standalone pricing API requires authorization.")
+			case "wunderflats":
+				c.Limitations = append(c.Limitations, "Public fixed-rent calculations are estimates, not confirmed checkout quotes. Seasonal or open-ended amounts and grouped units remain unverified; a group listing does not confirm a specific apartment.")
 			}
 		} else {
 			c.Lookup = "snapshot_only"

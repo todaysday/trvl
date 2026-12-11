@@ -20,6 +20,7 @@ import (
 
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/providers"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 	"golang.org/x/time/rate"
 )
 
@@ -182,13 +183,8 @@ func flatioParams(opts HotelSearchOptions) url.Values {
 	if n := opts.Guests; n > 0 {
 		q.Set("f[person]", strconv.Itoa(n))
 	}
-	switch nativeHotelOrder(opts) {
-	case "cheapest", "price", "":
-		q.Set("f[order]", "cheapest")
-	case "rating":
-		if opts.SortOrder != "asc" {
-			q.Set("f[order]", "bestRated")
-		}
+	if order := sources.HotelOrderingFor("flatio", opts.Sort, opts.SortOrder).SourceOrder; order != "" {
+		q.Set("f[order]", order)
 	}
 	if opts.RoomType == "private_room" {
 		q.Set("f[singleRoom]", "1")

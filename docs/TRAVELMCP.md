@@ -201,7 +201,8 @@ single accommodation can be read through its original reference;
 `lookup: "trip"` means a transport trip can be read. `snapshot_only` means
 that `get_details` can reopen a cached search result, but cannot refresh that
 source through a standalone reference. The `data` list describes implemented
-reads, such as `dated_quote`, `photos`, `schedule` or `availability_calendar`.
+reads, such as `dated_quote`, `dated_rent_estimate`, `photos`, `schedule` or
+`availability_calendar`. Estimates do not imply a verified stay price.
 Read `limitations` and the actual response's verification fields: a capability
 does not establish that a particular listing has rooms or that its price is final.
 
@@ -233,7 +234,10 @@ Call `list_filters` with, for example,
 `{"category":"ground","sources":["flixbus","12go"]}`.
 It returns the common search schema in `parameters` and the
 verified upstream inputs in `by_source`. Some additional filters and sorting
-options run after collection. Both filter catalogs default to `hotels`.
+options run after collection. For hotels, `sorting_by_source` lists implemented
+native order selectors, their monetary basis and confirmed limitations. The
+same information appears in `providers_list.sources[].sorting_capabilities`.
+Both filter catalogs default to `hotels`.
 `list_amenities` accepts only that category. For example, pass these arguments
 to `list_amenities` to compare four channels.
 
@@ -379,8 +383,8 @@ Check the selected dates and guest limits before relying on a price.
 | `housinganywhere` | Requests exact dates with zero flexibility, USD, room type, bedrooms and supported amenities. Source price ordering uses the minimum advertised rent; selected-month rents are sorted again locally. Check available places, seasonal rates and tenant restrictions. |
 | `landing` | Resolves one published city and state, then uses the public MCP search with dates, bedrooms, bathrooms, amenities, pets, per-night budget and rating filters. Native price, rating and newest order precede paging. A one-month total and a longer full-period total keep different price bases. Occupancy needs verification. |
 | `blueground` | Resolves the source city identifier once, then requests the dated USD inventory with bedrooms and supported amenities. The property page's undated minimum can be lower. Native sort is unconfirmed; ordering applies to the retrieved pages. |
-| `spotahome` | Sends dates with zero flexibility and the number of tenants. Lowest-price sorting runs before the page cap; recommended results preserve the source's marker order. Only cards belonging to that response are used. Known bedrooms, bathrooms and instant-booking facts are checked locally. A published monthly minimum is a starting rate; a displayed range can cover different rates. |
-| `flatio` | Sends dates, guest count and supported filters before pagination. Uses the published total for the proposed month, including when the average per 30 days is lower. Outside a one-month comparison the dated total is a `room_total`. The site can return local currency. |
+| `spotahome` | Sends dates with zero flexibility and the number of tenants. Lowest-price (`bestPrice`), newest (`recentlyListed`) and recommended (`bestMatch`) orders are sent before the page cap. Only cards belonging to that response are used. Known bedrooms, bathrooms and instant-booking facts are checked locally. A published monthly minimum is a starting rate; a displayed range can cover different rates. |
+| `flatio` | Sends dates, guest count and supported filters before pagination. Native cheapest, highest-rated, newest and recommended selectors precede page limits. Uses the published total for the proposed month, including when the average per 30 days is lower. Outside a one-month comparison the dated total is a `room_total`. The site can return local currency. |
 
 `search_hotels` and `search_hotels_with_details` label longer rentals with
 `price_basis: "monthly"` and a `monthly_option` object. The latter includes
@@ -441,10 +445,23 @@ a confirmed final total. A price with an unknown unit stays unconverted.
 
 | Search | Ordering and scope |
 | --- | --- |
-| Hotels | Use `sort` with `price`, `expensive`, `rating`, `stars`, `distance` or `recommended`. Supported upstream sorts apply before provider page limits. Other sorts can rank only the collected results. |
+| Hotels | Use `sort` with `price`, `expensive`, `rating`, `stars`, `distance`, `recommended`, `newest` (alias `recent`) or `popularity`, plus the documented OpenBNB fields. Supported upstream sorts apply before provider page limits. Other sorts can rank only collected results with comparable fields. |
 | Accommodation | Discovery and room verification are separate steps. `max_candidates` limits properties checked for rooms, by default 5 and at most 8. `max_offers` limits matching offers, by default 12 and at most 40. |
 | Flights | Use `sort_by` with `cheapest`, `duration`, `departure` or `arrival`. A single return ticket and a pair of one-way tickets remain distinct products. |
 | Ground | Use `sort` with `price`, `duration`, `departure` or `arrival` for strict ordering within each direction. The default favors live prices and keeps different modes represented. At most 20 routes per direction are displayed, subject to the reply budget. `total_count` and `hidden_by_type` describe the collected routes. |
+
+Hotel search responses expose `ordering_by_source` for providers that returned
+a successful or partial search outcome. `scope: "upstream_before_pagination"`
+means the implemented selector was sent before that source's page cap;
+`scope: "fetched_results"` means the requested ranking cannot select better
+unseen source rows. Neither claims a complete market search. The record keeps
+`provider_status`, `source_order`, `source_price_basis` and source limitations.
+An advertised rent selector does not prove ordering by full contractual cost:
+`total_price` remains fetched-results scope, and HousingAnywhere's minimum
+advertised monthly rent is distinguished from selected-date rent.
+When no local publication date or popularity score exists, the original source
+order is preserved with that limitation. `ordering_metadata_partial` reports
+any optional source-order metadata that did not fit in the response.
 
 A full provider page can omit cheaper or faster options. Check
 `provider_statuses` and `completeness` before describing a result as the
@@ -489,8 +506,8 @@ or explicitly unavailable stays; the original offers remain in `sources`.
 When a row has a `detail_id`, send that field alone to `get_details`.
 Copy the exact ID from the selected result. A missing or expired entry
 returns `status: "expired"`. For flights, ground transport and cars, the
-ID opens the `search_snapshot` with the captured offers. Transitous also
-supports the direct trip lookup described below. Other transport channels
+ID opens the `search_snapshot` with the captured offers. Transitous, Swiss
+Transport and RegioJet also support the direct lookups described below. Other transport channels
 without a verified single-result endpoint report live follow-up as
 `unsupported`; they do not repeat a broad route search.
 
@@ -572,8 +589,9 @@ price remains unverified. Missing values do not mean zero, false or sold out.
 | `blueground` | Public property calendar followed by its rent breakdown. A quote is accepted only when the published calendar permits the stay. Period line-item totals are used instead of the monthly display amount; checkout-only charges remain unverified. |
 | `flatio` | The dated listing's rent, service fee, deposit, capacity, lease rules and calendar when supplied. The original currency is retained. Guest-specific extras and local taxes can remain unknown. |
 | `spotahome` | Original listing calendar and restrictions followed by the public dated quote. Contract rent and booking fees must reconcile with the reservation plus remaining payments. Administrative fees and the deposit are reported separately; utilities, guest-specific charges and tenant eligibility can remain unverified. |
-| `housinganywhere`, `uniplaces` | Published calendar, lease limits, occupancy and tenant restrictions when available. These facts alone do not establish a full contract price. |
-| `wunderflats` | Property or group facts and published restrictions; no verified full-stay quote endpoint. |
+| `housinganywhere` | Public rental-condition estimate for the original unit and exact inclusive rental dates. Full contract rent, first and later instalments and tenant fee must reconcile. Known required one-off costs are added; deposits, optional or uncertain costs and unresolved recurring charges remain separate. The source calls this an estimate: `stay_price_verified` remains false. |
+| `uniplaces` | The public dated listing can embed its full rent and payment schedule, tenant fee, admin fee and deposit. The adapter verifies original offer ID/version, requested dates, guest count, currency, rental months and all payment stages. It exposes a verified source total only when published mandatory costs are resolved; otherwise it retains a partial known-cost calculation. The authenticated standalone pricing API is not used. |
+| `wunderflats` | A specific fixed-rent unit can use the source's public cost-summary calculator. It provides the complete monthly schedule including partial months; known tenant and final-cleaning fees are added, with the refundable deposit separate. This calculator takes published prices rather than a listing ID, so it remains an estimate. Grouped, seasonal and open-ended listings retain explicit unsupported/partial limitations. |
 
 `stay_quote` distinguishes the priced stay, currency, nightly equivalent and
 the source's fee/tax coverage. A refundable deposit is separate from the cost
@@ -582,6 +600,20 @@ payment total; known refundable deposits are removed from comparable
 `total_price` only when the source confirms both refundability and inclusion.
 An unexplained total is not silently adjusted. Read `party_pricing_verified`
 before treating the amount as a quote for every requested guest.
+
+For the three sources above, the adapter converts trvl's exclusive `check_out`
+to the source's inclusive final rental date. It retains the requested stay,
+the sent source dates and, when supplied, the actual billed contract period.
+A source contract can bill beyond the requested nights. Amounts supplied as
+integer hundredths are converted once, preserving the original currency.
+`source_rent_total` is the complete source rent schedule;
+`known_cost_total` adds only resolved charges. Neither field promises that
+unknown taxes, utility charges or tenant-specific fees are zero.
+Read `price_components`, `unresolved_costs`, `published_mandatory_costs_known`
+and the separate deposit. Estimates and incomplete calculations do not expose
+comparable `total_price` or `nightly_price` and cannot pass
+`stay_price_verified`. A verified price is still separate from availability,
+tenant eligibility, occupancy and final checkout readiness.
 
 Flatio can also include internet speeds and up to ten review snippets.
 Anyplace can include published reviews. Landing retains unit and building
@@ -605,16 +637,25 @@ Trivago and other channels without a verified direct lookup retain
 
 ### Check a transport trip
 
-Transitous search rows preserve original references with `source: "transitous"`,
-`namespace: "motis_trip"` and `kind: "trip"`. Pass the returned reference or
-the row's `detail_id` to `get_details`. The lookup reads the source's trip
-schedule, stops, real-time updates and cancellation state when supplied.
-At most eight distinct trip references are checked per call.
+Pass the selected row's complete original `source_refs` or its `detail_id`
+to `get_details` with `category: "ground"`. Preserve the reference URL: it
+contains required service-day or station-segment context. At most eight
+distinct references are read, with a 45-second total deadline and at most
+15 seconds per lookup. No broad route re-search substitutes for a detail read.
 
-This is a vehicle trip, which can extend beyond the traveller's selected leg.
-Inspect `schedule_checked`, `fare_checked` and `availability_checked`:
-schedule information does not confirm a fare or a free seat. References from
-other selected channels remain in the response with their own status.
+| Source | Original reference | Fresh data and limits |
+| --- | --- | --- |
+| Transitous | `namespace: "motis_trip"`, `kind: "trip"`, original trip ID | Complete vehicle schedule, stops and source realtime/cancellation fields. The trip can extend beyond the selected leg. No fare or seat availability check. |
+| Swiss Transport | `namespace: "swiss_transport_trip"`, `kind: "trip"`, original trip ID plus its source service date in the URL | Exact original service's stops, schedule, delays, platforms and cancellation state when supplied. A service date is not inferred from a departure after midnight. `capacity1st`/`capacity2nd` are occupancy forecasts, not free-seat inventory. No fare check. |
+| RegioJet | `namespace: "regiojet_route"`, `kind: "route"`, original route ID plus departure/arrival station IDs, REGULAR tariff and EUR/CZK context in the URL | Original segment's class fares, free-seat counts, schedule and fare conditions. Prices cover one REGULAR adult. Credit-account fares and mandatory surcharges are separate. `quote_total_verified` stays false; no seat is reserved. Unsupported display currency requests use the source's EUR response without relabelling it as USD. |
+
+Inspect `schedule_checked`, `fare_checked`, `availability_checked` and
+`ticket_conditions_checked` separately. `verification_summary` counts the
+references where each check succeeded; it is not a claim about every source.
+The same native ID on another service day or station segment stays distinct.
+Wrong IDs, dates, segments, passenger tariffs or currencies cannot replace the
+selected result. Unsupported channels and failed references keep their own
+status; any `search_snapshot` remains the original search evidence.
 
 ### Flight calendar and stored price insights
 

@@ -15,8 +15,9 @@ import (
 )
 
 // transport.opendata.ch: keyless Swiss public-transport timetable API
-// (robots.txt "Allow: /"). It carries no fares; the ÖBB shop prices the same
-// trains, and ResolveGroundSources folds the two rows into one priced route.
+// (robots.txt "Allow: /"). Search consumes its unpriced timetable connections;
+// the ÖBB shop prices the same trains, and ResolveGroundSources folds the two
+// rows into one priced route. The separate Swiss /fare API is not requested.
 const swissTransportBase = "https://transport.opendata.ch/v1/"
 
 var swissTransportLimiter = newProviderLimiter(2 * time.Second)
@@ -31,8 +32,9 @@ type swissTransportResponse struct {
 		Transfers int                `json:"transfers"`
 		Sections  []struct {
 			Journey *struct {
-				Category string `json:"category"`
-				Name     string `json:"name"` // train number, zero-padded: "000512"
+				Category string             `json:"category"`
+				Name     string             `json:"name"` // train number, zero-padded: "000512"
+				Trip     swissTransportTrip `json:"trip"`
 			} `json:"journey"`
 			Walk      *struct{}          `json:"walk"`
 			Departure swissTransportStop `json:"departure"`
@@ -148,6 +150,9 @@ func parseSwissTransportConnections(body []byte, from, to string) ([]models.Grou
 			case sec.Journey != nil:
 				leg.Type = swissTransportLegType(sec.Journey.Category)
 				leg.Provider = strings.TrimSpace(sec.Journey.Category + " " + strings.TrimLeft(sec.Journey.Name, "0"))
+				if ref, ok := swissTransportTripRef(sec.Journey.Trip); ok {
+					route.SourceRefs = models.MergeSourceRefs(route.SourceRefs, []models.SourceRef{ref})
+				}
 			case sec.Walk != nil && leg.Departure.Station != leg.Arrival.Station:
 				// Walking between two stations is part of the trip; a
 				// same-station walk is only platform time.

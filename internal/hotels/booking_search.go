@@ -110,19 +110,8 @@ func buildBookingSearchURL(location, checkIn, checkOut, currency string, adults,
 		if filters := sources.AmenityValues("booking", opts.Amenities); len(filters) > 0 {
 			q.Set("nflt", strings.Join(filters, ";"))
 		}
-		switch opts.Sort {
-		case "price", "cheapest":
-			if opts.SortOrder != "desc" {
-				q.Set("order", "price")
-			}
-		case "rating":
-			if opts.SortOrder != "asc" {
-				q.Set("order", "review_score_and_price")
-			}
-		case "distance":
-			if opts.SortOrder != "desc" {
-				q.Set("order", "distance")
-			}
+		if order := sources.HotelOrderingFor("booking", opts.Sort, opts.SortOrder).SourceOrder; order != "" {
+			q.Set("order", order)
 		}
 	}
 	if currency != "" {

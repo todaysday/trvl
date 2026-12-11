@@ -83,6 +83,7 @@ func providersListOutputSchema() map[string]any {
 					"configuration_status": schemaStringDesc("Local configuration, without a live availability check."),
 					"search_tools":         schemaStringArrayDesc("Search tools accepting this source ID."),
 					"detail_capabilities":  detailCapabilitiesSchema(),
+					"sorting_capabilities": hotelSortingCapabilitiesSchema(),
 					"sellers":              schemaStringArrayDesc("Known labels including agencies, marketplaces and transport operators."),
 					"seller_scope":         schemaStringDesc("full for published labels, partial for known examples, dynamic when names depend on results, unavailable for non-selling entries."),
 					"sellers_complete":     schemaBoolDesc("Whether the adapter's entire static set of labels is known."),

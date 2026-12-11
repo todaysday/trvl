@@ -21,6 +21,7 @@ type searchCapture struct {
 	openbnb  *models.HotelSearchMetadata
 	stay     map[string]any
 	evidence []any
+	ordering *hotelOrderRequest
 }
 
 func searchCategory(name string) sources.Category {
@@ -67,6 +68,9 @@ func withSearchMetadata(tool ToolDef) ToolDef {
 	props["detail_metadata_partial"] = schemaBoolDesc("Some optional links or seller names did not fit. Narrow the search for a smaller response.")
 	if cat == sources.Hotels && tool.Name != "search_hotel_by_name" {
 		openBNBOutputSchema(props)
+		props["ordering_by_source"] = hotelOrderingBySourceSchema()
+		props["ordering_metadata_partial"] = schemaBoolDesc("Some source ordering metadata did not fit. Missing entries make no ordering claim; inspect providers_list or list_filters for complete capabilities.")
+		tool.Description += " Read ordering_by_source to distinguish ordering before source page limits from ranking only fetched results."
 	}
 	for _, key := range searchSections(cat) {
 		section, _ := props[key].(map[string]any)
@@ -95,6 +99,10 @@ func captureHotels(ctx context.Context, req hotelSearchRequest, rows []models.Ho
 		return
 	}
 	c.hotels = rows
+	// By-name lookup carries no search options and makes no ranking promise.
+	if req.Options.CheckIn != "" && req.Options.CheckOut != "" {
+		c.ordering = &hotelOrderRequest{sort: req.Options.Sort, direction: req.Options.SortOrder, dated: true}
+	}
 	captureSellers(ctx, rows)
 	adults := adultsFromGuests(req.Options.Guests, req.Options.ChildrenAges)
 	if adults < 1 {
@@ -208,11 +216,11 @@ func (c *searchCapture) annotate(content []ContentBlock, structured any) ([]Cont
 	// Keep the original ranking, prices, warnings, and standalone references.
 	// Reserve the size of the omission flag before allocating optional metadata.
 	size := func() int { return encodedSize(ToolCallResult{Content: out, StructuredContent: body}) }
-	remaining := replyBudget - size() - 48
+	remaining := replyBudget - size() - 96
 	if remaining < 0 && encodedSize(body["observed_sellers"]) > 128 {
 		body["observed_sellers"] = map[string][]string{}
 		body["detail_metadata_partial"] = true
-		remaining = replyBudget - size() - 48
+		remaining = replyBudget - size() - 96
 	}
 	if remaining < 0 && size() >= 49_000 {
 		return content, structured
@@ -222,6 +230,10 @@ func (c *searchCapture) annotate(content []ContentBlock, structured any) ([]Cont
 		list, _ := body[key].([]any)
 		visible += len(list)
 	}
+	if c.category == sources.Hotels && c.ordering != nil {
+		c.addHotelOrdering(body, remaining-detailIDBytes*visible)
+		remaining = replyBudget - size() - 96
+	}
 	if c.openbnb != nil {
 		note := c.addOpenBNB(body, params, remaining-detailIDBytes*visible)
 		if note != "" && len(out) > 0 && out[0].Type == "text" && mirror != 0 {
@@ -230,7 +242,7 @@ func (c *searchCapture) annotate(content []ContentBlock, structured any) ([]Cont
 		if alts, ok := body["date_alternatives"].([]any); ok {
 			visible += len(alts)
 		}
-		remaining = replyBudget - size() - 48
+		remaining = replyBudget - size() - 96
 	}
 	var rows []map[string]any
 	for _, key := range searchSections(c.category) {

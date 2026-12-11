@@ -15,17 +15,28 @@ import (
 )
 
 // DetailSupported describes a verified read-only endpoint, not an assumed
-// ability to reprice a booking link. MOTIS trip IDs already encode the service.
+// ability to reprice a booking link. Each adapter requires the original ID and
+// all public context needed to identify that particular trip or route segment.
 func DetailSupported(ref models.SourceRef) bool {
-	return ref.Source == "transitous" && ref.Namespace == "motis_trip" && ref.Kind == "trip" &&
-		ref.ID != "" && len(ref.ID) <= 4096 && strings.IndexFunc(ref.ID, func(r rune) bool { return r < ' ' || r == 127 }) < 0
+	if ref.ID == "" || len(ref.ID) > 4096 || strings.IndexFunc(ref.ID, func(r rune) bool { return r < ' ' || r == 127 }) >= 0 {
+		return false
+	}
+	switch ref.Source {
+	case "transitous":
+		return ref.Namespace == "motis_trip" && ref.Kind == "trip"
+	case "swiss_transport":
+		_, ok := swissTransportDetailQuery(ref)
+		return ok
+	case "regiojet":
+		_, ok := regioJetDetailQuery(ref)
+		return ok
+	}
+	return false
 }
 
-// TripDetails reads the complete vehicle trip, including intermediate stops
-// and realtime/cancellation fields when supplied. It does not check seats,
-// fares or the availability of the customer's selected ticket.
-// Contract: https://github.com/motis-project/motis/blob/master/openapi.yaml
-// /trip with tripId, also verified against the deployed Transitous v1 API.
+// TripDetails follows one original reference without searching the route again.
+// Verification flags describe only the data actually returned by that source;
+// timetable/occupancy information is never treated as a ticket or seat quote.
 func TripDetails(ctx context.Context, ref models.SourceRef) (map[string]any, error) {
 	if !DetailSupported(ref) {
 		return nil, fmt.Errorf("no verified ground detail endpoint for this reference")
@@ -33,6 +44,21 @@ func TripDetails(ctx context.Context, ref models.SourceRef) (map[string]any, err
 	if err := sources.Require(ctx, ref.Source); err != nil {
 		return nil, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	switch ref.Source {
+	case "swiss_transport":
+		return swissTransportTripDetails(ctx, ref)
+	case "regiojet":
+		return regioJetTripDetails(ctx, ref)
+	default:
+		return transitousTripDetails(ctx, ref)
+	}
+}
+
+// Contract: https://github.com/motis-project/motis/blob/master/openapi.yaml
+// /trip with tripId, also verified against the deployed Transitous v1 API.
+func transitousTripDetails(ctx context.Context, ref models.SourceRef) (map[string]any, error) {
 	if err := transitousLimiter.Wait(ctx); err != nil {
 		return nil, err
 	}

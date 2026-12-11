@@ -105,11 +105,13 @@ func buildHotelSearchRequest(args map[string]any) (hotelSearchRequest, error) {
 
 	order := strings.ToLower(strings.TrimSpace(argString(args, "sort")))
 	switch order {
-	case "", "price", "expensive", "rating", "distance", "stars", "recommended", "nightly_price", "total_price", "review_count", "nights_covered":
+	case "", "price", "expensive", "rating", "distance", "stars", "recommended", "nightly_price", "total_price", "review_count", "nights_covered", "newest", "popularity":
+	case "recent", "most_recent":
+		order = "newest"
 	case "cheapest":
 		order = "price"
 	default:
-		return hotelSearchRequest{}, fmt.Errorf("unsupported hotel sort %q (choose price, expensive, rating, distance, stars, recommended, nightly_price, total_price, review_count, or nights_covered)", order)
+		return hotelSearchRequest{}, fmt.Errorf("unsupported hotel sort %q (choose price, expensive, rating, distance, stars, recommended, newest, popularity, nightly_price, total_price, review_count, or nights_covered)", order)
 	}
 
 	// Parse amenities filter: comma-separated or JSON array, trimmed, lowercased.

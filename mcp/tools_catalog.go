@@ -20,8 +20,8 @@ import (
 // describe. No searches, probes or external tools are needed for discovery.
 func (s *Server) registerCatalogTools() {
 	for name, description := range map[string]string{
-		"providers_list": "List providers, sellers and direct detail capabilities for hotels, flights, ground transport and cars. Pass hotel dates for monthly_sources usable in sources. Read observed_sellers for actual sellers. Use list_providers for optional extensions.",
-		"list_filters":   "List shared search parameters and which filters each source supports before local evaluation.",
+		"providers_list": "List providers, sellers, direct detail capabilities and hotel sorting coverage. Pass hotel dates for monthly_sources usable in sources. Read observed_sellers for actual sellers. Use list_providers for optional extensions.",
+		"list_filters":   "List shared search parameters, filters and hotel sorting capabilities by source. Distinguish upstream ordering before pagination from ranking only fetched results.",
 		"list_amenities": "List accommodation amenities by provider, including OpenBNB labels, descriptions and usage.",
 	} {
 		props := map[string]Property{
@@ -51,26 +51,27 @@ func (s *Server) registerCatalogTools() {
 }
 
 type catalogEntry struct {
-	ID              string             `json:"id"`
-	Category        sources.Category   `json:"category"`
-	Kind            string             `json:"kind"`
-	Family          string             `json:"family,omitempty"`
-	Configuration   string             `json:"configuration_status"`
-	SearchTools     []string           `json:"search_tools"`
-	Sellers         []string           `json:"sellers"`
-	SellerScope     string             `json:"seller_scope"`
-	SellersComplete bool               `json:"sellers_complete"`
-	SellerParameter string             `json:"seller_parameter,omitempty"`
-	Modes           []string           `json:"modes,omitempty"`
-	SearchMinNights int                `json:"search_min_nights,omitempty"`
-	MonthlyMode     string             `json:"monthly_mode,omitempty"`
-	MonthlyEligible *bool              `json:"monthly_date_eligible,omitempty"`
-	RentalCheckOut  string             `json:"rental_check_out,omitempty"`
-	Minimum         string             `json:"minimum_stay,omitempty"`
-	Eligible        *bool              `json:"date_eligible,omitempty"`
-	MaxRooms        int                `json:"max_rooms,omitempty"`
-	ChildrenInput   string             `json:"children_input,omitempty"`
-	Details         detailCapabilities `json:"detail_capabilities"`
+	ID              string                            `json:"id"`
+	Category        sources.Category                  `json:"category"`
+	Kind            string                            `json:"kind"`
+	Family          string                            `json:"family,omitempty"`
+	Configuration   string                            `json:"configuration_status"`
+	SearchTools     []string                          `json:"search_tools"`
+	Sellers         []string                          `json:"sellers"`
+	SellerScope     string                            `json:"seller_scope"`
+	SellersComplete bool                              `json:"sellers_complete"`
+	SellerParameter string                            `json:"seller_parameter,omitempty"`
+	Modes           []string                          `json:"modes,omitempty"`
+	SearchMinNights int                               `json:"search_min_nights,omitempty"`
+	MonthlyMode     string                            `json:"monthly_mode,omitempty"`
+	MonthlyEligible *bool                             `json:"monthly_date_eligible,omitempty"`
+	RentalCheckOut  string                            `json:"rental_check_out,omitempty"`
+	Minimum         string                            `json:"minimum_stay,omitempty"`
+	Eligible        *bool                             `json:"date_eligible,omitempty"`
+	MaxRooms        int                               `json:"max_rooms,omitempty"`
+	ChildrenInput   string                            `json:"children_input,omitempty"`
+	Details         detailCapabilities                `json:"detail_capabilities"`
+	Sorting         *sources.HotelSortingCapabilities `json:"sorting_capabilities,omitempty"`
 }
 
 func (s *Server) sourceCatalog(ctx context.Context, name string, args map[string]any) ([]ContentBlock, any, error) {
@@ -110,6 +111,7 @@ func (s *Server) sourceCatalog(ctx context.Context, name string, args map[string
 	}
 	entries := []catalogEntry{}
 	perSource := map[string][]string{}
+	sortingBySource := map[string]sources.HotelSortingCapabilities{}
 	byAmenity := map[string][]string{}
 	for _, c := range []sources.Category{sources.Hotels, sources.Flights, sources.Ground, sources.Cars} {
 		if category != "" && c != category {
@@ -127,6 +129,9 @@ func (s *Server) sourceCatalog(ctx context.Context, name string, args map[string
 				}
 			case "list_filters":
 				perSource[id] = slices.DeleteFunc(searchFilters(c, id), func(key string) bool { return key == "currency" })
+				if c == sources.Hotels {
+					sortingBySource[id] = sources.HotelSortCapabilities(id)
+				}
 			case "providers_list":
 				entry := catalogEntry{
 					ID: id, Category: c, Kind: channelKind(id), Family: sources.Family(id),
@@ -145,6 +150,8 @@ func (s *Server) sourceCatalog(ctx context.Context, name string, args map[string
 					entry.Modes = ground.ProviderModes(id)
 				}
 				if c == sources.Hotels {
+					capabilities := sources.HotelSortCapabilities(id)
+					entry.Sorting = &capabilities
 					switch id {
 					case "hotelscombined":
 						entry.MaxRooms, entry.ChildrenInput = 1, "unsupported"
@@ -191,6 +198,10 @@ func (s *Server) sourceCatalog(ctx context.Context, name string, args map[string
 		result["tool"], result["parameters"], result["by_source"] = def.Name, def.InputSchema, perSource
 		result["request_currency"] = sources.RequestUSD
 		note = "Search requests ask for USD where supported. Quotes retain the currency actually returned. by_source lists supported upstream inputs. Other options may apply locally, during verification, or only to specific sources."
+		if category == sources.Hotels {
+			result["sorting_by_source"] = sortingBySource
+			note += " sorting_by_source lists implemented source orders before source page limits. Their price_basis can differ from complete stay cost. Search ordering_by_source reports the requested order's scope; neither scope guarantees complete inventory coverage."
+		}
 		if _, ok := perSource["openbnb"]; ok {
 			note += " OpenBNB uses children_ages only to count children. Individual ages are not sent. Supply infants and pets separately. Check the quoted dates and any relaxed amenities for each listing."
 		}

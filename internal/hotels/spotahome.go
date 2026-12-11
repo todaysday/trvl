@@ -48,6 +48,7 @@ import (
 	"time"
 
 	"github.com/MikkoParkkola/trvl/internal/models"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 	"golang.org/x/time/rate"
 )
 
@@ -145,9 +146,8 @@ func spotahomeDataURL(city string, page int, opts HotelSearchOptions) string {
 		q.Set("flexibleMoveIn", "0")
 		q.Set("flexibleMoveOut", "0")
 	}
-	switch nativeHotelOrder(opts) {
-	case "", "price", "cheapest":
-		q.Set("sortBy", "bestPrice")
+	if order := sources.HotelOrderingFor("spotahome", opts.Sort, opts.SortOrder).SourceOrder; order != "" {
+		q.Set("sortBy", order)
 	}
 	if len(q) > 0 {
 		u += "?" + q.Encode()

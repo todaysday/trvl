@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/MikkoParkkola/trvl/internal/ground"
 	"github.com/MikkoParkkola/trvl/internal/models"
@@ -21,7 +22,9 @@ func transportDetails(ctx context.Context, category sources.Category, refs []mod
 			missing[ref.Source] = true
 			continue
 		}
-		key := ref.Source + "\x00" + ref.Namespace + "\x00" + ref.ID
+		// The same Swiss trip ID can run on different service days; RegioJet
+		// route IDs can cover different station segments and quote currencies.
+		key := ref.Source + "\x00" + ref.Namespace + "\x00" + ref.Kind + "\x00" + ref.ID + "\x00" + ref.URL
 		if !seen[key] {
 			seen[key] = true
 			targets = append(targets, ref)
@@ -41,14 +44,31 @@ func transportDetails(ctx context.Context, category sources.Category, refs []mod
 	}
 	rows := make([]map[string]any, 0, len(targets))
 	succeeded := 0
+	scheduleChecked, fareChecked, availabilityChecked, conditionsChecked := 0, 0, 0, 0
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
 	for _, ref := range targets {
 		row := map[string]any{"source_ref": ref, "status": "error"}
-		details, err := groundTripDetails(ctx, ref)
+		lookupCtx, lookupCancel := context.WithTimeout(ctx, 15*time.Second)
+		details, err := groundTripDetails(lookupCtx, ref)
+		lookupCancel()
 		if err != nil {
 			row["error"] = err.Error()
 		} else {
 			row["status"], row["details"] = "ok", details
 			succeeded++
+			if details["schedule_checked"] == true {
+				scheduleChecked++
+			}
+			if details["fare_checked"] == true {
+				fareChecked++
+			}
+			if details["availability_checked"] == true {
+				availabilityChecked++
+			}
+			if details["ticket_conditions_checked"] == true {
+				conditionsChecked++
+			}
 		}
 		rows = append(rows, row)
 	}
@@ -58,5 +78,9 @@ func transportDetails(ctx context.Context, category sources.Category, refs []mod
 	} else if succeeded != len(rows) || len(missing) > 0 || omitted > 0 {
 		status = "partial"
 	}
-	return detailReply(body, status, fmt.Sprintf("Received current schedule details for %d of %d trip references. No fares, seats or ticket conditions were rechecked. Any search_snapshot remains the original result.", succeeded, len(rows)), rows)
+	body["verification_summary"] = map[string]int{
+		"schedule_references_checked": scheduleChecked, "fare_references_checked": fareChecked,
+		"availability_references_checked": availabilityChecked, "ticket_conditions_references_checked": conditionsChecked,
+	}
+	return detailReply(body, status, fmt.Sprintf("Refreshed provider details for %d of %d transport references. Schedules checked: %d; fares: %d; seat availability: %d; ticket conditions: %d. Checks apply only to each reference's stated service day, segment and passenger/tariff basis. Read each result's verification flags and limitations. Any search_snapshot remains the original result.", succeeded, len(rows), scheduleChecked, fareChecked, availabilityChecked, conditionsChecked), rows)
 }

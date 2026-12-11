@@ -162,7 +162,7 @@ func rentalHousingAnywhereTerms(facts map[string]any, ref models.SourceRef, body
 	// freePlaces is the listing's capacity, not the building's bedroom count.
 	rentalCapacity(facts, int(rentalNumber(listing["freePlaces"])), opts)
 	rentalLeaseLength(facts, opts, 0, 0, int(rentalNumber(listing["minimumStayMonths"])), int(rentalNumber(listing["maximumStay"])))
-	rentalPublishedCalendar(facts, listing["bookablePeriods"], "from", "to", opts)
+	rentalPublishedCalendar(facts, listing["bookablePeriods"], "from", "to", rentalInclusiveOptions(opts))
 	if opts.CheckIn != "" {
 		if exclusions, ok := listing["exclusions"].([]any); ok {
 			for _, raw := range exclusions {
@@ -194,7 +194,7 @@ func rentalUniplacesTerms(facts map[string]any, ref models.SourceRef, body []byt
 	rentalLeaseLength(facts, opts, int(rentalNumber(conditions["minimum_nights"])), 0, 0, 0)
 	availability := rentalPath(offer, "availabilities")
 	facts["availability_rules"] = availability["availability_rules"]
-	rentalPublishedCalendar(facts, rentalPath(availability, "standard_unitary")["available_periods"], "start_date", "end_date", opts)
+	rentalPublishedCalendar(facts, rentalPath(availability, "standard_unitary")["available_periods"], "start_date", "end_date", rentalInclusiveOptions(opts))
 	return nil
 }
 
@@ -207,7 +207,7 @@ func rentalWunderflatsTerms(facts map[string]any, ref models.SourceRef, body []b
 	if facts["listing_scope"] != "group" && rentalText(listing["_id"]) != RentalListingKey(ref) {
 		return fmt.Errorf("Wunderflats terms identify another listing")
 	}
-	rentalCopyTerms(facts, listing, "minBookingDuration", "maxBookingDuration", "rentalOption", "restrictions", "petRules", "smokingRules", "houseRulesText", "services", "pricing", "currency", "deposit", "fee", "finalCleaningFee")
+	rentalCopyTerms(facts, listing, "minBookingDuration", "maxBookingDuration", "rentalOption", "restrictions", "petRules", "smokingRules", "houseRulesText", "services", "pricing", "price", "currency", "deposit", "fee", "sftValue", "finalCleaningFee", "isUnlimited")
 	facts["amount_unit"] = "minor_currency_unit"
 	facts["security_deposit"] = map[string]any{"amount": listing["deposit"], "currency": listing["currency"], "amount_unit": "minor_currency_unit"}
 	// A group only proves membership. Its rates/capacity cannot establish the

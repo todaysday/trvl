@@ -36,11 +36,8 @@ func anyplaceNativeFilter(slug string, opts HotelSearchOptions) map[string]any {
 	if _, _, ok := stayDates(opts); ok {
 		f["moveInDate"], f["moveOutDate"] = opts.CheckIn, opts.CheckOut
 	}
-	switch nativeHotelOrder(opts) {
-	case "popularity":
-		f["orderBy"] = "popularity"
-	case "recommended", "top_picks":
-		f["orderBy"] = "top_picks"
+	if order := sources.HotelOrderingFor("anyplace", opts.Sort, opts.SortOrder).SourceOrder; order != "" {
+		f["orderBy"] = order
 	}
 	switch opts.RoomType {
 	case "entire_home":

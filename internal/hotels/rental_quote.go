@@ -29,10 +29,16 @@ type RentalDetailOptions struct {
 // Coverage (fees, taxes, occupancy) is described by each returned stay_quote.
 func RentalQuoteSupported(source string) bool {
 	switch source {
-	case "anyplace", "blueground", "flatio", "landing", "spotahome":
+	case "anyplace", "blueground", "flatio", "landing", "spotahome", "uniplaces":
 		return true
 	}
 	return false
+}
+
+// RentalEstimateSupported identifies public cost calculations that do not
+// establish a verified checkout total. Keep this separate from dated quotes.
+func RentalEstimateSupported(source string) bool {
+	return source == "housinganywhere" || source == "wunderflats"
 }
 
 func (o RentalDetailOptions) guests() int { return o.Adults + len(o.ChildrenAges) + o.Infants }
@@ -95,6 +101,11 @@ func RentalListingDetailsForStay(ctx context.Context, ref models.SourceRef, opti
 		u.RawQuery = url.Values{"from": {opts.CheckIn}, "to": {opts.CheckOut}}.Encode()
 		requestURL = u.String()
 	}
+	if ref.Source == "uniplaces" && opts.CheckIn != "" && opts.Rooms == 1 {
+		u, _ := url.Parse(requestURL)
+		u.RawQuery = url.Values{"move-in": {opts.CheckIn}, "move-out": {rentalInclusiveEnd(opts.CheckOut)}, "guests": {strconv.Itoa(opts.guests())}}.Encode()
+		requestURL = u.String()
+	}
 	body, effective, err := rentalRead(ctx, ref, requestURL, "text/html,application/xhtml+xml")
 	if err != nil {
 		return nil, err
@@ -112,7 +123,7 @@ func RentalListingDetailsForStay(ctx context.Context, ref models.SourceRef, opti
 	if err := rentalPublishedTerms(facts, ref, body, opts); err != nil {
 		facts["terms_error"] = err.Error()
 	}
-	if opts.CheckIn == "" || opts.Rooms > 1 || !RentalQuoteSupported(ref.Source) {
+	if opts.CheckIn == "" || opts.Rooms > 1 || !RentalQuoteSupported(ref.Source) && !RentalEstimateSupported(ref.Source) {
 		return facts, nil
 	}
 	switch ref.Source {
@@ -122,6 +133,12 @@ func RentalListingDetailsForStay(ctx context.Context, ref models.SourceRef, opti
 		err = rentalBluegroundQuote(ctx, facts, ref, body, opts)
 	case "spotahome":
 		err = rentalSpotahomeQuote(ctx, facts, ref, opts)
+	case "housinganywhere":
+		err = rentalHousingAnywhereQuote(ctx, facts, ref, opts)
+	case "uniplaces":
+		err = rentalUniplacesQuote(facts, ref, body, opts)
+	case "wunderflats":
+		err = rentalWunderflatsQuote(ctx, facts, ref, body, opts)
 	}
 	if err != nil {
 		facts["quote_status"] = "error"

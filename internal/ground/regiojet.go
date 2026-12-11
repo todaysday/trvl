@@ -50,15 +50,18 @@ type regiojetCityRaw struct {
 
 // regiojetSearchResult is a single route from the RegioJet search API.
 type regiojetSearchResult struct {
-	Currency       string   `json:"currency"`
-	DepartureTime  string   `json:"departureTime"`
-	ArrivalTime    string   `json:"arrivalTime"`
-	PriceFrom      float64  `json:"priceFrom"`
-	PriceTo        float64  `json:"priceTo"`
-	TransfersCount int      `json:"transfersCount"`
-	FreeSeatsCount int      `json:"freeSeatsCount"`
-	VehicleTypes   []string `json:"vehicleTypes"`
-	BookingURL     string   `json:"bookingUrl"`
+	ID                 string   `json:"id"`
+	DepartureStationID int64    `json:"departureStationId"`
+	ArrivalStationID   int64    `json:"arrivalStationId"`
+	Currency           string   `json:"currency"`
+	DepartureTime      string   `json:"departureTime"`
+	ArrivalTime        string   `json:"arrivalTime"`
+	PriceFrom          float64  `json:"priceFrom"`
+	PriceTo            float64  `json:"priceTo"`
+	TransfersCount     int      `json:"transfersCount"`
+	FreeSeatsCount     int      `json:"freeSeatsCount"`
+	VehicleTypes       []string `json:"vehicleTypes"`
+	BookingURL         string   `json:"bookingUrl"`
 }
 
 // regiojetLocationCache caches city lookups.
@@ -205,8 +208,11 @@ func cloneRegioJetCountries(src []regiojetCountry) []regiojetCountry {
 // SearchRegioJet searches RegioJet for routes between two city IDs on a date.
 // date is YYYY-MM-DD format.
 func SearchRegioJet(ctx context.Context, fromCityID, toCityID int, date string, opts SearchOptions) ([]models.GroundRoute, error) {
-	currency := opts.Currency
-	if currency == "" {
+	// The provider accepts only EUR/CZK. A display-currency request must not
+	// relabel its default EUR amount as USD/CHF when the body omits currency.
+	requestedCurrency := strings.ToUpper(strings.TrimSpace(opts.Currency))
+	currency := requestedCurrency
+	if currency != "CZK" {
 		currency = "EUR"
 	}
 
@@ -220,7 +226,9 @@ func SearchRegioJet(ctx context.Context, fromCityID, toCityID int, date string, 
 		"currency":         {strings.ToUpper(currency)},
 		"sort":             {"PRICE"},
 	}
-	if opts.MaxPrice > 0 {
+	// A budget in an unsupported display currency is applied after shared
+	// currency normalization, never sent upstream as an amount in euros.
+	if opts.MaxPrice > 0 && (requestedCurrency == "" || requestedCurrency == currency) {
 		params.Set("priceMax", fmt.Sprintf("%.0f", opts.MaxPrice))
 	}
 
@@ -232,6 +240,7 @@ func SearchRegioJet(ctx context.Context, fromCityID, toCityID int, date string, 
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-Currency", currency)
 
 	resp, err := rateLimitedDo(ctx, regiojetLimiter, req)
 	if err != nil {
@@ -293,6 +302,9 @@ func SearchRegioJet(ctx context.Context, fromCityID, toCityID int, date string, 
 			},
 			SeatsLeft:  seatsLeft,
 			BookingURL: buildRegioJetBookingURL(fromCityID, toCityID, date),
+		}
+		if ref, ok := regioJetRouteRef(r, route.Currency); ok {
+			route.SourceRefs = []models.SourceRef{ref}
 		}
 		routes = append(routes, route)
 	}

@@ -1,0 +1,30 @@
+{
+  "routes": [
+    {
+      "id": "8898869778",
+      "departureStationId": 372825000,
+      "departureTime": "2026-12-12T06:01:00.000+01:00",
+      "arrivalStationId": 3088864001,
+      "arrivalTime": "2026-12-12T08:40:00.000+01:00",
+      "vehicleTypes": [
+        "TRAIN"
+      ],
+      "transfersCount": 0,
+      "freeSeatsCount": 24,
+      "priceFrom": 10.5,
+      "priceTo": 18.5,
+      "creditPriceFrom": 10.3,
+      "creditPriceTo": 18.3,
+      "pricesCount": 4,
+      "actionPrice": false,
+      "surcharge": false,
+      "notices": false,
+      "support": false,
+      "nationalTrip": true,
+      "bookable": true,
+      "delay": null,
+      "travelTime": "02:39 h",
+      "vehicleStandardKey": "YELLOW"
+    }
+  ]
+}

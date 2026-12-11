@@ -135,13 +135,16 @@ func TestGroundRequestCurrencyDoesNotOverrideQuote(t *testing.T) {
 			_, _ = fmt.Fprint(w, `[]`)
 			return
 		}
-		if r.URL.Query().Get("currency") != "USD" {
-			t.Errorf("request %s lacks USD", r.URL)
-		}
 		switch {
 		case strings.HasSuffix(r.URL.Path, flixbusSearch):
+			if r.URL.Query().Get("currency") != "USD" {
+				t.Errorf("FlixBus request %s lacks USD", r.URL)
+			}
 			_, _ = fmt.Fprint(w, `{"trips":[{"results":{"a":{"status":"available","price":{"total":21,"currency":"eur"}}}}]}`)
 		case strings.HasSuffix(r.URL.Path, regiojetSearch):
+			if r.URL.Query().Get("currency") != "EUR" || r.Header.Get("X-Currency") != "EUR" {
+				t.Errorf("RegioJet must request supported EUR instead of labeling its fallback USD: %s %+v", r.URL, r.Header)
+			}
 			_, _ = fmt.Fprint(w, `{"currency":"USD","routes":[{"departureTime":"2099-06-07T12:00:00","arrivalTime":"2099-06-07T14:00:00","priceFrom":390,"priceTo":410,"currency":"CZK"}]}`)
 		default:
 			t.Errorf("unexpected request %s", r.URL)

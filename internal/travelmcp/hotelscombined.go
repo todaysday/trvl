@@ -364,18 +364,15 @@ func combinedSearchOptions(target string, req HotelRequest) (string, error) {
 		return "", err
 	}
 	q := u.Query()
-	switch req.Sort {
-	case "", "recommended":
-	case "cheapest", "price":
-		q.Set("sort", "price_a")
-	case "expensive":
-		q.Set("sort", "price_b")
-	case "rating":
-		q.Set("sort", "userrating_b")
-	case "stars":
-		q.Set("sort", "stars_b")
-	case "distance":
-		q.Set("sort", "distance_a")
+	order := sources.HotelOrderingFor("hotelscombined", req.Sort, req.SortOrder)
+	switch order.Sort {
+	case "recommended", "cheapest", "price", "nightly_price", "total_price", "rating", "stars", "distance":
+		// Unsupported reverse directions keep discovery order; only fetched
+		// rows can then be ranked. Never reverse the first ascending page.
+		q.Del("sort")
+		if order.SourceOrder != "" {
+			q.Set("sort", order.SourceOrder)
+		}
 	default:
 		return "", fmt.Errorf("HotelsCombined sort %q is not supported", req.Sort)
 	}

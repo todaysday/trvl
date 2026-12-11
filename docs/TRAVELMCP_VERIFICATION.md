@@ -1,5 +1,10 @@
 # TravelMCP 2.0 verification record
 
+For the 2026-12-11 rental, original-trip detail and ordering follow-ups, see
+[the current source follow-up record](TRAVELMCP_SOURCE_FOLLOWUPS.md).
+The dated record below describes the earlier integration checkpoint and its
+limitations at that time; its deferred-source list is historical.
+
 Verified on 2026-12-09 against trvl baseline
 `bd7aad9c3fee1f8248d4e674cb78adcf21aeecdd`. This record covers the ready-source
 integration (concept stages A/B) and the internal Gottem CLI client. It does
@@ -60,7 +65,7 @@ These checks did not create bookings, spend scraping-provider credits or alter
 the production deployment. Results and prices are snapshots, not guarantees
 of future availability.
 
-## Deferred stages
+## Earlier deferred stages (2026-12-09 snapshot)
 
 The Gottem fork is being released separately. The Go client matches its
 free-only CLI/JSON contract, including quota and domain state, attempt reports

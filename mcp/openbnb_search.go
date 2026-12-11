@@ -115,9 +115,9 @@ func applyOpenBNBSearchOptions(args map[string]any, opts *hotels.HotelSearchOpti
 			if direction == "desc" {
 				opts.Sort = "expensive"
 			}
-		case "rating", "nightly_price", "total_price", "review_count", "nights_covered":
+		case "rating", "nightly_price", "total_price", "review_count", "nights_covered", "newest", "popularity":
 		default:
-			return fmt.Errorf("sort_order requires an explicit price, expensive, nightly_price, total_price, rating, review_count or nights_covered sort")
+			return fmt.Errorf("sort_order requires an explicit price, expensive, nightly_price, total_price, rating, review_count, nights_covered, newest or popularity sort")
 		}
 		opts.SortOrder = direction
 	}
