@@ -8,12 +8,14 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/models"
 )
 
-// A monthly catalogue entry does not verify any dates. Only priced leases
+// A catalogue entry alone never confirms availability. Only priced leases
 // requiring a later checkout also carry a full-month comparison.
 type monthlyAlternative struct {
 	Name                string                    `json:"name"`
 	HotelID             string                    `json:"hotel_id,omitempty"`
 	HeadlineProvider    string                    `json:"headline_provider,omitempty"`
+	Address             string                    `json:"address,omitempty"`
+	PropertyType        string                    `json:"property_type,omitempty"`
 	BookingURL          string                    `json:"booking_url,omitempty"`
 	SourceRefs          []models.SourceRef        `json:"source_refs,omitempty"`
 	PriceScope          string                    `json:"price_scope,omitempty"`
@@ -94,7 +96,7 @@ func separateMonthlyAlternatives(rows []models.HotelResult, need models.Accommod
 		}
 		alt := monthlyAlternative{
 			Name: h.Name, HotelID: h.HotelID, HeadlineProvider: h.HeadlineProvider, BookingURL: h.BookingURL,
-			SourceRefs: h.SourceRefs, PriceBasis: h.PriceBasis, MonthlyOption: h.MonthlyOption,
+			SourceRefs: h.SourceRefs, PriceBasis: h.PriceBasis, MonthlyOption: h.MonthlyOption, PropertyType: h.PropertyType, Address: h.Address,
 			Price: h.Price, Currency: h.Currency, PriceUnavailable: h.Price <= 0,
 			PriceScope: h.PriceScope, MonthlyBilling: h.MonthlyBilling, MinStayNights: h.MinStayNights, MinStayMonths: h.MinStayMonths,
 			UnverifiedAmenities: h.UnverifiedAmenities, PriceWarnings: h.PriceWarnings,
@@ -125,6 +127,7 @@ func monthlyOptionSchema() map[string]any {
 func monthlyAlternativeSchema() map[string]any {
 	return map[string]any{"type": "object", "properties": map[string]any{
 		"name": schemaString(), "hotel_id": schemaString(), "headline_provider": schemaString(),
+		"property_type": schemaString(), "address": schemaString(),
 		"booking_url": schemaString(), "source_refs": schemaArray(sourceReferenceSchema()),
 		"price_basis": schemaString(), "monthly_option": monthlyOptionSchema(),
 		"price": schemaNumDesc("Advertised rent for one month, excluding unconfirmed fees."), "currency": schemaString(),

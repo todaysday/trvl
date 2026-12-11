@@ -50,7 +50,9 @@ func intentParameters(schema InputSchema) string {
 			optional = append(optional, name+":"+kind)
 		}
 	}
-	return strings.Join(append(required, optional...), ", ")
+	// The same list is returned in text and structuredContent. Keep every
+	// name and type, but avoid duplicating a space after each separator.
+	return strings.Join(append(required, optional...), ",")
 }
 
 func (s *Server) listTravelIntents(_ context.Context, _ map[string]any, _ ElicitFunc, _ SamplingFunc, _ ProgressFunc) ([]ContentBlock, any, error) {

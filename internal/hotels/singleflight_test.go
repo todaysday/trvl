@@ -193,7 +193,9 @@ func TestHotelSearchKey_FilterRegressionCoverage(t *testing.T) {
 }
 
 func TestHotelSearchKey_NormalizesEffectiveSearchInputs(t *testing.T) {
+	// This equivalence is specific to providers with a three-page default.
 	base := HotelSearchOptions{
+		Sources:   []string{"google_hotels"},
 		CheckIn:   "2026-06-15",
 		CheckOut:  "2026-06-18",
 		Guests:    2,

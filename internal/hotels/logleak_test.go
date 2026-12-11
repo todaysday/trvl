@@ -112,8 +112,8 @@ func TestBluegroundDetailHopFailureLogsNoURLOrPath(t *testing.T) {
 	}
 
 	buf := captureLogs(t)
-	if _, err := SearchBlueground(context.Background(), "Athens, Greece", HotelSearchOptions{}); err != nil {
-		t.Fatalf("search: %v", err)
+	if _, err := SearchBlueground(context.Background(), "Athens, Greece", HotelSearchOptions{}); err == nil {
+		t.Fatal("expected the failed detail request to surface as a search error")
 	}
 	assertAbsentFromRecords(t, buf, detailPath, srv.URL)
 }

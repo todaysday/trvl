@@ -259,6 +259,21 @@ seller confirms it. Check `unverified_amenities`, room-level evidence and
 each rate's own terms. Generic breakfast availability and breakfast included
 in the price are separate criteria.
 
+### PriceWin and Google Hotels filters
+
+Use `list_filters` with a provider ID to inspect its supported inputs.
+With `sources: ["pricewin"]`, keep the city in `location` and pass the
+property in `hotel_name` and the neighborhood, beach or landmark in `area`.
+For example, use `Berlin`, `Park Inn by Radisson` and `Alexanderplatz`.
+When the caller supplies a city, `search_hotel_by_name` forwards its
+existing `name` to PriceWin automatically.
+
+With `sources: ["ghotels"]`, use `special_offers: true` to request deals.
+The `brands` array accepts `IHG`, `BEST_WESTERN`, `CHOICE`, `HILTON`,
+`ACCOR`, `HYATT`, `MARRIOTT`, `WYNDHAM` and `FOUR_SEASONS`. The separate
+`brand` input filters property names by substring. In a mixed search,
+source-specific filters apply only to the channel that supports them.
+
 ## OpenBNB dates and search controls
 
 The MCP inputs mirror the [community branch of the Airbnb fork](https://github.com/todaysday/mcp-server-airbnb/tree/fae6bfd60d65b534cce1be4119799908f3206363).
@@ -310,8 +325,9 @@ The seven monthly-only channels are `anyplace`, `wunderflats`,
 These channels participate from **22 requested nights**. Anyplace currently
 supports New York and San Francisco. Its first page lists base rents. USD
 is inferred from the verified US markets when a card lacks a currency.
-HousingAnywhere requests one page by default and accepts up to three with
-`max_pages`. A page limit or repeated page leaves partial coverage. In `providers_list`,
+HousingAnywhere, Landing, Blueground, Spotahome and Flatio request one page by default
+and accept up to three with `max_pages`. A page limit or repeated page
+leaves partial coverage. In `providers_list`,
 `search_min_nights: 22` describes when discovery starts and
 `minimum_stay: "calendar_month"` describes the rental period. The paired dates
 set `date_eligible`. For a shorter stay that qualifies for comparison, the
@@ -319,13 +335,30 @@ catalog also gives the later `rental_check_out`. Individual listings can
 require longer stays.
 
 For example, a search from 1 to 23 February 2027 covers 22 nights. Ordinary
-hotels keep those dates. The monthly sources return city catalogues without
-checking dates. The comparison assumes a lease through 1 March, covering 28
-nights. A monthly rent of USD 660 costs the equivalent of USD 30 for each
+hotels keep those dates. The comparison assumes a lease through 1 March,
+covering 28 nights. A monthly rent of USD 660 costs the equivalent of USD 30 for each
 of the 22 nights the traveller would use. The full USD 660
 counts against `max_total_price`. A search ending on 22 February covers only
 21 nights and skips monthly-only providers. At month-end the proposed checkout
 is clamped to the last valid day of the next month.
+
+### Rental dates and monthly rates
+
+HousingAnywhere, Landing, Blueground, Spotahome and Flatio use the proposed lease dates
+when a monthly comparison extends the trip. Each search requests a single
+period per channel. The other rental catalogues supply starting prices.
+Check the selected dates and guest limits before relying on a price.
+
+| Source | How to interpret the listing |
+| --- | --- |
+| `anyplace` | Uses advertised base rents and checks known room capacity and earliest move-in. |
+| `uniplaces` | Uses the embedded city catalogue and distinguishes rooms from whole properties. Known occupancy limits apply before ranking. |
+| `wunderflats` | Excludes homes with too few places. Check the exact unit when a listing links to a group. |
+| `housinganywhere` | Requests exact dates with date flexibility disabled and prices in USD. The search checks available places and uses the move-in month's rate for a seasonal contract. Check eligibility restrictions in the listing description. |
+| `landing` | Uses the displayed rent or the total for exactly one calendar month. A bare city may cover a metro area. Use an explicit state to narrow the market and check `address`. Occupancy needs verification. |
+| `blueground` | Checks that the rent applies to the requested lease dates. Monthly charges can be included before taxes. The undated minimum on the detail page can be lower. Sorting applies to retrieved pages. |
+| `spotahome` | Sends dates with zero flexibility and the number of tenants. A published minimum is a starting rate. A displayed range can cover different rates. |
+| `flatio` | Sends dates, guest count and supported filters before pagination. Uses the published total for the proposed month, including when the average per 30 days is lower. Outside a one-month comparison the dated total is a `room_total`. The site can return local currency. |
 
 `search_hotels` and `search_hotels_with_details` label longer rentals with
 `price_basis: "monthly"` and a `monthly_option` object. The latter includes
@@ -334,7 +367,9 @@ is clamped to the last valid day of the next month.
 lease terms, occupancy, availability and additional charges separately.
 
 `search_accommodations` reports monthly listings in `monthly_alternatives`.
-The advertised monthly rent appears as `price` and `currency`. A missing rent
+Read `property_type` and `address` when supplied to distinguish a private
+room from a whole home and check the actual locality. The advertised
+monthly rent appears as `price` and `currency`. A missing rent
 sets `price_unavailable`. Priced leases extending past the requested checkout
 also include `monthly_option`. A reliable conversion of the full rent can
 satisfy `max_total_price`. Its amount and currency appear in `comparable_price`
@@ -359,6 +394,11 @@ currency argument. PriceWin Hotels uses `priceCurrency` only for the search
 limits. Always read the currency on each original quote. This request policy
 leaves the CLI currency controls, explicitly denominated calculations such
 as `BudgetEUR`, existing watches and stored bookings unchanged.
+
+Price sorting keeps unconverted quotes together by currency after amounts
+comparable in the requested currency. Automatic district suggestions apply
+to the `recommended` order. User-selected district filters still apply to
+price searches before the result limit.
 
 For a stay of four nights, a quoted nightly rate of
 USD 60 gives `nightly_price: 60`, `total_price: 240` and
@@ -483,6 +523,12 @@ rents or a minimum stay, depending on the page. Treat `availability_checked`
 and `stay_price_verified` as false. At Wunderflats, `listing_scope: "group"`
 marks shared information about several units. Verify the specific unit separately.
 A link without identifiable facts can yield `unsupported`.
+
+Flatio can include internet speeds, lease terms, the dates of its advertised
+rate, and up to ten review snippets. Landing can include unit and building
+photos, amenities, and fees when published. Blueground can
+include unit details and `lowest_monthly_rent`. These facts come from
+the original listing. No second city search is needed.
 
 ### Check PriceWin details
 

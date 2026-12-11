@@ -161,6 +161,8 @@ func hotelPricesOutputSchema() interface{} {
 func hotelSearchInputProperties() map[string]Property {
 	return map[string]Property{
 		"location":                      {Type: "string", Description: "Location name or address (e.g., Helsinki, Tokyo, Manhattan New York)"},
+		"hotel_name":                    {Type: "string", Description: "PriceWin only. Filter by property name. Keep the city in location."},
+		"area":                          {Type: "string", Description: "PriceWin only. Filter within the city by neighborhood, beach or landmark. For example, set location to London and area to Shoreditch."},
 		"check_in":                      {Type: "string", Description: "Check-in date in YYYY-MM-DD format"},
 		"check_out":                     {Type: "string", Description: "Requested check-out in YYYY-MM-DD format. From 22 nights, results may also include a full-month rental with a later rental_check_out."},
 		"guests":                        {Type: "integer", Description: "Number of guests (default: 2)"},
@@ -200,6 +202,8 @@ func hotelSearchInputProperties() map[string]Property {
 		"free_cancellation":             {Type: "boolean", Description: "Only show hotels with free cancellation (default: false)"},
 		"refundable_required":           {Type: "boolean", Description: "Only treat refundable or free-cancellation room rates as matching the requested need (default: false)"},
 		"property_type":                 {Type: "string", Description: "Filter by property type: hotel, apartment, hostel, resort, bnb, or villa (default: no filter)"},
+		"brands":                        {Type: "array", Items: &Property{Type: "string"}, Description: "ghotels only. Brand families include " + gHotelsBrandFamilies + "."},
+		"special_offers":                {Type: "boolean", Description: "ghotels only. Request active deals."},
 		"brand":                         {Type: "string", Description: "Filter by hotel brand/chain name (case-insensitive substring match, e.g. hilton, marriott, ibis)"},
 		"eco_certified":                 {Type: "boolean", Description: "Only show eco-certified hotels with sustainability certifications (default: false)"},
 		"min_bedrooms":                  {Type: "integer", Description: "Minimum number of bedrooms (Airbnb, default: no filter)"},

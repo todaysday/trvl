@@ -210,7 +210,7 @@ func runHotels(cmd *cobra.Command, args []string) error {
 
 	result, err := hotels.SearchHotels(ctx, location, opts)
 	if err == nil && prefs != nil {
-		result.Hotels = preferences.FilterHotels(result.Hotels, location, prefs)
+		result.Hotels = preferences.FilterHotelsForSort(result.Hotels, location, prefs, opts.Sort)
 		result.Count = len(result.Hotels)
 	}
 	if err != nil {

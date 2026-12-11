@@ -7,7 +7,8 @@ package hotels
 // than the night). These lettings are invisible to nightly hotel/OTA providers,
 // so they fill a real gap for relocations, student stays, and remote-work trips.
 //
-// Unauthenticated feasibility (recon-verified):
+// Dated searches use the public search page (housinganywhere_public.go).
+// The older undated search works as follows:
 //   - Listing results are served by Algolia, NOT api.housinganywhere.com. The
 //     public site is a thin client over a search-only Algolia index.
 //   - Auth is a STATIC PUBLIC search-only Algolia app-id + search key. We do not
@@ -456,12 +457,12 @@ func haGet(ctx context.Context, rawurl, accept string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 }
 
-// SearchHousingAnywhere searches HousingAnywhere's Algolia index for mid-term
+// SearchHousingAnywhere searches HousingAnywhere for mid-term
 // rentals near a location. It is non-fatal by contract: callers treat any error
 // as "zero results". Returns nil, nil when disabled (test mode).
 //
-// Credentials are runtime-harvested and cached; on an auth rejection (rotated
-// key) it invalidates the cache and retries once with a fresh harvest.
+// Apply dates and sorting before pagination. A cheap undated results page
+// can contain only listings that require a lease of several months.
 func SearchHousingAnywhere(ctx context.Context, location string, opts HotelSearchOptions) ([]models.HotelResult, error) {
 	if !housinganywhereEnabled {
 		return nil, nil
@@ -469,6 +470,9 @@ func SearchHousingAnywhere(ctx context.Context, location string, opts HotelSearc
 	city, country := haDestinationFromLocation(location)
 	if city == "" {
 		return nil, fmt.Errorf("housinganywhere: location is required")
+	}
+	if opts.CheckIn != "" || opts.CheckOut != "" {
+		return haDatedSearch(ctx, city, country, monthlyProviderOptions("housinganywhere", opts))
 	}
 
 	index := haIndexForSort(opts.Sort)

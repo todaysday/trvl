@@ -251,15 +251,23 @@ func searchGHotels(ctx context.Context, client *mcpbridge.Client, req HotelReque
 		"adults": req.Adults, "children": len(req.ChildrenAges), "child_ages": req.ChildrenAges, "currency": req.Currency, "max_results": nil}
 	// Explicit null disables the Python wrapper's local result slice.
 	// Filtering, deduplication and final truncation belong to the caller.
+	// For one fixed stay, ascending nightly and total costs have the same
+	// ranking. Unsupported directions are sorted locally after discovery.
+	direction := strings.ToLower(strings.TrimSpace(req.SortOrder))
+	args["sort_by"] = "RELEVANCE"
 	switch strings.ToLower(strings.TrimSpace(req.Sort)) {
-	case "", "price", "cheapest":
-		args["sort_by"] = "LOWEST_PRICE"
+	case "", "price", "cheapest", "nightly_price", "total_price":
+		if direction != "desc" {
+			args["sort_by"] = "LOWEST_PRICE"
+		}
 	case "rating":
-		args["sort_by"] = "HIGHEST_RATING"
+		if direction != "asc" {
+			args["sort_by"] = "HIGHEST_RATING"
+		}
 	case "review_count":
-		args["sort_by"] = "MOST_REVIEWED"
-	default:
-		args["sort_by"] = "RELEVANCE"
+		if direction != "asc" {
+			args["sort_by"] = "MOST_REVIEWED"
+		}
 	}
 	switch req.PropertyType {
 	case "apartment", "vacation_rental", "villa", "entire_apartment":
@@ -271,6 +279,12 @@ func searchGHotels(ctx context.Context, client *mcpbridge.Client, req HotelReque
 			stars = append(stars, i)
 		}
 		args["hotel_class"] = stars
+	}
+	if len(req.Brands) != 0 {
+		args["brands"] = req.Brands
+	}
+	if req.SpecialOffers {
+		args["special_offers"] = true
 	}
 	if req.EcoCertified {
 		args["eco_certified"] = true

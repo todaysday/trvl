@@ -187,6 +187,35 @@ func buildHotelSearchRequest(args map[string]any) (hotelSearchRequest, error) {
 		MustHaveWorkspace:           argBool(args, "must_have_workspace", false),
 	}
 
+	// Provider-specific filters should neither reject searches scoped to
+	// other providers nor split their shared search keys.
+	if sources.Allows(selected, "ghotels") {
+		opts.Brands, err = parseGHotelsBrands(args)
+		if err != nil {
+			return hotelSearchRequest{}, err
+		}
+		if raw, exists := args["special_offers"]; exists {
+			value, ok := raw.(bool)
+			if !ok {
+				return hotelSearchRequest{}, fmt.Errorf("special_offers must be a boolean")
+			}
+			opts.SpecialOffers = value
+		}
+	}
+	if sources.Allows(selected, "pricewin") {
+		for _, field := range []struct {
+			name string
+			to   *string
+		}{{"hotel_name", &opts.HotelName}, {"area", &opts.Area}} {
+			if raw, exists := args[field.name]; exists {
+				value, ok := raw.(string)
+				if !ok || strings.TrimSpace(value) == "" {
+					return hotelSearchRequest{}, fmt.Errorf("%s must be a nonempty string", field.name)
+				}
+				*field.to = strings.TrimSpace(value)
+			}
+		}
+	}
 	if err := applyOpenBNBSearchOptions(args, &opts); err != nil {
 		return hotelSearchRequest{}, err
 	}
@@ -265,7 +294,7 @@ func runHotelSearch(ctx context.Context, req hotelSearchRequest) (*models.HotelS
 
 	// Post-filter with preference-based filters (dormitories, en-suite, districts).
 	if req.Prefs != nil {
-		result.Hotels = preferences.FilterHotels(result.Hotels, req.Location, req.Prefs)
+		result.Hotels = preferences.FilterHotelsForSort(result.Hotels, req.Location, req.Prefs, req.Options.Sort)
 		result.Count = len(result.Hotels)
 	}
 

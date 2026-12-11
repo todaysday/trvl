@@ -80,11 +80,16 @@ func hotelSearchKey(location string, opts HotelSearchOptions) string {
 	opts.Currency = strings.ToUpper(opts.Currency)
 	config := sources.ConfigurationKey()
 	// The native cap of three is unsafe for OpenBNB (up to five) and
-	// PriceWin (up to twenty). HousingAnywhere defaults to a single page.
+	// PriceWin (up to twenty). Some rental catalogues default to a single
+	// page, even in a mixed search with Google's three-page default.
 	bridge := (len(opts.Sources) > 0 || config != "none") &&
 		(sources.Allows(opts.Sources, "openbnb") || sources.Allows(opts.Sources, "pricewin"))
-	monthlyDefault := opts.MaxPages <= 0 && sources.Allows(opts.Sources, "housinganywhere") && allowsMonthly(opts)
-	if !bridge && !monthlyDefault {
+	onePageDefault := sources.Allows(opts.Sources, "flatio") || allowsMonthly(opts) &&
+		(sources.Allows(opts.Sources, "housinganywhere") || sources.Allows(opts.Sources, "blueground") ||
+			sources.Allows(opts.Sources, "landing") || sources.Allows(opts.Sources, "spotahome"))
+	if !bridge && onePageDefault && opts.MaxPages <= 0 {
+		opts.MaxPages = 0
+	} else if !bridge {
 		opts.MaxPages = hotelPageLimit(opts.MaxPages)
 	}
 	key := struct {

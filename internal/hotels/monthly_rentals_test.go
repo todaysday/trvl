@@ -174,7 +174,7 @@ func TestFlatioTagsMonthlyOnlyWhenTheUnitSaysMonth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	monthly, err := parseFlatioHTML(vienna, "")
+	monthly, err := parseFlatioHTML(vienna, HotelSearchOptions{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestFlatioTagsMonthlyOnlyWhenTheUnitSaysMonth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	nightly, err := parseFlatioHTML(lisbon, "")
+	nightly, err := parseFlatioHTML(lisbon, HotelSearchOptions{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

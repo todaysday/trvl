@@ -178,7 +178,7 @@ func SearchWunderflats(ctx context.Context, location string, opts HotelSearchOpt
 		(lr.Total == 0 && lr.ItemsPerPage > 0 && len(lr.Items) >= lr.ItemsPerPage) {
 		opts.markLimited("page_limit")
 	}
-	hotels := parseWunderflatsListings(pd.ListingResults)
+	hotels := wunderflatsRows(pd.ListingResults, opts.Guests)
 	slog.Debug("wunderflats results", "location", location,
 		"count", len(hotels), "total", pd.ListingResults.Total)
 	return hotels, nil
@@ -313,9 +313,13 @@ func decodeNestedJSON(raw json.RawMessage) (json.RawMessage, error) {
 // parseWunderflatsListings maps a listingResults payload to HotelResults.
 // A rent is comparable only in the currency supplied by the listing.
 func parseWunderflatsListings(lr wunderflatsListingResults) []models.HotelResult {
+	return wunderflatsRows(lr, 0)
+}
+
+func wunderflatsRows(lr wunderflatsListingResults, guests int) []models.HotelResult {
 	results := make([]models.HotelResult, 0, len(lr.Items))
 	for _, it := range lr.Items {
-		if strings.TrimSpace(it.ID) == "" {
+		if strings.TrimSpace(it.ID) == "" || (it.Accommodates > 0 && guests > it.Accommodates) {
 			continue
 		}
 		// GOTCHA: price is in cents.
@@ -339,6 +343,9 @@ func parseWunderflatsListings(lr wunderflatsListingResults) []models.HotelResult
 			Address:      wunderflatsAddressLine(it.Address),
 			Neighborhood: strings.TrimSpace(it.Address.City),
 			PropertyType: "apartment",
+		}
+		if it.Accommodates <= 0 {
+			h.PriceWarnings = []string{"occupancy_unverified"}
 		}
 		// GOTCHA: coordinates are GeoJSON [lng, lat] -> swap to lat, lon.
 		if len(it.Address.Location.Coordinates) == 2 {

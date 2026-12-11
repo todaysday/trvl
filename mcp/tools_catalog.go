@@ -159,9 +159,9 @@ func (s *Server) sourceCatalog(ctx context.Context, name string, args map[string
 					if ci != "" {
 						ok := hotels.MonthlyStayEligible(ci, co)
 						entry.MonthlyEligible = &ok
+						entry.RentalCheckOut = hotels.MonthlyComparisonCheckOut(ci, co)
 						if entry.MonthlyMode == "monthly_only" {
 							entry.Eligible = &ok
-							entry.RentalCheckOut = hotels.MonthlyComparisonCheckOut(ci, co)
 						}
 					}
 				}
@@ -285,9 +285,9 @@ func searchFilters(c sources.Category, id string) []string {
 				" sort sort_order max_pages target_results cursor superhost instant_book guest_favorite luxe private_bathroom host_languages" +
 				" place_id ne_lat ne_lng sw_lat sw_lng date_flexibility_days discover_partial_stays min_partial_nights max_partial_searches"
 		case "ghotels":
-			fields = dated + " children_ages min_price max_price min_rating property_type stars sort free_cancellation refundable_required eco_certified"
+			fields = dated + " brands special_offers children_ages min_price max_price min_rating property_type stars sort free_cancellation refundable_required eco_certified"
 		case "pricewin":
-			fields = dated + " rooms children_ages min_price max_price max_pages"
+			fields = dated + " hotel_name area rooms children_ages min_price max_price max_pages"
 		case "hotelscombined":
 			// Only USD quotes are parsed. Price limits are checked locally.
 			fields = "location check_in check_out guests stars sort min_rating property_type max_pages free_cancellation refundable_required hotelscombined_sites hotelscombined_excluded_sites hotelscombined_types hotelscombined_styles hotelscombined_deals"
@@ -296,7 +296,15 @@ func searchFilters(c sources.Category, id string) []string {
 		case "booking", "expedia", "airbnb":
 			fields = dated
 		case "housinganywhere":
-			fields = "location sort max_pages"
+			fields = "location check_in check_out currency sort sort_order max_pages"
+		case "landing":
+			fields = "location check_in check_out sort sort_order max_pages"
+		case "blueground":
+			fields = "location check_in check_out max_pages"
+		case "spotahome":
+			fields = "location check_in check_out guests sort max_pages"
+		case "flatio":
+			fields = "location check_in check_out guests sort max_pages property_type room_type min_bedrooms instant_book pets"
 		default:
 			fields = "location"
 		}

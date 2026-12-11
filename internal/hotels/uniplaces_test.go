@@ -76,8 +76,8 @@ func TestParseUniplacesOffersFixture(t *testing.T) {
 	if first.Lon > -9 || first.Lon < -10 {
 		t.Errorf("first lon = %v, want ~-9.19 (coordinate order [lat,lon])", first.Lon)
 	}
-	if first.PropertyType != "apartment" {
-		t.Errorf("first property type = %q, want apartment", first.PropertyType)
+	if first.PropertyType != "private_room" {
+		t.Errorf("first property type = %q, want private_room", first.PropertyType)
 	}
 	if !strings.Contains(first.BookingURL, "/accommodation/lisbon/846117") {
 		t.Errorf("first booking URL = %q", first.BookingURL)

@@ -2,39 +2,10 @@ package hotels
 
 // Landing (hellolanding.com) furnished mid-term apartment provider.
 //
-// Landing (https://www.hellolanding.com) is a US furnished-apartment platform
-// for mid-term / month-to-month stays — fully-furnished units with flexible
-// leases that traditional hotel and short-let providers do not surface. This
-// fills the "monthly furnished apartment" gap for relocations, extended work
-// trips, and digital-nomad stays.
-//
-// Unauthenticated feasibility (recon-verified 2026-06-18):
-//   - No API key, no headless browser, no member login required. The public
-//     city search pages browse openly despite member-oriented marketing.
-//   - Landing is a Next.js app. Each city search page embeds the full search
-//     payload as SSR state. The data is served two ways:
-//       1. The HTML page  GET /s/{market}/apartments/furnished  carries a
-//          <script id="__NEXT_DATA__"> blob whose "buildId" identifies the
-//          current deployment. The buildId rotates on every Landing deploy, so
-//          it must be resolved dynamically rather than hard-coded.
-//       2. The client-navigation data endpoint
-//          GET /_next/data/{buildId}/s/{market}/apartments/furnished.json
-//          returns the same search payload as pure JSON (~344 KB), which is
-//          cheaper to parse than the full HTML page.
-//   - robots.txt blocks /api/ and /apartments/search*, but the /s/ search
-//     pages and their /_next/data JSON are allowed — this provider only uses
-//     the allowed /s/ path.
-//
-// Two-step flow, mirroring the HomeToGo resolve-then-fetch pattern:
-//  1. resolveLandingBuild(slug)  -> (buildId, canonicalMarket) from the city
-//     page's __NEXT_DATA__ (buildId + serverQuery.market).
-//  2. fetchLandingSearch(buildId, market) -> _next/data JSON
-//     -> serverData.home_groups[].homes -> []models.HotelResult.
-//
-// Listings carry a monthly rent ("price"), bedrooms, baths, square footage,
-// address, market, slug, and images. Leases are month-to-month, so prices are
-// monthly furnished rents, not per-night rates — mapped with PriceBasis
-// "monthly" and PropertyType "apartment".
+// The public city page embeds the catalog in __NEXT_DATA__. A shell page
+// without serverData may still provide a build ID for Next.js navigation.
+// Dated cards can quote a whole stay even when monthly_rent contains a
+// nightly amount. Only compare a stay total for one exact calendar month.
 
 import (
 	"context"
@@ -45,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -67,8 +39,7 @@ var landingBaseURL = "https://www.hellolanding.com"
 const landingUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
 	"AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
-// landingLimiter enforces a conservative request rate. Two requests per
-// search (resolve build + fetch JSON).
+// landingLimiter enforces a conservative request rate.
 var landingLimiter = rate.NewLimiter(rate.Every(500*time.Millisecond), 2)
 
 // landingHTTPClient is a dedicated client with a sane timeout.
@@ -85,22 +56,31 @@ var landingBuildIDRe = regexp.MustCompile(`"buildId"\s*:\s*"([A-Za-z0-9_-]{6,})"
 // where a bare slug ("austin") is canonicalised to "austin-tx".
 var landingMarketRe = regexp.MustCompile(`"market"\s*:\s*"([a-z0-9-]{2,})"`)
 
+var landingHomeSlugRe = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+
+// Some catalog ZIPs have lost their initial zero (e.g. NJ 7054).
+var landingAddressStateRe = regexp.MustCompile(`,\s*([A-Z]{2})(\s+\d{4,5}(-\d{4})?)?\s*$`)
+
 // ---- Response types (only the fields we consume) ----
 
-// landingNextData is the city-page __NEXT_DATA__ blob; we only need buildId.
 type landingNextData struct {
-	BuildID string `json:"buildId"`
+	BuildID string                `json:"buildId"`
+	Props   landingSearchResponse `json:"props"`
 }
 
-// landingSearchResponse is the /_next/data JSON envelope.
 type landingSearchResponse struct {
 	PageProps struct {
-		ServerData landingServerData `json:"serverData"`
+		ServerQuery struct{ Market string } `json:"serverQuery"`
+		ServerData  *landingServerData      `json:"serverData"`
 	} `json:"pageProps"`
 }
 
 type landingServerData struct {
-	HomeGroups []landingHomeGroup `json:"home_groups"`
+	HomeGroups    []landingHomeGroup `json:"home_groups"`
+	DurationLabel string             `json:"duration_label"`
+	CurrentPage   int                `json:"current_page"`
+	TotalPages    int                `json:"total_pages"`
+	TotalResults  int                `json:"total_results"`
 }
 
 type landingHomeGroup struct {
@@ -118,7 +98,13 @@ type landingHome struct {
 	DiscountPrice               float64           `json:"discount_price"`
 	MonthlyRent                 float64           `json:"monthly_rent"`
 	DisplayPriceWithoutDiscount float64           `json:"display_price_without_discount"`
-	Monthly                     bool              `json:"monthly"`
+	DisplayPriceWithDiscount    float64           `json:"display_price_with_discount"`
+	DisplayPriceLabel           string            `json:"display_price_label"`
+	DurationLabel               string            `json:"duration_label"`
+	Monthly                     *bool             `json:"monthly"`
+	StartDate                   string            `json:"start_date_or_first_available_start_date"`
+	EndDate                     string            `json:"end_date_or_first_available_end_date"`
+	Currency                    string            `json:"currency"`
 	MinimumNightlyStay          int               `json:"minimum_nightly_stay"`
 	Slug                        string            `json:"slug"`
 	Address                     string            `json:"address"`
@@ -139,9 +125,8 @@ type landingDynImage struct {
 	DynamicImageURL string `json:"dynamic_image_url"`
 }
 
-// SearchLanding searches Landing for furnished mid-term apartments in a US
-// city. It is non-fatal by contract: callers treat any error as "zero
-// results". Returns nil, nil when disabled (test mode).
+// SearchLanding reads the public catalog. Guest capacity is not part of
+// the catalog query, so a dated listing is still an unverified alternative.
 func SearchLanding(ctx context.Context, location string, opts HotelSearchOptions) ([]models.HotelResult, error) {
 	if !landingEnabled {
 		return nil, nil
@@ -153,28 +138,111 @@ func SearchLanding(ctx context.Context, location string, opts HotelSearchOptions
 		return nil, fmt.Errorf("landing lists US homes only, not %q: %w", location, models.ErrNotApplicable)
 	}
 
-	// Step 1: resolve the Next.js buildId + canonical market slug from the
-	// public city search page's __NEXT_DATA__.
+	opts = monthlyProviderOptions("landing", opts)
+	params := url.Values{}
+	if opts.CheckIn != "" || opts.CheckOut != "" {
+		if _, _, ok := stayDates(opts); !ok {
+			return nil, fmt.Errorf("landing: invalid stay dates")
+		}
+		params.Set("startDate", opts.CheckIn)
+		params.Set("endDate", opts.CheckOut)
+	}
+	switch nativeHotelOrder(opts) {
+	case "price", "cheapest", "price_low_to_high":
+		params.Set("sortBy", "price_asc")
+	case "expensive", "price_high_to_low":
+		params.Set("sortBy", "price_desc")
+	}
+
 	slug := landingSlug(location)
-	slog.Debug("landing resolve", "location", location, "slug", slug)
-	buildID, market, err := resolveLandingBuild(ctx, slug)
-	if err != nil {
-		return nil, fmt.Errorf("landing resolve: %w", err)
+	// A bare city may cover a metro area across state lines. Restrict an
+	// explicitly qualified market (e.g. New York, NY), not its redirect.
+	state := ""
+	if i := strings.LastIndexByte(slug, '-'); i >= 0 && len(slug)-i == 3 {
+		state = strings.ToUpper(slug[i+1:])
 	}
-
-	// Step 2: fetch the _next/data search JSON for that build + market.
-	slog.Debug("landing search", "location", location, "buildId", buildID, "market", market)
-	raw, err := fetchLandingSearch(ctx, buildID, market)
-	if err != nil {
-		return nil, fmt.Errorf("landing search: %w", err)
+	limit := min(max(opts.MaxPages, 1), maxPages)
+	seen := make(map[string]bool)
+	var hotels []models.HotelResult
+	for page := 1; ; page++ {
+		if page > 1 {
+			params.Set("page", strconv.Itoa(page))
+		}
+		data, market, err := landingCatalog(ctx, slug, params)
+		if err == nil && data.CurrentPage != 0 && data.CurrentPage != page {
+			err = fmt.Errorf("landing: expected page %d, got %d", page, data.CurrentPage)
+		}
+		var rows []models.HotelResult
+		if err == nil {
+			rows, err = parseLandingHomes(data, opts)
+		}
+		if err != nil {
+			if len(hotels) == 0 {
+				return nil, err
+			}
+			opts.markLimited("page_failed")
+			break
+		}
+		slug = market
+		before := len(seen)
+		for _, h := range rows {
+			if !seen[h.HotelID] {
+				seen[h.HotelID] = true
+				if state != "" {
+					if match := landingAddressStateRe.FindStringSubmatch(h.Address); match != nil && match[1] != state {
+						continue
+					}
+				}
+				hotels = append(hotels, h)
+			}
+		}
+		if page > 1 && len(rows) > 0 && len(seen) == before {
+			opts.markLimited("repeated_page")
+			break
+		}
+		if page >= data.TotalPages || page >= limit || len(rows) == 0 {
+			if page < data.TotalPages || len(seen) < data.TotalResults {
+				opts.markLimited("page_limit")
+			}
+			break
+		}
 	}
-
-	hotels, err := parseLandingHomes(raw)
-	if err != nil {
-		return nil, fmt.Errorf("landing parse: %w", err)
+	// Landing sorts base rents. Fees and discounts can change their order.
+	switch params.Get("sortBy") {
+	case "price_asc":
+		sortHotels(hotels, "price", 0, 0)
+	case "price_desc":
+		sortHotels(hotels, "expensive", 0, 0)
 	}
 	slog.Debug("landing results", "location", location, "count", len(hotels))
 	return hotels, nil
+}
+
+func landingCatalog(ctx context.Context, slug string, params url.Values) (*landingServerData, string, error) {
+	page, err := resolveLandingBuild(ctx, slug, params)
+	if err != nil {
+		return nil, "", fmt.Errorf("landing: %w", err)
+	}
+	market := page.Props.PageProps.ServerQuery.Market
+	if page.Props.PageProps.ServerData == nil {
+		raw, err := fetchLandingSearch(ctx, page.BuildID, market, params)
+		if err != nil {
+			return nil, "", fmt.Errorf("landing catalog: %w", err)
+		}
+		var response landingSearchResponse
+		if err := json.Unmarshal(raw, &response); err != nil {
+			return nil, "", fmt.Errorf("landing catalog: %w", err)
+		}
+		if canonical := response.PageProps.ServerQuery.Market; canonical != "" && canonical != market {
+			return nil, "", fmt.Errorf("landing: destination scope: got %q for %q", canonical, market)
+		}
+		page.Props = response
+	}
+	data := page.Props.PageProps.ServerData
+	if data == nil || data.HomeGroups == nil {
+		return nil, "", fmt.Errorf("landing: missing catalog home_groups")
+	}
+	return data, market, nil
 }
 
 // landingServesCity reports whether Landing, which lists US homes only, can
@@ -217,48 +285,51 @@ func landingSlug(location string) string {
 	return strings.Trim(b.String(), "-")
 }
 
-// resolveLandingBuild fetches the city search page for a slug and extracts the
-// Next.js buildId plus the canonical market slug from its SSR state. The HTTP
-// client follows redirects, so a bare slug ("austin") that Landing canonicalises
-// to "austin-tx" still resolves; the canonical market is read back from the
-// page's serverQuery so the follow-up JSON request targets the right path.
-func resolveLandingBuild(ctx context.Context, slug string) (buildID, market string, err error) {
+// Keep both query parameters and the canonical city when paging or falling
+// back to the Next.js navigation payload. A complete page needs no build ID.
+func resolveLandingBuild(ctx context.Context, slug string, params url.Values) (landingNextData, error) {
+	var page landingNextData
 	if slug == "" {
-		return "", "", fmt.Errorf("empty slug")
+		return page, fmt.Errorf("empty slug")
 	}
-	rawURL := landingBaseURL + "/s/" + slug + "/apartments/furnished"
-	body, effectiveURL, err := landingGetWithEffectiveURL(ctx, rawURL, "text/html,application/xhtml+xml")
+	requested, err := url.Parse(landingBaseURL + "/s/" + slug + "/apartments/furnished")
 	if err != nil {
-		return "", "", err
+		return page, err
 	}
-
-	// buildId: prefer a strict JSON decode of the __NEXT_DATA__ blob, fall
-	// back to a regex scan if the blob shape shifts.
-	buildID = landingExtractBuildID(body)
-	if buildID == "" {
-		return "", "", fmt.Errorf("no buildId found for slug %q", slug)
+	requested.RawQuery = params.Encode()
+	body, effectiveURL, err := landingGetWithEffectiveURL(ctx, requested.String(), "text/html,application/xhtml+xml")
+	if err != nil {
+		return page, err
 	}
-
-	// Canonical market slug from serverQuery; fall back to the input slug.
-	market = slug
-	if m := landingMarketRe.FindSubmatch(body); m != nil {
-		market = string(m[1])
+	if m := landingNextDataRe.FindSubmatch(body); m != nil {
+		if err := json.Unmarshal(m[1], &page); err != nil {
+			return page, fmt.Errorf("invalid __NEXT_DATA__: %w", err)
+		}
+	}
+	if page.Props.PageProps.ServerData == nil && page.BuildID == "" {
+		page.BuildID = landingExtractBuildID(body)
+		if page.BuildID == "" {
+			return page, fmt.Errorf("no catalog or buildId found for slug %q", slug)
+		}
+	}
+	market := page.Props.PageProps.ServerQuery.Market
+	if market == "" {
+		market = slug
+		if m := landingMarketRe.FindSubmatch(body); m != nil {
+			market = string(m[1])
+		}
+		page.Props.PageProps.ServerQuery.Market = market
 	}
 	if !landingCanonicalMarketMatches(slug, market) {
-		return "", "", fmt.Errorf("destination scope: canonical market %q does not match requested slug %q", market, slug)
+		return page, fmt.Errorf("destination scope: canonical market %q does not match requested slug %q", market, slug)
 	}
-	canonicalURL, err := url.Parse(rawURL)
-	if err != nil {
-		return "", "", err
+	if err := validateDestinationResponseURL(requested, effectiveURL); err != nil {
+		requested.Path = "/s/" + market + "/apartments/furnished"
+		if err := validateDestinationResponseURL(requested, effectiveURL); err != nil {
+			return page, err
+		}
 	}
-	if err := validateDestinationResponseURL(canonicalURL, effectiveURL); err == nil {
-		return buildID, market, nil
-	}
-	canonicalURL.Path = "/s/" + market + "/apartments/furnished"
-	if err := validateDestinationResponseURL(canonicalURL, effectiveURL); err != nil {
-		return "", "", fmt.Errorf("landing: %w", err)
-	}
-	return buildID, market, nil
+	return page, nil
 }
 
 func landingCanonicalMarketMatches(requested, canonical string) bool {
@@ -277,19 +348,8 @@ func landingCanonicalMarketMatches(requested, canonical string) bool {
 	return true
 }
 
-// landingExtractBuildID pulls the buildId out of a city page, decoding the
-// __NEXT_DATA__ script blob when present and falling back to a regex.
+// Fallback for deployments with a bare build ID outside the usual script.
 func landingExtractBuildID(body []byte) string {
-	const open = `<script id="__NEXT_DATA__" type="application/json">`
-	if i := strings.Index(string(body), open); i >= 0 {
-		rest := body[i+len(open):]
-		if j := strings.Index(string(rest), "</script>"); j >= 0 {
-			var nd landingNextData
-			if err := json.Unmarshal(rest[:j], &nd); err == nil && nd.BuildID != "" {
-				return nd.BuildID
-			}
-		}
-	}
 	if m := landingBuildIDRe.FindSubmatch(body); m != nil {
 		return string(m[1])
 	}
@@ -297,13 +357,17 @@ func landingExtractBuildID(body []byte) string {
 }
 
 // fetchLandingSearch fetches the _next/data search JSON for a build + market.
-func fetchLandingSearch(ctx context.Context, buildID, market string) (json.RawMessage, error) {
+func fetchLandingSearch(ctx context.Context, buildID, market string, params url.Values) (json.RawMessage, error) {
 	if buildID == "" || market == "" {
 		return nil, fmt.Errorf("empty buildId or market")
 	}
-	url := fmt.Sprintf("%s/_next/data/%s/s/%s/apartments/furnished.json?market=%s&searchType=furnished",
-		landingBaseURL, buildID, market, market)
-	body, err := landingGet(ctx, url, "application/json")
+	query := url.Values{"market": {market}, "searchType": {"furnished"}}
+	for key, values := range params {
+		query[key] = values
+	}
+	rawURL := fmt.Sprintf("%s/_next/data/%s/s/%s/apartments/furnished.json?%s",
+		landingBaseURL, url.PathEscape(buildID), market, query.Encode())
+	body, err := landingGet(ctx, rawURL, "application/json")
 	if err != nil {
 		return nil, err
 	}
@@ -355,21 +419,25 @@ func landingGetWithEffectiveURL(ctx context.Context, rawURL, accept string) ([]b
 	return body, resp.Request.URL, nil
 }
 
-// parseLandingHomes maps a Landing _next/data search payload to HotelResults.
-// Every home in every group is mapped; homes without a positive price are
-// skipped so each returned result is actually comparable. Prices are monthly
-// furnished rents (USD), tagged PriceBasis "monthly".
-func parseLandingHomes(raw json.RawMessage) ([]models.HotelResult, error) {
-	var resp landingSearchResponse
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, fmt.Errorf("decode: %w", err)
-	}
+// Keep only the requested market and dates. Landing also sends unrelated
+// homes in "additional_homes" and later dates in "available_in_the_future".
+func parseLandingHomes(data *landingServerData, opts HotelSearchOptions) ([]models.HotelResult, error) {
 	var results []models.HotelResult
-	for _, g := range resp.PageProps.ServerData.HomeGroups {
+	rawCount := 0
+	main := false
+	for _, g := range data.HomeGroups {
+		if g.Key != "main" {
+			continue
+		}
+		main = true
+		if g.Homes == nil {
+			return nil, fmt.Errorf("landing: missing main homes")
+		}
+		rawCount += len(g.Homes)
 		for _, h := range g.Homes {
-			price := landingPrice(h)
-			if price <= 0 {
-				continue // no usable price -> not comparable, skip
+			price := landingMonthlyQuote(h, data.DurationLabel, opts)
+			if price <= 0 || h.ID <= 0 || !landingHomeSlugRe.MatchString(h.Slug) {
+				continue
 			}
 			name := strings.TrimSpace(h.Name)
 			if name == "" {
@@ -379,37 +447,83 @@ func parseLandingHomes(raw json.RawMessage) ([]models.HotelResult, error) {
 				name = "Landing furnished apartment"
 			}
 			res := models.HotelResult{
-				Name:         name,
-				HotelID:      landingID(h),
-				Price:        price,
-				Currency:     "USD",
-				Address:      landingAddress(h),
-				Description:  landingDescription(h),
-				BookingURL:   landingBookingURL(h.Slug),
-				ImageURL:     landingImageURL(h),
-				Lat:          0, // not present in payload; aggregator geocodes
-				Lon:          0,
-				PropertyType: "apartment",
-				PriceBasis:   "monthly",
+				Name:            name,
+				HotelID:         landingID(h),
+				Price:           price,
+				Currency:        "USD",
+				Address:         landingAddress(h),
+				Description:     landingDescription(h),
+				BookingURL:      landingBookingURL(h.Slug),
+				ImageURL:        landingImageURL(h),
+				Lat:             0, // not present in payload; aggregator geocodes
+				Lon:             0,
+				PropertyType:    "apartment",
+				PriceBasis:      models.PriceBasisMonthly,
+				MinStayNights:   h.MinimumNightlyStay,
+				PriceConfidence: models.PriceConfidenceUnverified,
+				PriceWarnings:   []string{"occupancy_unverified", "metro_area_results"},
 			}
 			res.Amenities = landingAmenities(h)
 			res.Sources = []models.PriceSource{{
-				Provider:   "landing",
-				Price:      price,
-				Currency:   "USD",
-				BookingURL: res.BookingURL,
-				PriceBasis: "monthly",
+				Provider:        "landing",
+				Price:           price,
+				Currency:        "USD",
+				BookingURL:      res.BookingURL,
+				PriceBasis:      models.PriceBasisMonthly,
+				PriceConfidence: models.PriceConfidenceUnverified,
 			}}
 			results = append(results, res)
 		}
 	}
+	if (!main && len(data.HomeGroups) != 0) || (data.TotalResults > 0 && rawCount == 0) {
+		return nil, fmt.Errorf("landing: missing main catalog group")
+	}
+	if rawCount > 0 && len(results) == 0 {
+		return nil, fmt.Errorf("landing: no usable USD monthly quotes for the requested dates")
+	}
+	if len(results) < rawCount {
+		opts.markLimited("invalid_listings")
+	}
 	return results, nil
 }
 
-// landingPrice picks the best monthly rent for a home, preferring the
-// (possibly discounted) "price", then discount_price, then monthly_rent.
+// For 31 nights Landing can put a nightly amount in *both* price and
+// monthly_rent. Only the displayed total for that exact calendar month is
+// comparable. Longer rentals normally have a genuine per-month display.
+func landingMonthlyQuote(h landingHome, unit string, opts HotelSearchOptions) float64 {
+	if h.Currency != "" && !strings.EqualFold(h.Currency, "USD") {
+		return 0
+	}
+	if opts.CheckIn != "" && (h.StartDate != opts.CheckIn || h.EndDate != opts.CheckOut) {
+		return 0
+	}
+	label := strings.TrimSpace(h.DisplayPriceLabel)
+	if unit == "night" || h.DurationLabel == "/night" || h.Monthly != nil && !*h.Monthly {
+		ci, co, ok := stayDates(opts)
+		if !ok || !co.Equal(addCalendarMonths(ci, 1)) || label != fmt.Sprintf("for %d nights", int(co.Sub(ci).Hours()/24)) {
+			return 0
+		}
+		if h.DisplayPriceWithDiscount > 0 {
+			return h.DisplayPriceWithDiscount
+		}
+		return h.DisplayPriceWithoutDiscount
+	}
+	if unit != "" && unit != "month" || h.DurationLabel != "" && h.DurationLabel != "/mo" || label != "" && label != "per month" {
+		return 0
+	}
+	if unit == "" && h.DurationLabel == "" && label == "" && h.Monthly == nil {
+		return 0
+	}
+	return landingPrice(h)
+}
+
+// Use the public card amount including displayed fees before base rent.
 func landingPrice(h landingHome) float64 {
 	switch {
+	case h.DisplayPriceWithDiscount > 0:
+		return h.DisplayPriceWithDiscount
+	case h.DisplayPriceWithoutDiscount > 0:
+		return h.DisplayPriceWithoutDiscount
 	case h.Price > 0:
 		return h.Price
 	case h.DiscountPrice > 0:

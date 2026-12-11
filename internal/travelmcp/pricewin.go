@@ -96,6 +96,12 @@ func searchPriceWinHotels(ctx context.Context, c *mcpbridge.Client, req HotelReq
 	nights := int(end.Sub(start).Hours() / 24)
 	args := map[string]any{"city": req.Location, "checkIn": req.CheckIn, "checkOut": req.CheckOut, "adults": req.Adults, "rooms": req.Rooms,
 		"children": len(req.ChildrenAges), "priceCurrency": req.Currency, "language": "en"}
+	if name := strings.TrimSpace(req.HotelName); name != "" {
+		args["hotelName"] = name
+	}
+	if area := strings.TrimSpace(req.Area); area != "" {
+		args["area"] = area
+	}
 	if len(req.ChildrenAges) > 0 {
 		args["childAges"] = req.ChildrenAges
 	}

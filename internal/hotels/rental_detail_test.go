@@ -18,9 +18,14 @@ func TestRentalListingKeys(t *testing.T) {
 		{Source: "uniplaces", ID: "157172", URL: uniplacesListingURL("lisbon", "157172")},
 		{Source: "wunderflats", ID: "5f7cd8abd18aef00060f1644", URL: wunderflatsListingURL("5f7cd8abd18aef00060f1644")},
 		{Source: "housinganywhere", ID: "1048576", URL: haListingURL("/en/rental-unit/apartment-for-rent-berlin/1048576")},
+		{Source: "housinganywhere", ID: "ut1110548", URL: "https://housinganywhere.com/room/ut1110548/de/Berlin/rognitzstra-e"},
 		{Source: "landing", ID: "landing-1416687", URL: landingBookingURL("apartment-in-salado-tx-waters-edge-2308")},
 		{Source: "spotahome", ID: "1763151", URL: spotahomeListingURL("lisbon", "1763151")},
 		{Source: "flatio", ID: "94651", URL: "https://www.flatio.com/rent/apartment/94651-lisbon"},
+		{Source: "flatio", ID: "123395", URL: "https://www.flatio.com/rent/apartment/123395-vienna-landstraße"},
+		{Source: "flatio", ID: "27191", URL: "https://www.flatio.com/rent/house/27191-lisbon"},
+		{Source: "flatio", ID: "103880", URL: "https://www.flatio.com/rent/room/103880-lisbon"},
+		{Source: "blueground", ID: "1054988P", URL: "https://www.theblueground.com/p/furnished-apartments/ber-1054988p"},
 		{Source: "blueground", ID: "327", URL: bluegroundDetailURL("p/furnished-apartments/ath-327")},
 	} {
 		if RentalListingKey(ref) == "" {
@@ -49,10 +54,7 @@ func TestRentalListingKeys(t *testing.T) {
 
 func TestRentalListingRedirectScope(t *testing.T) {
 	ref := models.SourceRef{Source: "wunderflats", URL: wunderflatsListingURL("abc")}
-	client, err := rentalDetailClient(ref)
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := rentalDetailClient(ref)
 	original, _ := http.NewRequest(http.MethodGet, ref.URL, nil)
 	for _, tc := range []struct {
 		link    string
@@ -65,7 +67,7 @@ func TestRentalListingRedirectScope(t *testing.T) {
 		{"https://wunderflats.com/en/search", false},
 	} {
 		next, _ := http.NewRequest(http.MethodGet, tc.link, nil)
-		check := client.(*http.Client).CheckRedirect
+		check := client.CheckRedirect
 		if (check(next, []*http.Request{original}) == nil) != tc.allowed || check(next, []*http.Request{original, next}) == nil {
 			t.Errorf("wrong redirect decision for %s", tc.link)
 		}

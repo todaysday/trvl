@@ -3,12 +3,15 @@ package hotels
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MikkoParkkola/trvl/internal/testutil"
 	"golang.org/x/time/rate"
@@ -59,7 +62,8 @@ func TestResolveLandingBuildRejectsUnrelatedCanonicalDestination(t *testing.T) {
 				}, nil
 			})}
 
-			buildID, market, err := resolveLandingBuild(context.Background(), "austin")
+			page, err := resolveLandingBuild(context.Background(), "austin", nil)
+			buildID, market := page.BuildID, page.Props.PageProps.ServerQuery.Market
 			if tt.wantError {
 				if err == nil {
 					t.Fatalf("accepted effective path %q with build=%q market=%q", tt.effectivePath, buildID, market)
@@ -83,7 +87,11 @@ func TestResolveLandingBuildRejectsUnrelatedCanonicalDestination(t *testing.T) {
 // well-formed HotelResults: name, numeric USD price, address, absolute booking
 // + image URLs, apartment/monthly classification, and a "landing" price source.
 func TestParseLandingHomesFixture(t *testing.T) {
-	hotels, err := parseLandingHomes(loadLandingFixture(t))
+	var response landingSearchResponse
+	if err := json.Unmarshal(loadLandingFixture(t), &response); err != nil {
+		t.Fatal(err)
+	}
+	hotels, err := parseLandingHomes(response.PageProps.ServerData, HotelSearchOptions{})
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -117,13 +125,13 @@ func TestParseLandingHomesFixture(t *testing.T) {
 		}
 	}
 
-	// First Austin home: fixed deterministic assertions (recon's 1812 example).
+	// First Austin home shows 2256 with fees, above its 1812 base rent.
 	first := hotels[0]
 	if first.Name != "Waters Edge 2308" {
 		t.Errorf("first name = %q, want %q", first.Name, "Waters Edge 2308")
 	}
-	if first.Price != 1812 {
-		t.Errorf("first price = %v, want 1812", first.Price)
+	if first.Price != 2256 {
+		t.Errorf("first price = %v, want 2256", first.Price)
 	}
 	if first.HotelID != "landing-1416687" {
 		t.Errorf("first id = %q, want landing-1416687", first.HotelID)
@@ -139,7 +147,7 @@ func TestParseLandingHomesFixture(t *testing.T) {
 // TestParseLandingHomesSkipsUnpriced ensures homes with no usable price and
 // empty groups are dropped, and price preference (price > discount > rent) holds.
 func TestParseLandingHomesSkipsUnpriced(t *testing.T) {
-	raw := json.RawMessage(`{"pageProps":{"serverData":{"home_groups":[
+	raw := json.RawMessage(`{"duration_label":"month","home_groups":[
 		{"key":"main","homes":[
 			{"id":1,"name":"Priced","price":1500,"slug":"a","bedrooms":1},
 			{"id":2,"name":"Discount only","discount_price":1400,"slug":"b","bedrooms":2},
@@ -148,8 +156,12 @@ func TestParseLandingHomesSkipsUnpriced(t *testing.T) {
 			{"id":5,"name":"Zero","price":0,"slug":"e"}
 		]},
 		{"key":"future","homes":[]}
-	]}}}`)
-	hotels, err := parseLandingHomes(raw)
+	]}`)
+	var data landingServerData
+	if err := json.Unmarshal(raw, &data); err != nil {
+		t.Fatal(err)
+	}
+	hotels, err := parseLandingHomes(&data, HotelSearchOptions{})
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -274,8 +286,8 @@ func TestSearchLandingEndToEnd(t *testing.T) {
 	if hotels[0].Sources[0].Provider != "landing" {
 		t.Errorf("source provider = %q, want landing", hotels[0].Sources[0].Provider)
 	}
-	if hotels[0].Price != 1812 {
-		t.Errorf("first price = %v, want 1812", hotels[0].Price)
+	if hotels[0].Price != 2256 {
+		t.Errorf("first price = %v, want 2256", hotels[0].Price)
 	}
 
 	// Disabled -> nil, nil.
@@ -295,23 +307,21 @@ func TestSearchLandingLive(t *testing.T) {
 	landingEnabled = true
 	defer func() { landingEnabled = origEnabled }()
 
-	hotels, err := SearchLanding(context.Background(), "Austin, TX", HotelSearchOptions{})
+	start := time.Now().UTC().AddDate(0, 2, 0)
+	hotels, err := SearchLanding(context.Background(), "Austin, TX", HotelSearchOptions{
+		CheckIn: start.Format(time.DateOnly), CheckOut: start.AddDate(0, 0, 22).Format(time.DateOnly),
+		Guests: 2, Sort: "price", StayTerm: StayAuto,
+	})
 	if err != nil {
-		// Landing is a non-fatal aux provider (see search.go runAux): a live
-		// transport block — hellolanding.com now serves 403 anti-bot
-		// challenges to non-browser clients — is isolated in production and
-		// contributes zero results, never breaking the multi-provider hotel
-		// search. Mirror the easyJet AKAMAI_BLOCK / Anyplace precedent: skip on
-		// an upstream transport failure we do not control rather than fail CI on
-		// it. The shipped parser contract stays guarded offline by
-		// TestSearchLandingEndToEnd + TestParseLandingHomesFixture.
-		t.Skipf("landing live endpoint unavailable (likely anti-bot block): %v", err)
+		var transport *url.Error
+		if errors.As(err, &transport) || strings.Contains(err.Error(), "unexpected status 403") || strings.Contains(err.Error(), "unexpected status 429") {
+			t.Skipf("landing live endpoint unavailable: %v", err)
+		}
+		t.Fatal(err)
 	}
-	if len(hotels) == 0 {
-		// A 200 that parses to zero homes is a real parser regression, not an
-		// upstream block — keep failing hard on it.
-		t.Fatal("live Landing returned 200 but zero hotels — parser regression")
+	if len(hotels) == 0 || hotels[0].Price <= 0 || hotels[0].PriceBasis != "monthly" {
+		t.Fatal("live Landing returned no priced monthly listings")
 	}
-	t.Logf("live Landing returned %d homes; first: %s @ %.0f %s/mo — candidate to confirm still healthy",
+	t.Logf("live Landing returned %d homes; first: %s @ %.0f %s/mo",
 		len(hotels), hotels[0].Name, hotels[0].Price, hotels[0].Currency)
 }

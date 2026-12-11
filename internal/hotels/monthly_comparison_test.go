@@ -169,11 +169,11 @@ func TestMonthlyCurrencyMustComeFromListing(t *testing.T) {
 	item := flatioLDItem{URL: "https://www.flatio.com/rent/apartment/125151-paris", Offers: flatioLDOffers{
 		Price: "550", PriceSpecification: []byte(`{"referenceQuantity":{"value":30,"unitCode":"DAY"}}`),
 	}}
-	if _, ok := flatioItemToHotel(item, "USD"); ok {
+	if _, ok := flatioItemToHotel(item, HotelSearchOptions{Currency: "USD"}); ok {
 		t.Fatal("monthly rent without currency would enter the USD budget")
 	}
 	item.Offers.PriceCurrency = "EUR"
-	h, ok := flatioItemToHotel(item, "USD")
+	h, ok := flatioItemToHotel(item, HotelSearchOptions{Currency: "USD"})
 	if !ok || h.Currency != "EUR" || h.Sources[0].Currency != "EUR" {
 		t.Fatalf("lost explicit EUR rent: %+v", h)
 	}

@@ -100,6 +100,9 @@ func (m *rentalMetadata) schema(v any) {
 		}
 		m.image(node["image"])
 		m.image(node["photo"])
+		if m.ref.Source == "flatio" {
+			m.flatioFacts(node)
+		}
 		for _, k := range []string{"address", "geo", "floorSize", "floorLevel", "bed", "numberOfBedrooms", "numberOfRooms", "numberOfBathroomsTotal", "occupancy", "amenityFeature", "petsAllowed", "smokingAllowed", "aggregateRating"} {
 			if val := node[k]; val != nil {
 				m.facts[k] = val
@@ -208,14 +211,14 @@ func parseRentalPage(ref models.SourceRef, body []byte) (map[string]any, error) 
 			return nil, err
 		}
 	}
-	if ref.Source == "blueground" {
-		amount, currency, months := parseBluegroundDetail(body)
-		if amount > 0 && currency != "" {
-			m.facts["lowest_monthly_rent"] = map[string]any{"amount": amount, "currency": currency}
-			m.identified = true
+	if ref.Source == "landing" {
+		if err := m.landingFacts(body); err != nil {
+			return nil, err
 		}
-		if months > 0 {
-			m.facts["min_stay_months"] = months
+	}
+	if ref.Source == "blueground" {
+		if err := m.bluegroundFacts(body); err != nil {
+			return nil, err
 		}
 	}
 	if !m.identified {

@@ -24,7 +24,7 @@ func captureOpenBNB(ctx context.Context, req hotelSearchRequest, meta *models.Ho
 	copy := *meta
 	alts := models.HotelSearchResult{Hotels: slices.Clone(meta.Alternatives)}
 	if req.Prefs != nil {
-		alts.Hotels = preferences.FilterHotels(alts.Hotels, req.Location, req.Prefs)
+		alts.Hotels = preferences.FilterHotelsForSort(alts.Hotels, req.Location, req.Prefs, req.Options.Sort)
 	}
 	hotels.ApplySharedHotelPolicy(&alts, len(req.Options.ChildrenAges) > 0 || req.Options.Infants > 0)
 	copy.Alternatives = alts.Hotels

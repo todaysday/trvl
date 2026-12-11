@@ -28,7 +28,10 @@ type HotelRequest struct {
 
 	Superhost, InstantBook                                                                                           bool
 	RoomType                                                                                                         string
+	Brands                                                                                                           []string
+	SpecialOffers                                                                                                    bool
 	EcoCertified                                                                                                     bool
+	HotelName, Area                                                                                                  string
 	HotelsCombinedStyles, HotelsCombinedDeals, HotelsCombinedTypes, HotelsCombinedSites, HotelsCombinedExcludedSites []string
 	Location, CheckIn, CheckOut, Currency, Sort, PropertyType                                                        string
 	Adults, Rooms, Limit, MaxPages, Stars, MinBedrooms, MinBeds, MinBathrooms                                        int

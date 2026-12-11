@@ -101,6 +101,8 @@ type HotelSearchOptions struct {
 	// A name search with an explicit city uses this for free-text backends.
 	// Other providers see the city only, so each runs at most once.
 	propertyQuery               string
+	HotelName                   string // Optional PriceWin property filter, separate from the destination.
+	Area                        string // Optional PriceWin neighborhood, landmark or beach.
 	HotelsCombinedSites         []string
 	HotelsCombinedExcludedSites []string
 	HotelsCombinedTypes         []string
@@ -157,11 +159,12 @@ type HotelSearchOptions struct {
 	// Empty string means no filter.
 	PropertyType string
 
-	// Brand filters results to hotels whose name contains the brand string
-	// (case-insensitive). Applied as a client-side post-filter since Google
-	// Hotels does not expose a server-side brand/chain parameter.
-	// Examples: "hilton", "marriott", "ibis", "hyatt".
+	// Brand is a case-insensitive name substring applied to all sources.
 	Brand string
+
+	// ghotels filters by brand family and active deals before ranking.
+	Brands        []string
+	SpecialOffers bool
 
 	// EcoCertified filters for hotels with sustainability certifications
 	// (Google's "Eco-certified" badge). Applied server-side via the &ecof=1

@@ -78,7 +78,7 @@ func TestParseFlatioHTML_Fixture(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read fixture: %v", err)
 	}
-	results, err := parseFlatioHTML(raw, "")
+	results, err := parseFlatioHTML(raw, HotelSearchOptions{}, "")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}

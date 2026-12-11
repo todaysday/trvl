@@ -47,7 +47,7 @@ func TestHotelSearchKeyOpenBNB(t *testing.T) {
 }
 
 func TestHotelSearchKeyProviderPageLimits(t *testing.T) {
-	for _, source := range []string{"housinganywhere", "pricewin", "openbnb"} {
+	for _, source := range []string{"housinganywhere", "pricewin", "openbnb", "landing", "flatio", "blueground", "spotahome"} {
 		opts := HotelSearchOptions{
 			Sources: []string{source}, CheckIn: "2031-03-01", CheckOut: "2031-04-01", StayTerm: StayAuto,
 		}

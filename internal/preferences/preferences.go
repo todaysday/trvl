@@ -458,6 +458,12 @@ func lowerStr(s string) string {
 // The function always returns a valid (possibly empty) slice and never mutates
 // the input. It is a no-op when p is nil.
 func FilterHotels(hotels []models.HotelResult, city string, p *Preferences) []models.HotelResult {
+	return FilterHotelsForSort(hotels, city, p, "")
+}
+
+// FilterHotelsForSort applies the same exclusions and user-chosen districts,
+// preserving a requested ranking before the caller takes its first page.
+func FilterHotelsForSort(hotels []models.HotelResult, city string, p *Preferences, order string) []models.HotelResult {
 	if p == nil {
 		return hotels
 	}
@@ -510,8 +516,10 @@ func FilterHotels(hotels []models.HotelResult, city string, p *Preferences) []mo
 			out = filtered
 		}
 	} else if defaults := DefaultDistrictsFor(city); len(defaults) > 0 {
-		// Prioritise matches, then drop obvious airport/suburb patterns.
-		out = prioritiseByDistrict(out, defaults)
+		// Automatic neighbourhood boosts belong only to recommendations.
+		if order == "" || order == "recommended" {
+			out = prioritiseByDistrict(out, defaults)
+		}
 		out = dropAirportAndSuburbHotels(out, city)
 	}
 

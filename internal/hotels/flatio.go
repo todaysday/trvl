@@ -1,41 +1,21 @@
 package hotels
 
-// Flatio mid-term furnished-apartment provider.
-//
-// Flatio (https://www.flatio.com) lists furnished apartments for monthly stays —
-// the relocation / remote-work segment nightly-rate providers miss.
-//
-// Unauthenticated feasibility (recon-verified live 2026-06-20, Tier-B):
-//   - Plain Go HTTP with a desktop Chrome UA; no cookie, browser nor CAPTCHA.
-//     Routed through providers.Tier1Client for TLS-fingerprint resilience.
-//   - The search page is SSR HTML at the city route:
-//       GET /s/{City}  ->  200 text/html
-//     where {City} is Title_Case with underscores for spaces (e.g. /s/Paris,
-//     /s/Abu_Dhabi). The page embeds a schema.org JSON-LD block:
-//       <script type="application/ld+json"> { "@graph": [ { "@type":"ItemList",
-//         "itemListElement": [ { "@type":"ListItem", "item": {
-//           "@type":["Apartment","Product"], "name", "url", "image",
-//           "offers": { "price", "priceCurrency", ... } } } ] } ] }
-//
-// NOTE (drift fix): the prior `/i/apartments-for-rent-{city}/monthly` +
-// <script id="markerData"> path 404s as of 2026-06; the live page no longer
-// emits markerData. We now parse the stable schema.org JSON-LD ItemList. The
-// JSON-LD carries no lat/lng, so Lat/Lon are left zero (Flatio surfaces the
-// nightly price; monthly total / m² are not in the structured block).
-// UPDATE 2026-11: offers now carry a UnitPriceSpecification for a 30-day
-// stay, and those prices are monthly (see flatioMonthly).
+// Flatio publishes a server-rendered city catalogue. Dated pages contain
+// stay totals, while undated pages advertise a sample month or a legacy
+// nightly rate. The property page is fetched only by get_details.
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
+
+	"bytes"
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/MikkoParkkola/trvl/internal/models"
@@ -55,35 +35,28 @@ const flatioUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
 
 var flatioLimiter = rate.NewLimiter(rate.Every(500*time.Millisecond), 2)
 
-// flatioClient is the Fetcher used for requests; nil means lazily build a
-// providers.Tier1Client. Tests inject a plain *http.Client.
+// Use the standard transport, including its environment proxy. The client
+// never changes after initialization. Tests can supply a separate fetcher.
 var flatioClient providers.Fetcher
-var flatioClientOnce sync.Once
+var flatioHTTP = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+	if len(via) > 1 || req.URL.User != nil {
+		return http.ErrUseLastResponse
+	}
+	return validateDestinationResponseURL(via[0].URL, req.URL)
+}}
 
-// flatioFetcher returns the Fetcher for Flatio requests, building a Tier1Client
-// once on first use. All access goes through flatioClientOnce so concurrent
-// callers (e.g. via singleflight) never race on the flatioClient interface
-// value — an earlier unsynchronized fast-path read could tear the interface and
-// crash. Tests inject a client by setting flatioClient before the first call.
 func flatioFetcher() providers.Fetcher {
-	flatioClientOnce.Do(func() {
-		if flatioClient != nil {
-			return // already injected (typically by a test)
-		}
-		if c, err := providers.NewTier1Client(); err == nil {
-			flatioClient = c
-		}
-	})
-	return flatioClient
+	if flatioClient != nil {
+		return flatioClient
+	}
+	return flatioHTTP
 }
 
 // flatioLDJSONRe extracts each schema.org JSON-LD block from the SSR HTML.
 var flatioLDJSONRe = regexp.MustCompile(
 	`(?s)<script[^>]*type="application/ld\+json"[^>]*>\s*(\{.*?\})\s*</script>`)
 
-// flatioIDRe pulls the numeric listing id from a Flatio apartment URL such as
-// https://www.flatio.com/rent/apartment/125151-paris -> 125151.
-var flatioIDRe = regexp.MustCompile(`/apartment/(\d+)`)
+var flatioNextPage = regexp.MustCompile(`(?i)<link\s+rel="next"\s+href=`)
 
 // flatioLDDoc models the subset of the JSON-LD graph we consume.
 type flatioLDDoc struct {
@@ -91,8 +64,8 @@ type flatioLDDoc struct {
 }
 
 type flatioLDNode struct {
-	Type        string             `json:"@type"`
-	ItemListEle []flatioLDListItem `json:"itemListElement"`
+	Type        string            `json:"@type"`
+	ItemListEle []json.RawMessage `json:"itemListElement"`
 }
 
 type flatioLDListItem struct {
@@ -100,83 +73,213 @@ type flatioLDListItem struct {
 }
 
 type flatioLDItem struct {
-	Name   string         `json:"name"`
-	URL    string         `json:"url"`
-	Image  string         `json:"image"`
-	Offers flatioLDOffers `json:"offers"`
+	Name    string         `json:"name"`
+	URL     string         `json:"url"`
+	Image   string         `json:"image"`
+	Offers  flatioLDOffers `json:"offers"`
+	Address struct {
+		City    string `json:"addressLocality"`
+		Country string `json:"addressCountry"`
+	} `json:"address"`
+	Rating struct {
+		Value json.Number `json:"ratingValue"`
+		Count int         `json:"ratingCount"`
+		Best  float64     `json:"bestRating"`
+	} `json:"aggregateRating"`
 }
 
 type flatioLDOffers struct {
 	Price         json.Number `json:"price"`
 	PriceCurrency string      `json:"priceCurrency"`
+	Availability  string      `json:"availability"`
+	AvailableFrom string      `json:"availabilityStarts"`
 	URL           string      `json:"url"`
 	// PriceSpecification is kept raw: schema.org allows an object or an array,
 	// and a shape change here must not break the whole parse.
 	PriceSpecification json.RawMessage `json:"priceSpecification"`
 }
 
-type flatioLDPriceSpec struct {
-	ReferenceQuantity struct {
-		Value    float64 `json:"value"`
-		UnitCode string  `json:"unitCode"`
-	} `json:"referenceQuantity"`
+type flatioQuantity struct {
+	Value    int    `json:"value"`
+	UnitCode string `json:"unitCode"`
+	UnitText string `json:"unitText"`
 }
 
-// flatioMonthly reports whether an offer prices a month: a price specification
-// whose reference quantity spans at least 28 days (live 2026-11: value 30,
-// unitCode DAY, "lowest price for a 30-day stay") or is given in months (MON).
-// Without one, the older JSON-LD quoted a night.
-func flatioMonthly(raw json.RawMessage) bool {
+type flatioLDPriceSpec struct {
+	Type      string         `json:"@type"`
+	Name      string         `json:"name"`
+	Price     json.Number    `json:"price"`
+	Currency  string         `json:"priceCurrency"`
+	PriceType string         `json:"priceType"`
+	Reference flatioQuantity `json:"referenceQuantity"`
+	Eligible  flatioQuantity `json:"eligibleQuantity"`
+	ValidFrom string         `json:"validFrom"`
+}
+
+// A dated card can show both an average for 30 days and a larger total.
+// Only a matching total covers the actual lease. Shorter stays display the
+// total directly and count inclusive calendar days in referenceQuantity.
+func (o flatioLDOffers) quote(opts HotelSearchOptions) (float64, string) {
+	price, err := o.Price.Float64()
+	if err != nil || price <= 0 {
+		return 0, ""
+	}
+	ci, co, dated := stayDates(opts)
+	if len(o.PriceSpecification) == 0 && !dated {
+		return price, models.PriceBasisRoomNightly
+	}
 	var specs []flatioLDPriceSpec
-	if err := json.Unmarshal(raw, &specs); err != nil {
+	if json.Unmarshal(o.PriceSpecification, &specs) != nil {
 		var one flatioLDPriceSpec
-		if json.Unmarshal(raw, &one) != nil {
-			return false
+		if json.Unmarshal(o.PriceSpecification, &one) != nil {
+			return 0, ""
 		}
 		specs = []flatioLDPriceSpec{one}
 	}
+	nights := int(co.Sub(ci).Hours() / 24)
+	basis := models.PriceBasisRoomTotal
+	if dated && allowsMonthly(opts) && co.Equal(addCalendarMonths(ci, 1)) {
+		basis = models.PriceBasisMonthly
+	}
 	for _, sp := range specs {
-		q := sp.ReferenceQuantity
-		switch strings.ToUpper(strings.TrimSpace(q.UnitCode)) {
-		case "MON":
-			if q.Value >= 1 {
-				return true
+		if sp.PriceType != "" || sp.Currency != "" && !strings.EqualFold(o.PriceCurrency, sp.Currency) {
+			continue
+		}
+		amount, err := sp.Price.Float64()
+		if dated && sp.Type == "CompoundPriceSpecification" && sp.Name == "total" {
+			q := sp.Eligible
+			if err == nil && amount > 0 && q.Value == nights && q.UnitCode == "DAY" && q.UnitText == "night" {
+				return amount, basis
 			}
-		case "DAY":
-			if q.Value >= 28 {
-				return true
+			continue
+		}
+		if sp.Price != "" && (err != nil || amount != price) {
+			continue
+		}
+		q := sp.Reference
+		if dated {
+			if nights < 30 && sp.ValidFrom == "" && q.UnitCode == "DAY" && q.Value == nights+1 {
+				return price, basis
 			}
+			continue
+		}
+		if q.UnitCode == "MON" && q.Value == 1 || q.UnitCode == "DAY" && q.Value >= 28 && q.Value <= 31 {
+			return price, models.PriceBasisMonthly
+		}
+		if q.UnitCode == "DAY" && q.Value == 1 {
+			return price, models.PriceBasisRoomNightly
 		}
 	}
-	return false
+	return 0, ""
 }
 
-// SearchFlatio searches Flatio for monthly furnished apartments in a city. It is
-// non-fatal by contract. Returns nil, nil when disabled (test mode).
+func flatioParams(opts HotelSearchOptions) url.Values {
+	q := url.Values{}
+	if _, _, ok := stayDates(opts); ok {
+		q.Set("f[from]", opts.CheckIn)
+		q.Set("f[to]", opts.CheckOut)
+	}
+	if n := opts.Guests; n > 0 {
+		q.Set("f[person]", strconv.Itoa(n))
+	}
+	switch nativeHotelOrder(opts) {
+	case "cheapest", "price", "":
+		q.Set("f[order]", "cheapest")
+	case "rating":
+		q.Set("f[order]", "bestRated")
+	}
+	if opts.RoomType == "private_room" {
+		q.Set("f[singleRoom]", "1")
+	} else if opts.PropertyType == "apartment" || opts.RoomType == "entire_home" {
+		q.Set("f[fullApartment]", "1")
+	}
+	if opts.MinBedrooms > 0 {
+		q.Set("f[bedrooms]", strconv.Itoa(opts.MinBedrooms))
+	}
+	if opts.InstantBook {
+		q.Set("f[instantBooking]", "1")
+	}
+	if opts.Pets > 0 {
+		q.Set("f[animals]", "1")
+	}
+	return q
+}
+
+// The public route redirects reordered parameters and discards currency.
+// Match its own next-page links to avoid extra requests. Prices always
+// carry the currency actually published by Flatio.
+func flatioQuery(params url.Values) string {
+	var parts []string
+	for _, key := range []string{"f[fullApartment]", "f[singleRoom]", "f[person]", "f[from]", "f[to]", "f[bedrooms]", "f[animals]", "f[order]", "f[instantBooking]", "page"} {
+		if v := params.Get(key); v != "" {
+			parts = append(parts, url.QueryEscape(key)+"="+url.QueryEscape(v))
+		}
+	}
+	return strings.Join(parts, "&")
+}
+
+// SearchFlatio requests one rental period per search. A shorter monthly
+// comparison uses the same proposed checkout as the other rental providers.
 func SearchFlatio(ctx context.Context, location string, opts HotelSearchOptions) ([]models.HotelResult, error) {
 	if !flatioEnabled {
 		return nil, nil
 	}
-	if strings.TrimSpace(location) == "" {
-		return nil, fmt.Errorf("flatio: location is required")
+	if _, _, ok := stayDates(opts); !ok && (opts.CheckIn != "" || opts.CheckOut != "") {
+		return nil, fmt.Errorf("flatio: invalid stay dates")
 	}
 	city := flatioLocationToken(location)
-	if city == "" {
-		return nil, fmt.Errorf("flatio: could not derive city token from %q", location)
+	if city == "" || city == "." || city == ".." || strings.ContainsAny(city, "/\\") {
+		return nil, fmt.Errorf("flatio: a city is required")
 	}
-
-	slog.Debug("flatio search", "location", location, "city", city)
-	body, err := flatioGet(ctx, flatioBaseURL+"/s/"+city)
-	if err != nil {
-		return nil, fmt.Errorf("flatio fetch: %w", err)
+	if allowsMonthly(opts) {
+		if end := MonthlyComparisonCheckOut(opts.CheckIn, opts.CheckOut); end != "" {
+			opts.CheckOut = end
+		}
 	}
-
-	hotels, err := parseFlatioHTML(body, strings.TrimSpace(opts.Currency))
-	if err != nil {
-		return nil, fmt.Errorf("flatio parse: %w", err)
+	var country string
+	if i := strings.LastIndex(location, ","); i >= 0 {
+		country = bluegroundCountries[bluegroundToken(location[i+1:])]
 	}
-	slog.Debug("flatio results", "location", location, "count", len(hotels))
-	return hotels, nil
+	params := flatioParams(opts)
+	limit := min(max(opts.MaxPages, 1), maxPages)
+	var results []models.HotelResult
+	seen := make(map[string]bool)
+	for page := 1; page <= limit; page++ {
+		if page > 1 {
+			params.Set("page", strconv.Itoa(page))
+		}
+		body, err := flatioGet(ctx, flatioBaseURL+"/s/"+url.PathEscape(city)+"?"+flatioQuery(params))
+		var rows []models.HotelResult
+		if err == nil {
+			rows, err = parseFlatioHTML(body, opts, country)
+		}
+		if err != nil {
+			if len(results) == 0 {
+				return nil, fmt.Errorf("flatio: %w", err)
+			}
+			opts.markLimited("page_failed")
+			break
+		}
+		before := len(results)
+		for _, h := range rows {
+			if !seen[h.HotelID] {
+				seen[h.HotelID] = true
+				results = append(results, h)
+			}
+		}
+		if page > 1 && len(results) == before {
+			opts.markLimited("page_repeated")
+			break
+		}
+		if !flatioNextPage.Match(body) {
+			break
+		}
+		if page == limit {
+			opts.markLimited("page_limit")
+		}
+	}
+	sortHotels(results, nativeHotelOrder(opts), opts.CenterLat, opts.CenterLon)
+	return results, nil
 }
 
 // flatioLocationToken converts a free-text location to the Title_Case
@@ -214,7 +317,6 @@ func flatioGet(ctx context.Context, rawURL string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", flatioUserAgent)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
 	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
 	resp, err := f.Do(req)
@@ -235,21 +337,19 @@ func flatioGet(ctx context.Context, rawURL string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 }
 
-// parseFlatioHTML finds the schema.org JSON-LD ItemList and maps each apartment
-// to a HotelResult. Items without a positive price are skipped. It returns an
-// error only when no ItemList block is present at all.
-func parseFlatioHTML(html []byte, fallbackCurrency string) ([]models.HotelResult, error) {
-	matches := flatioLDJSONRe.FindAllSubmatch(html, -1)
-	if matches == nil {
-		return nil, fmt.Errorf("no ld+json script found")
-	}
-	defCurrency := "EUR"
-	if fallbackCurrency != "" {
-		defCurrency = strings.ToUpper(fallbackCurrency)
+// Reject a city fallback that silently ignored the selected dates. Parse
+// the items individually so one broken card does not erase the whole page.
+func parseFlatioHTML(html []byte, opts HotelSearchOptions, country string) ([]models.HotelResult, error) {
+	if _, _, ok := stayDates(opts); ok {
+		echo := `&quot;checkIn&quot;:&quot;` + opts.CheckIn + `&quot;,&quot;checkOut&quot;:&quot;` + opts.CheckOut + `&quot;`
+		if !bytes.Contains(html, []byte(echo)) {
+			return nil, fmt.Errorf("search page did not confirm dates")
+		}
 	}
 	var results []models.HotelResult
 	foundList := false
-	for _, m := range matches {
+	dropped := false
+	for _, m := range flatioLDJSONRe.FindAllSubmatch(html, -1) {
 		var doc flatioLDDoc
 		if err := json.Unmarshal(m[1], &doc); err != nil {
 			continue
@@ -259,69 +359,77 @@ func parseFlatioHTML(html []byte, fallbackCurrency string) ([]models.HotelResult
 				continue
 			}
 			foundList = true
-			for _, li := range node.ItemListEle {
-				h, ok := flatioItemToHotel(li.Item, defCurrency)
-				if ok {
-					results = append(results, h)
+			for _, raw := range node.ItemListEle {
+				var li flatioLDListItem
+				if json.Unmarshal(raw, &li) == nil {
+					if country != "" && !strings.EqualFold(li.Item.Address.Country, country) {
+						continue
+					}
+					if h, ok := flatioItemToHotel(li.Item, opts); ok {
+						results = append(results, h)
+						continue
+					}
 				}
+				dropped = true
 			}
 		}
 	}
 	if !foundList {
 		return nil, fmt.Errorf("no ItemList in ld+json")
 	}
+	if dropped {
+		if len(results) == 0 {
+			return nil, fmt.Errorf("no usable listing prices for this period")
+		}
+		opts.markLimited("unpriced_or_unmatched_dates")
+	}
 	return results, nil
 }
 
-// flatioItemToHotel maps a single JSON-LD apartment item to a HotelResult.
-func flatioItemToHotel(item flatioLDItem, defCurrency string) (models.HotelResult, bool) {
-	price := parseDecimal(item.Offers.Price.String())
-	if price <= 0 {
+func flatioItemToHotel(item flatioLDItem, opts HotelSearchOptions) (models.HotelResult, bool) {
+	link := strings.TrimSpace(item.URL)
+	if link == "" {
+		link = strings.TrimSpace(item.Offers.URL)
+	}
+	id := RentalListingKey(models.SourceRef{Source: "flatio", URL: link})
+	if target := strings.TrimSpace(item.Offers.URL); target != "" && target != link {
 		return models.HotelResult{}, false
 	}
-	url := strings.TrimSpace(item.URL)
-	if url == "" {
-		url = strings.TrimSpace(item.Offers.URL)
-	}
-	id := ""
-	if m := flatioIDRe.FindStringSubmatch(url); m != nil {
-		id = m[1]
-	}
-	if id == "" {
+	if state := item.Offers.Availability; state != "" && state != "https://schema.org/InStock" && state != "InStock" {
 		return models.HotelResult{}, false
 	}
-	monthly := flatioMonthly(item.Offers.PriceSpecification)
+	if opts.CheckIn != "" && item.Offers.AvailableFrom > opts.CheckIn {
+		return models.HotelResult{}, false
+	}
+	price, basis := item.Offers.quote(opts)
 	currency := strings.ToUpper(strings.TrimSpace(item.Offers.PriceCurrency))
-	if currency == "" {
-		if monthly {
-			// The search currency is not evidence of the rent's denomination.
-			return models.HotelResult{}, false
-		}
-		currency = defCurrency
+	if id == "" || price <= 0 || len(currency) != 3 {
+		return models.HotelResult{}, false
+	}
+	kind := "apartment"
+	if strings.Contains(link, "/rent/room/") {
+		kind = "room"
+	} else if strings.Contains(link, "/rent/house/") {
+		kind = "house"
 	}
 	name := strings.TrimSpace(item.Name)
 	if name == "" {
-		name = "Flatio apartment " + id
+		name = "Flatio " + kind + " " + id
 	}
 	h := models.HotelResult{
-		Name:         name,
-		HotelID:      id,
-		Price:        price,
-		Currency:     currency,
-		BookingURL:   url,
-		PropertyType: "apartment",
-		Description:  "Furnished apartment · monthly stay",
-		ImageURL:     strings.TrimSpace(item.Image),
+		Name: name, HotelID: id, Price: price, Currency: currency, BookingURL: link,
+		Address:    strings.Trim(strings.Join([]string{item.Address.City, item.Address.Country}, ", "), ", "),
+		PriceBasis: basis, PropertyType: kind, ImageURL: strings.TrimSpace(item.Image),
+		Sources: []models.PriceSource{{Provider: "flatio", Price: price, PriceBasis: basis, Currency: currency, BookingURL: link}},
 	}
-	h.Sources = []models.PriceSource{{
-		Provider:   "flatio",
-		Price:      price,
-		Currency:   currency,
-		BookingURL: url,
-	}}
-	if monthly {
-		h.PriceBasis = models.PriceBasisMonthly
-		h.Sources[0].PriceBasis = models.PriceBasisMonthly
+	if rating, err := item.Rating.Value.Float64(); err == nil && rating > 0 && rating <= 5 && item.Rating.Best == 5 {
+		h.Rating, h.RatingScale, h.ReviewCount = rating, 5, item.Rating.Count
+	}
+	if basis == models.PriceBasisRoomTotal {
+		h.TotalPrice = price
+		h.Sources[0].TotalPrice = price
+	} else if basis == models.PriceBasisMonthly && opts.CheckIn == "" {
+		h.Sources[0].Warnings = []string{"sample_month_only"}
 	}
 	return h, true
 }

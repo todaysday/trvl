@@ -204,7 +204,7 @@ func sortHotelSearch(rows []models.HotelResult, opts HotelSearchOptions) {
 		// advertised base nightly rate excludes part of the charges.
 		ci, co, dated := stayDates(opts)
 		score = func(h models.HotelResult) (float64, bool) {
-			if h.Price <= 0 || h.Currency == "" || !priceComparableToTarget(h, opts.Currency) {
+			if h.Price <= 0 || h.Currency == "" {
 				return 0, false
 			}
 			if h.TotalPrice > 0 && dated {
@@ -224,12 +224,26 @@ func sortHotelSearch(rows []models.HotelResult, opts HotelSearchOptions) {
 		sortHotels(rows, opts.Sort, opts.CenterLat, opts.CenterLon)
 		return
 	}
-	asc := opts.SortOrder == "asc" || opts.SortOrder == "" && (opts.Sort == "nightly_price" || opts.Sort == "total_price")
+	monetary := opts.Sort == "nightly_price" || opts.Sort == "total_price"
+	asc := opts.SortOrder == "asc" || opts.SortOrder == "" && monetary
 	sort.SliceStable(rows, func(i, j int) bool {
 		a, aOK := score(rows[i])
 		b, bOK := score(rows[j])
 		if !aOK || !bOK {
 			return aOK
+		}
+		if monetary {
+			// Keep unconverted offers after comparable ones. Within that
+			// tail, order by original currency before comparing amounts.
+			left, right := rows[i], rows[j]
+			lc := left.ComparablePrice > 0 || (opts.Currency != "" && strings.EqualFold(left.Currency, opts.Currency))
+			rc := right.ComparablePrice > 0 || (opts.Currency != "" && strings.EqualFold(right.Currency, opts.Currency))
+			if lc != rc {
+				return lc
+			}
+			if !lc && !strings.EqualFold(left.Currency, right.Currency) {
+				return strings.ToUpper(left.Currency) < strings.ToUpper(right.Currency)
+			}
 		}
 		if asc {
 			return a < b

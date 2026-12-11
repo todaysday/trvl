@@ -7,20 +7,8 @@ package hotels
 // providers (Google Hotels, Trivago, Booking) miss entirely. High value for
 // relocation, student housing and extended remote-work stays.
 //
-// Unauthenticated feasibility (verified 2026-06-18):
-//   - No API key, headless browser, residential proxy nor CAPTCHA bypass is
-//     required. Plain HTTP with a desktop User-Agent suffices.
-//   - The listing page is a Next.js app whose search data is exposed as static
-//     SSR JSON at:
-//       GET /_next/data/{buildId}/en/accommodation/{city}.json -> 200 JSON
-//   - {buildId} rotates per deploy (mirrors the Wizz Air version-rotation
-//     gotcha). It is NOT hardcoded: it is read at request time from the
-//     "buildId" field of the __NEXT_DATA__ <script> blob on the listing page
-//     (GET /accommodation/{city}), then substituted into the _next/data URL.
-//
-// Two-step flow, mirroring HomeToGo's resolve-then-fetch pattern:
-//  1. resolveUniplacesBuildID(city) -> buildId   (from listing page __NEXT_DATA__)
-//  2. fetchUniplacesOffers(buildId, city) -> offer JSON -> []models.HotelResult
+// Prefer the embedded city catalog on the public HTML page. Only a shell
+// page without offers requires the build-specific Next.js navigation JSON.
 //
 // Response shape (verified, NOT the originally-assumed `units[]`):
 //   pageProps.offers.data[] (48 per page), each:
@@ -30,7 +18,7 @@ package hotels
 //     attributes.accommodation_offer.price.currency_code -> Currency
 //     attributes.property.coordinates          -> [lat, lon]  (VERIFIED order:
 //        Lisbon = [38.75, -9.19]; index 0 is latitude, index 1 longitude)
-//     attributes.property.type                 -> PropertyType ("apartment", ...)
+//     attributes.property.rent_by + accommodation_type -> room or whole property
 //     attributes.property.neighbourhood.name   -> Neighborhood
 //
 // Listing URL is built from the offer id: /accommodation/{city}/{id} (verified
@@ -69,7 +57,7 @@ const uniplacesUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
 	"AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
 // uniplacesLimiter enforces a conservative request rate to avoid tripping the
-// edge rate limits. Two requests per search (resolve buildId + fetch offers).
+// edge rate limits. Only a shell page needs a second request for offers.
 // Mirrors the per-provider rate.Limiter used by flights/wizzair.go.
 var uniplacesLimiter = rate.NewLimiter(rate.Every(500*time.Millisecond), 2)
 
@@ -81,6 +69,7 @@ var uniplacesHTTPClient = &http.Client{
 // uniplacesBuildIDRe extracts the Next.js build id from the listing page's
 // __NEXT_DATA__ blob, e.g. `"buildId":"search-06e8c595..."`. The id rotates per
 // deploy, so it is read dynamically rather than hardcoded.
+var uniplacesNextDataRe = regexp.MustCompile(`(?s)<script\b[^>]*\sid=["']__NEXT_DATA__["'][^>]*>(.*?)</script>`)
 var uniplacesBuildIDRe = regexp.MustCompile(`"buildId"\s*:\s*"([^"]+)"`)
 
 // ---- Response types (only the fields we consume) ----
@@ -89,6 +78,9 @@ type uniplacesResponse struct {
 	PageProps struct {
 		Offers struct {
 			Data []uniplacesOffer `json:"data"`
+			Meta struct {
+				TotalFound int `json:"total_found"`
+			} `json:"meta"`
 		} `json:"offers"`
 	} `json:"pageProps"`
 }
@@ -110,9 +102,11 @@ type uniplacesOffer struct {
 			} `json:"price"`
 		} `json:"accommodation_offer"`
 		Property struct {
-			Type          string    `json:"type"`
-			Coordinates   []float64 `json:"coordinates"` // [lat, lon]
-			Neighbourhood struct {
+			RentBy            string    `json:"rent_by"`
+			AccommodationType string    `json:"accommodation_type"`
+			Type              string    `json:"type"`
+			Coordinates       []float64 `json:"coordinates"` // [lat, lon]
+			Neighbourhood     struct {
 				Name string `json:"name"`
 			} `json:"neighbourhood"`
 		} `json:"property"`
@@ -135,26 +129,22 @@ func SearchUniplaces(ctx context.Context, location string, opts HotelSearchOptio
 		return nil, fmt.Errorf("uniplaces: could not derive city slug from %q", location)
 	}
 
-	// Step 1: read the rotating Next.js buildId from the listing page.
-	slog.Debug("uniplaces resolve", "location", location, "city", city)
-	buildID, err := resolveUniplacesBuildID(ctx, city)
+	buildID, data, err := resolveUniplacesBuildID(ctx, city)
 	if err != nil {
 		return nil, fmt.Errorf("uniplaces resolve: %w", err)
 	}
-
-	// Step 2: fetch the SSR JSON offers for that city.
-	slog.Debug("uniplaces search", "location", location, "city", city, "buildId", buildID)
-	raw, err := fetchUniplacesOffers(ctx, buildID, city)
-	if err != nil {
-		return nil, fmt.Errorf("uniplaces offers: %w", err)
+	if data.PageProps.Offers.Data == nil {
+		raw, err := fetchUniplacesOffers(ctx, buildID, city)
+		if err != nil {
+			return nil, fmt.Errorf("uniplaces offers: %w", err)
+		}
+		if err := json.Unmarshal(raw, &data); err != nil {
+			return nil, fmt.Errorf("uniplaces parse: %w", err)
+		}
 	}
-
-	hotels, err := parseUniplacesOffers(raw, city)
+	hotels, err := uniplacesRows(data, city, opts)
 	if err != nil {
-		return nil, fmt.Errorf("uniplaces parse: %w", err)
-	}
-	if len(hotels) >= 48 {
-		opts.markLimited("page_limit")
+		return nil, err
 	}
 	slog.Debug("uniplaces results", "location", location, "count", len(hotels))
 	return hotels, nil
@@ -189,21 +179,29 @@ func uniplacesCitySlug(location string) string {
 	return strings.Trim(b.String(), "-")
 }
 
-// resolveUniplacesBuildID fetches the city listing page and extracts the
-// rotating Next.js buildId from its __NEXT_DATA__ blob.
-func resolveUniplacesBuildID(ctx context.Context, city string) (string, error) {
+// A complete city page already includes the same offers as the JSON view.
+func resolveUniplacesBuildID(ctx context.Context, city string) (string, uniplacesResponse, error) {
+	var page struct{ Props uniplacesResponse }
 	if city == "" {
-		return "", fmt.Errorf("empty city")
+		return "", page.Props, fmt.Errorf("empty city")
 	}
 	body, err := uniplacesGet(ctx, uniplacesBaseURL+"/accommodation/"+city, "text/html,application/xhtml+xml")
 	if err != nil {
-		return "", err
+		return "", page.Props, err
+	}
+	if m := uniplacesNextDataRe.FindSubmatch(body); m != nil {
+		if err := json.Unmarshal(m[1], &page); err != nil {
+			return "", page.Props, err
+		}
+		if page.Props.PageProps.Offers.Data != nil {
+			return "", page.Props, nil
+		}
 	}
 	m := uniplacesBuildIDRe.FindSubmatch(body)
 	if m == nil {
-		return "", fmt.Errorf("no buildId found on listing page for city %q", city)
+		return "", page.Props, fmt.Errorf("no offers or buildId on listing page for city %q", city)
 	}
-	return string(m[1]), nil
+	return string(m[1]), page.Props, nil
 }
 
 // fetchUniplacesOffers fetches the SSR JSON search payload for a city using the
@@ -257,12 +255,45 @@ func parseUniplacesOffers(raw json.RawMessage, city string) ([]models.HotelResul
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return nil, fmt.Errorf("decode: %w", err)
 	}
+	return uniplacesRows(resp, city, HotelSearchOptions{})
+}
+
+func uniplacesRows(resp uniplacesResponse, city string, opts HotelSearchOptions) ([]models.HotelResult, error) {
 	offers := resp.PageProps.Offers.Data
+	if offers == nil {
+		return nil, fmt.Errorf("uniplaces: missing offers.data")
+	}
+	if total := resp.PageProps.Offers.Meta.TotalFound; total > len(offers) || (total == 0 && len(offers) >= 48) {
+		opts.markLimited("page_limit")
+	}
 	results := make([]models.HotelResult, 0, len(offers))
 	for _, o := range offers {
 		ao := o.Attributes.AccommodationOffer
-		if ao.IsSoldOut {
+		if ao.IsSoldOut || (ao.MaxGuests > 0 && opts.Guests > ao.MaxGuests) {
 			continue
+		}
+		// property.type describes the building, even for a single room.
+		property := o.Attributes.Property
+		kind := strings.TrimSpace(property.Type)
+		if property.RentBy == "unit" {
+			switch property.AccommodationType {
+			case "private":
+				kind = "private_room"
+			case "shared":
+				kind = "shared_room"
+			default:
+				kind = "room"
+			}
+		}
+		switch opts.RoomType {
+		case "private_room", "shared_room":
+			if kind != opts.RoomType {
+				continue
+			}
+		case "entire_home":
+			if property.RentBy != "property" {
+				continue
+			}
 		}
 		// Price is in cents; convert to a major-unit amount.
 		price := float64(ao.Price.Amount) / 100.0
@@ -283,9 +314,12 @@ func parseUniplacesOffers(raw json.RawMessage, city string) ([]models.HotelResul
 			Description:  strings.TrimSpace(ao.Description),
 			Rating:       ao.ReviewsAverage,
 			ReviewCount:  ao.ReviewsCount,
-			PropertyType: strings.TrimSpace(o.Attributes.Property.Type),
+			PropertyType: kind,
 			Neighborhood: strings.TrimSpace(o.Attributes.Property.Neighbourhood.Name),
 			BookingURL:   uniplacesListingURL(city, o.ID),
+		}
+		if ao.MaxGuests <= 0 {
+			h.PriceWarnings = []string{"occupancy_unverified"}
 		}
 		// coordinates are [lat, lon] (verified order).
 		if coords := o.Attributes.Property.Coordinates; len(coords) == 2 {

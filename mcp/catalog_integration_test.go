@@ -159,7 +159,7 @@ func TestTravelCatalogMonthlyEligibility(t *testing.T) {
 					t.Errorf("bad eligibility for %+v: %+v", tc, e)
 				}
 			case "flatio":
-				if e.Eligible != nil || e.Minimum != "" || e.SearchMinNights != 0 || e.RentalCheckOut != "" {
+				if e.Eligible != nil || e.Minimum != "" || e.SearchMinNights != 0 || e.RentalCheckOut != tc.rentalEnd || e.MonthlyEligible == nil || *e.MonthlyEligible != tc.want {
 					t.Errorf("mixed-unit provider marked monthly-only: %+v", e)
 				}
 			default:

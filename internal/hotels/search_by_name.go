@@ -71,6 +71,8 @@ func SearchHotelsByName(ctx context.Context, name, location, checkIn, checkOut, 
 		area, opts.Scope = query, SearchScopeProperty
 	} else {
 		opts.propertyQuery = query
+		// PriceWin accepts the original property name separately from city.
+		opts.HotelName = strings.TrimSpace(name)
 	}
 	res, call, err := searchHotelsCall(ctx, DefaultClient(), area, opts)
 	if err != nil {

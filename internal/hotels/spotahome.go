@@ -7,15 +7,9 @@ package hotels
 // extended-stay segment that nightly-rate hotel providers (Google Hotels,
 // Trivago, Booking) miss entirely.
 //
-// Unauthenticated feasibility (recon-verified live 2026-06-18, Tier-A):
-//   - No API key, headless browser, residential proxy nor CAPTCHA bypass is
-//     required. A plain Go HTTP round-trip with a desktop Chrome User-Agent
-//     suffices; no cookie is needed. We route through the providers.Tier1Client
-//     (Chrome TLS/HTTP-2 impersonation) for fingerprint resilience.
-//   - The search page exposes a React-Router "single-fetch" data endpoint:
-//       GET /s/{city}/for-rent:apartments.data  ->  200 text/x-script
-//     whose body is a turbo-stream flat array (see decoder below). Pagination is
-//     ?page=N on the same .data URL.
+// The public city page exposes the same cards and dated map prices at
+// /s/{city}/for-rent:apartments.data. Use the standard HTTP client so
+// configured proxy settings work for both search and property details.
 //
 // TURBO-STREAM FORMAT (verified against the captured Lisbon fixture, 48 cards):
 // the body is a single flat JSON array of deduplicated values. Structure is
@@ -48,14 +42,13 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/MikkoParkkola/trvl/internal/models"
-	"github.com/MikkoParkkola/trvl/internal/providers"
 	"golang.org/x/time/rate"
 )
 
@@ -77,26 +70,7 @@ const spotahomeUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
 // 500ms) to keep traffic indistinguishable from human browsing.
 var spotahomeLimiter = rate.NewLimiter(rate.Every(500*time.Millisecond), 2)
 
-// spotahomeClient is the Fetcher used for requests. Nil means "lazily build a
-// providers.Tier1Client"; tests inject a plain *http.Client (which satisfies
-// providers.Fetcher) pointed at an httptest.Server.
-var spotahomeClient providers.Fetcher
-var spotahomeClientOnce sync.Once
-
-// spotahomeFetcher returns the Fetcher to use, lazily constructing the Chrome-
-// impersonating Tier-1 client on first use. A test-injected spotahomeClient
-// takes precedence.
-func spotahomeFetcher() providers.Fetcher {
-	if spotahomeClient != nil {
-		return spotahomeClient
-	}
-	spotahomeClientOnce.Do(func() {
-		if c, err := providers.NewTier1Client(); err == nil {
-			spotahomeClient = c
-		}
-	})
-	return spotahomeClient
-}
+var spotahomeClient = &http.Client{Timeout: 20 * time.Second}
 
 // SearchSpotahome searches Spotahome for mid-term furnished apartments in a city.
 // It is non-fatal by contract: callers treat any error as "zero results".
@@ -113,26 +87,71 @@ func SearchSpotahome(ctx context.Context, location string, opts HotelSearchOptio
 		return nil, fmt.Errorf("spotahome: could not derive city slug from %q", location)
 	}
 
-	slog.Debug("spotahome search", "location", location, "city", city)
-	raw, err := spotahomeGet(ctx, spotahomeDataURL(city, 0))
-	if err != nil {
-		return nil, fmt.Errorf("spotahome fetch: %w", err)
+	opts = monthlyProviderOptions("spotahome", opts)
+	limit := min(max(opts.MaxPages, 1), maxPages)
+	var hotels []models.HotelResult
+	seen := make(map[string]bool)
+	for page := 1; page <= limit; page++ {
+		raw, err := spotahomeGet(ctx, spotahomeDataURL(city, page, opts))
+		var rows []models.HotelResult
+		var total int
+		if err == nil {
+			rows, total, err = parseSpotahomePage(raw, city, opts.CheckIn)
+		}
+		if err != nil {
+			if page == 1 {
+				return nil, fmt.Errorf("spotahome: %w", err)
+			}
+			opts.markLimited("page_failed")
+			break
+		}
+		before := len(hotels)
+		for _, h := range rows {
+			if !seen[h.HotelID] {
+				seen[h.HotelID] = true
+				hotels = append(hotels, h)
+			}
+		}
+		if page > 1 && len(hotels) == before && len(rows) > 0 {
+			opts.markLimited("repeated_page")
+			break
+		}
+		if len(hotels) >= total {
+			break
+		}
+		if len(rows) == 0 || page >= limit {
+			opts.markLimited("page_limit")
+			break
+		}
 	}
-
-	hotels, err := parseSpotahomeData(raw, city)
-	if err != nil {
-		return nil, fmt.Errorf("spotahome parse: %w", err)
+	switch opts.Sort {
+	case "price", "cheapest", "expensive":
+		sortHotels(hotels, opts.Sort, 0, 0)
 	}
 	slog.Debug("spotahome results", "location", location, "count", len(hotels))
 	return hotels, nil
 }
 
-// spotahomeDataURL builds the single-fetch .data URL for a city. page 0 omits
-// the ?page query (page 1 equivalent); page>=1 appends ?page=N.
-func spotahomeDataURL(city string, page int) string {
+func spotahomeDataURL(city string, page int, opts HotelSearchOptions) string {
 	u := spotahomeBaseURL + "/s/" + city + "/for-rent:apartments.data"
-	if page > 0 {
-		u += "?page=" + strconv.Itoa(page)
+	q := url.Values{}
+	if page > 1 {
+		q.Set("page", strconv.Itoa(page))
+	}
+	if opts.Guests > 0 {
+		q.Set("tenants", strconv.Itoa(opts.Guests))
+	}
+	if opts.CheckIn != "" && opts.CheckOut != "" {
+		q.Set("move-in", opts.CheckIn)
+		q.Set("move-out", opts.CheckOut)
+		q.Set("flexibleMoveIn", "0")
+		q.Set("flexibleMoveOut", "0")
+	}
+	if opts.Sort == "price" || opts.Sort == "cheapest" {
+		q.Set("sortBy", "bestPrice")
+	}
+	if len(q) > 0 {
+		u += "?" + q.Encode()
 	}
 	return u
 }
@@ -168,10 +187,6 @@ func spotahomeGet(ctx context.Context, url string) ([]byte, error) {
 	if err := spotahomeLimiter.Wait(ctx); err != nil {
 		return nil, fmt.Errorf("rate limiter: %w", err)
 	}
-	f := spotahomeFetcher()
-	if f == nil {
-		return nil, fmt.Errorf("no fetcher available")
-	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -179,7 +194,7 @@ func spotahomeGet(ctx context.Context, url string) ([]byte, error) {
 	req.Header.Set("User-Agent", spotahomeUserAgent)
 	req.Header.Set("Accept", "text/x-script, application/json, */*")
 	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
-	resp, err := f.Do(req)
+	resp, err := spotahomeClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -196,21 +211,42 @@ func spotahomeGet(ctx context.Context, url string) ([]byte, error) {
 // parseSpotahomeData decodes a turbo-stream .data body and maps every listing
 // card with a positive price and a currency code to a HotelResult.
 func parseSpotahomeData(raw []byte, city string) ([]models.HotelResult, error) {
+	rows, _, err := parseSpotahomePage(raw, city, "")
+	return rows, err
+}
+
+func parseSpotahomePage(raw []byte, city, moveIn string) ([]models.HotelResult, int, error) {
 	dec, err := newSpotahomeDecoder(raw)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	dec.resolve(0) // hydrate the whole reachable tree into the memo
-
+	root, _ := dec.resolve(0).(map[string]any)
+	route, _ := root["marketplace-search-with-filters"].(map[string]any)
+	data, _ := route["data"].(map[string]any)
+	total := int(spotahomeFloat(data["paginatedCount"]))
+	// Seasonal displayPrice is a range across dates. The map contains the
+	// price for the requested move-in, keyed by the same public listing ID.
+	dated := make(map[string]float64)
+	markers, _ := data["initialMarkerList"].([]any)
+	for _, item := range markers {
+		m, _ := item.(map[string]any)
+		if moveIn != "" && spotahomeString(m["matchedMoveIn"]) == moveIn {
+			dated[spotahomeString(m["id"])] = spotahomeFloat(m["minimumPrice"])
+		}
+	}
 	cards := dec.cards()
 	results := make([]models.HotelResult, 0, len(cards))
 	for _, c := range cards {
-		price := parseDecimal(spotahomeString(c["displayPrice"]))
-		if price <= 0 {
-			continue
-		}
 		id := spotahomeString(c["id"])
-		if id == "" {
+		low, high, ranged := strings.Cut(spotahomeString(c["displayPrice"]), "-")
+		price := parseDecimal(low)
+		if ranged && moveIn != "" {
+			price = dated[id]
+			if price < parseDecimal(low) || price > parseDecimal(high) {
+				continue
+			}
+		}
+		if price <= 0 || id == "" {
 			continue
 		}
 		currency := strings.ToUpper(strings.TrimSpace(spotahomeString(c["currencyIsoCode"])))
@@ -258,7 +294,7 @@ func parseSpotahomeData(raw []byte, city string) ([]models.HotelResult, error) {
 		}
 		return results[i].HotelID < results[j].HotelID
 	})
-	return results, nil
+	return results, total, nil
 }
 
 // spotahomeName extracts a human title from a card. The card has no single
