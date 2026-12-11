@@ -57,3 +57,46 @@ func TestListAmenitiesMatchesSearchCodes(t *testing.T) {
 		t.Errorf("unknown provider advertised %q", names)
 	}
 }
+
+func TestNativeAmenitiesPreserveSpecificity(t *testing.T) {
+	for _, tc := range []struct{ source, name, want string }{
+		{"booking", "wifi", "hotelfacility=96"}, {"booking", "free wifi", "hotelfacility=107"},
+		{"trivago", "wifi", ""}, {"trivago", "free wifi", "freeWiFi"},
+		{"trivago", "breakfast", ""}, {"trivago", "breakfast included", "breakfastIncluded"},
+		{"housinganywhere", "washing machine", "amenities:washing_machine"},
+		{"blueground", "washing machine", "apartmentAmenities:washerUnit"},
+		{"uniplaces", "washing machine", "washing-machine"},
+		{"landing", "washing machine", "in_unit_laundry"},
+		// Existing providers keep the same broader discovery mapping.
+		{"hotelscombined", "free wifi", "wifi"}, {"openbnb", "free wifi", "wifi"},
+	} {
+		if got := AmenityCode(tc.source, tc.name); got != tc.want {
+			t.Errorf("%s %s = %q, want %q", tc.source, tc.name, got, tc.want)
+		}
+	}
+	for _, source := range []string{"booking", "trivago", "housinganywhere", "blueground", "uniplaces", "landing"} {
+		for _, name := range ListAmenities(source) {
+			if AmenityCode(source, name) == "" {
+				t.Errorf("%s advertised unsupported %s", source, name)
+			}
+		}
+	}
+}
+
+func TestAnyplaceAmenitiesKeepExactSourceSemantics(t *testing.T) {
+	for _, tc := range []struct{ name, want string }{
+		{"private_parking", "propertyAmenities:73"}, {"parking", ""},
+		{"ensuite_bathroom", "unitAmenities:50"}, {"private_bathroom", ""},
+		{"in_unit_laundry", "unitAmenities:88"}, {"washer", ""},
+		{"pool", "propertyAmenities:63"}, {"pet_friendly", "rules:12"},
+	} {
+		if got := AmenityCode("anyplace", tc.name); got != tc.want {
+			t.Errorf("%s = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	for _, name := range ListAmenities("anyplace") {
+		if AmenityCode("anyplace", name) == "" {
+			t.Errorf("advertised unsupported amenity %s", name)
+		}
+	}
+}

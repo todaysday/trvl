@@ -21,7 +21,7 @@ func TestProvidersListAliasAndCategories(t *testing.T) {
 		search                     []string
 	}{
 		{"hotels", "google", "google_hotels", []string{"search_accommodations", "search_hotels"}},
-		{"flights", "google", "google_flights", []string{"search_flights"}},
+		{"flights", "google", "google_flights", []string{"search_flights", "search_dates"}},
 		{"ground", "digitransit", "vr", []string{"search_ground"}},
 		{"cars", "skyscanner", "skyscanner", []string{"search_cars"}},
 	} {

@@ -15,7 +15,7 @@ import (
 )
 
 var (
-	rentalListingDetails = hotels.RentalListingDetails
+	rentalListingDetails = hotels.RentalListingDetailsForStay
 
 	// Keep the listing ID and recognized sites aligned with OpenBNB's normalizeListingInput.
 	openBNBID            = regexp.MustCompile(`^[1-9][0-9]*$`)
@@ -60,6 +60,8 @@ func hotelDetailSupported(ref models.SourceRef) bool {
 		return (ref.Namespace == "" || ref.Namespace == "google_hotel_id") && models.IsGoogleHotelID(ref.ID) && !strings.ContainsAny(strings.TrimPrefix(ref.ID, "/g/"), "/?#% \t\r\n")
 	case "booking", "booking.com":
 		return (ref.Namespace == "" || ref.Namespace == "booking" || ref.Namespace == "booking.com") && bookingPropertyURL(ref.URL)
+	case "agoda":
+		return hotels.AgodaDetailSupported(ref)
 	case "ghotels":
 		// google_hotel_id, kgmid and fid are not the connector's entity_key.
 		return hasID && (ref.Namespace == "ghotels" || ref.Namespace == "" && !models.IsGoogleHotelID(ref.ID))
@@ -94,6 +96,8 @@ func hotelDetailSupported(ref models.SourceRef) bool {
 	return false
 }
 
+var agodaPropertyDetails = hotels.AgodaPropertyDetails
+
 // fetchHotelDetails scopes all work to the selected acquisition channel.
 // Bridge detail endpoints return one full envelope, including any extra
 // room, photo and policy fields that a normalized hotel card cannot express.
@@ -113,7 +117,11 @@ func fetchHotelDetails(ctx context.Context, ref models.SourceRef, args map[strin
 		return nil, err
 	}
 	if hotels.RentalListingKey(ref) != "" {
-		facts, err := rentalListingDetails(ctx, ref)
+		facts, err := rentalListingDetails(ctx, ref, hotels.RentalDetailOptions{
+			CheckIn: argString(args, "check_in"), CheckOut: argString(args, "check_out"),
+			Adults: argInt(args, "adults", 2), Rooms: argInt(args, "rooms", 1),
+			ChildrenAges: argIntSlice(args, "children_ages"), Infants: argInt(args, "infants", 0), Pets: argInt(args, "pets", 0),
+		})
 		if errors.Is(err, hotels.ErrNoRentalFacts) {
 			return nil, fmt.Errorf("%w: %v", travelmcp.ErrUnsupported, err)
 		}
@@ -129,6 +137,8 @@ func fetchHotelDetails(ctx context.Context, ref models.SourceRef, args map[strin
 		}
 	case priceWinOpenTravel(ref) && in == "" && out == "":
 		kind = "info"
+	case source == "agoda" && in == "" && out == "":
+		kind = "info"
 	case source != "openbnb" || in != "" || out != "":
 		if err := models.ValidateDateRange(in, out); err != nil {
 			return nil, err
@@ -142,6 +152,8 @@ func fetchHotelDetails(ctx context.Context, ref models.SourceRef, args map[strin
 	}
 	adults, rooms, ages := argInt(args, "adults", 2), argInt(args, "rooms", 1), argIntSlice(args, "children_ages")
 	switch source {
+	case "agoda":
+		return agodaPropertyDetails(ctx, ref)
 	case "google_hotels":
 		if rooms > 1 {
 			return nil, fmt.Errorf("%w: Google partner prices require one room", travelmcp.ErrUnsupported)
@@ -150,13 +162,17 @@ func fetchHotelDetails(ctx context.Context, ref models.SourceRef, args map[strin
 			HotelID: ref.ID, CheckIn: in, CheckOut: out, Currency: sources.RequestUSD, Guests: adults, ChildrenAges: ages,
 		})
 	case "booking":
-		// This adapter can send dates and currency only. Its room data
-		// says nothing about availability for the requested party.
-		rows, err := hotels.FetchBookingRooms(ctx, ref.URL, in, out, sources.RequestUSD)
+		rows, err := hotels.FetchBookingRoomsForStay(ctx, hotels.BookingRoomRequest{
+			URL: ref.URL, CheckIn: in, CheckOut: out, Adults: adults, Rooms: rooms, ChildrenAges: ages,
+		})
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"rooms": rows, "room_occupancy_verified": false, "notice": "Booking.com room data is dated. Verify guest counts and the number of rooms separately."}, nil
+		return map[string]any{
+			"rooms": rows, "room_occupancy_requested": true, "room_occupancy_verified": false,
+			"requested_stay": map[string]any{"check_in": in, "check_out": out, "adults": adults, "rooms": rooms, "children_ages": ages, "currency": sources.RequestUSD},
+			"notice":         "Booking.com received the dates, adults, room count and every child age for this property. Its JSON-LD and room descriptions do not confirm availability or allocation for that party. Preserve each offer's returned currency; a missing currency or price unit remains unknown.",
+		}, nil
 	}
 
 	params := map[string]any{

@@ -119,6 +119,14 @@ func primaryAirport(s string) string {
 }
 
 func handleSearchDates(ctx context.Context, args map[string]any, elicit ElicitFunc, sampling SamplingFunc, progress ProgressFunc) ([]ContentBlock, interface{}, error) {
+	selected, err := sourceArgs(args, sources.Flights)
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx, _, err = sources.Bind(ctx, selected, sources.Flights)
+	if err != nil {
+		return nil, nil, err
+	}
 	origin, dest, err := validateOriginDest(args)
 	if err != nil {
 		return nil, nil, err
@@ -149,23 +157,27 @@ func handleSearchDates(ctx context.Context, args map[string]any, elicit ElicitFu
 		roundTrip = true
 	}
 
-	opts := flights.CalendarOptions{
-		FromDate:   startDate,
-		ToDate:     endDate,
-		TripLength: tripLength,
-		RoundTrip:  roundTrip,
+	adults := argInt(args, "adults", 1)
+	if adults < 1 {
+		return nil, nil, fmt.Errorf("adults must be positive")
+	}
+	opts := flights.CalendarSourceOptions{
+		CalendarOptions: flights.CalendarOptions{
+			FromDate: startDate, ToDate: endDate, TripLength: tripLength, RoundTrip: roundTrip, Adults: adults,
+		},
+		Cabin: argString(args, "cabin_class"),
 	}
 
-	// Use SearchCalendar (1 API call via GetCalendarGraph) instead of the
-	// legacy SearchDates (N calls, one per date). Falls back to N-call
-	// automatically if CalendarGraph fails.
-	result, err := flights.SearchCalendar(ctx, origin, dest, opts)
+	result, err := flights.SearchCalendarSources(ctx, origin, dest, opts)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	summary := fmt.Sprintf("Found prices for %d dates from %s to %s (%s to %s).",
-		result.Count, origin, dest, startDate, endDate)
+	summary := fmt.Sprintf("Received %d live calendar prices and %d stored one-way observations from %s to %s (%s to %s). Stored prices are not current availability.",
+		result.Count, result.StoredCount, origin, dest, startDate, endDate)
+	if !result.Success {
+		summary = result.Error
+	}
 	var best *models.DatePriceResult
 	for i := range result.Dates {
 		d := &result.Dates[i]

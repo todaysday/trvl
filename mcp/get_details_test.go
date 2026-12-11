@@ -222,7 +222,7 @@ func TestGetDetailsStatus(t *testing.T) {
 		{[]models.SourceRef{a}, "error", 1},
 		{[]models.SourceRef{a, c}, "partial", 2},
 		{[]models.SourceRef{d}, "unsupported", 1},
-		{[]models.SourceRef{{Source: "agoda", ID: "123"}}, "unsupported", 0},
+		{[]models.SourceRef{{Source: "expedia", ID: "123"}}, "unsupported", 0},
 		{[]models.SourceRef{a, b}, "ambiguous", 0},
 	} {
 		calls.Store(0)
@@ -396,14 +396,14 @@ func TestGetDetailsMergedSources(t *testing.T) {
 	refs := []models.SourceRef{
 		{Source: "pricewin", Namespace: "agoda"}, // this seller supplied neither property ID nor URL
 		{Source: "pricewin", Namespace: "booking", URL: directBookingURL},
-		{Source: "agoda", ID: "123"},
-		{Source: "agoda", Kind: "quote", ID: "321"},
+		{Source: "expedia", ID: "123"},
+		{Source: "expedia", Kind: "quote", ID: "321"},
 	}
 	body := getDetailsRequest(t, NewServer(), map[string]any{
 		"source_refs": refs, "check_in": futureDateAfter(24), "check_out": futureDateAfter(27),
 	}, "partial")
 	results, _ := body["results"].([]any)
-	if calls.Load() != 1 || len(results) != 1 || !reflect.DeepEqual(body["unsupported_sources"], []any{"agoda"}) {
+	if calls.Load() != 1 || len(results) != 1 || !reflect.DeepEqual(body["unsupported_sources"], []any{"expedia"}) {
 		t.Fatalf("one supported source, one unsupported: calls=%d reply=%+v", calls.Load(), body)
 	}
 }

@@ -514,6 +514,9 @@ func SearchTrivago(ctx context.Context, location string, opts HotelSearchOptions
 		}
 		accomArgs["children_ages"] = strings.Join(ages, "-")
 	}
+	for key, value := range trivagoSearchFilters(opts) {
+		accomArgs[key] = value
+	}
 	accomRaw, err := trivagoMCPCall(ctx, sessionID, toolName, accomArgs)
 	if err != nil {
 		return nil, fmt.Errorf("trivago accommodation search: %w", err)

@@ -22,11 +22,7 @@ const (
 )
 
 func bgCatalogue(page, total int, rows ...string) string {
-	return fmt.Sprintf(`<script>window.__INITIAL_STATE__={
-        "datesFilter":{"checkInDate":"2027-03-01","checkOutDate":"2027-04-01"},
-        "priceFilter":{"totalMonthly":true},
-        "properties":{"meta":{"pageQueryParam":%d,"totalItems":%d},"allProperties":{"main":[%s]}}
-    };</script>`, page, total, strings.Join(rows, ","))
+	return fmt.Sprintf(`{"destination":{"cityCode":"ATH"},"totalItems":%d,"properties":{"main":[%s]}}`, total, strings.Join(rows, ","))
 }
 
 func bgServeDated(t *testing.T, first, second string) *atomic.Int64 {
@@ -35,20 +31,24 @@ func bgServeDated(t *testing.T, first, second string) *atomic.Int64 {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		q := r.URL.Query()
-		if r.URL.Path != "/furnished-apartments-athens-greece" || q.Get("currency") != "USD" ||
+		if r.URL.Path == "/furnished-apartments-athens-greece" && len(q) == 0 {
+			fmt.Fprint(w, `<script>window.__INITIAL_STATE__={"configuration":{"initialData":{"location":{"marketCode":"ATH","placeId":"actual-source-place","bedrooms":[0,1,2,3,4]}}}};</script>`)
+			return
+		}
+		if r.URL.Path != "/api/sp" || q.Get("currency") != "USD" || q.Get("marketCode") != "ATH" || q.Get("placeId") != "actual-source-place" ||
 			q.Get("checkIn") != "2027-03-01" || q.Get("checkOut") != "2027-04-01" || q.Get("totalMonthly") != "true" {
 			t.Errorf("unexpected request %v", r.URL)
 			http.NotFound(w, r)
 			return
 		}
-		switch q.Get("page") {
-		case "":
+		switch q.Get("offset") {
+		case "0":
 			if first == "" {
 				http.Error(w, "forbidden", http.StatusForbidden)
 				return
 			}
 			fmt.Fprint(w, first)
-		case "2":
+		case "1":
 			if second == "" {
 				http.Error(w, "unavailable", http.StatusServiceUnavailable)
 				return
@@ -74,10 +74,10 @@ func TestBluegroundDatedSearchUsesOneCatalogueRequestPerPage(t *testing.T) {
 		pages, calls, count  int
 		lowest               float64
 	}{
-		{"one page by default", "", "page_limit", 0, 1, 1, 3960},
-		{"deduplicate and sort across pages", bgCatalogue(2, 2, bgAthens314, bgAthens813), "", 3, 2, 2, 2150},
-		{"repeated listings", bgCatalogue(2, 2, bgAthens314), "repeated_page", 3, 2, 1, 3960},
-		{"late error keeps dated results", "", "page_failed", 2, 2, 1, 3960},
+		{"one page by default plus city metadata", "", "page_limit", 0, 2, 1, 3960},
+		{"deduplicate and sort across pages", bgCatalogue(2, 2, bgAthens314, bgAthens813), "", 3, 3, 2, 2150},
+		{"repeated listings", bgCatalogue(2, 2, bgAthens314), "repeated_page", 3, 3, 1, 3960},
+		{"late error keeps dated results", "", "page_failed", 2, 3, 1, 3960},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requests := bgServeDated(t, bgCatalogue(0, 2, bgAthens314), tc.second)
@@ -112,12 +112,12 @@ func TestBluegroundDatedSearchDistinguishesEmptyFromFailure(t *testing.T) {
 		{"no result list", `<script>window.__INITIAL_STATE__={}</script>`, true},
 		{"wrong stay", bgCatalogue(0, 1, strings.Replace(bgAthens314, "2027-04-01", "2027-04-02", 1)), true},
 		{"base rent alone", bgCatalogue(0, 1, strings.Replace(bgAthens314, "3960", "0", 1)), true},
-		{"dates ignored", strings.Replace(bgCatalogue(0, 0), "2027-03-01", "", 1), true},
+		{"destination ignored", strings.Replace(bgCatalogue(0, 0), "ATH", "PAR", 1), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requests := bgServeDated(t, tc.body, "")
 			got, err := SearchBlueground(context.Background(), "Athens", HotelSearchOptions{CheckIn: "2027-03-01", CheckOut: "2027-04-01"})
-			if len(got) > 0 || requests.Load() != 1 || (err != nil) != tc.fail {
+			if len(got) > 0 || requests.Load() != 2 || (err != nil) != tc.fail {
 				t.Fatalf("got %v requests=%d err=%v", got, requests.Load(), err)
 			}
 		})

@@ -113,16 +113,23 @@ type wunderflatsRegion struct {
 }
 
 type wunderflatsListing struct {
-	ID           string             `json:"_id"`
-	Title        map[string]string  `json:"title"`
-	Area         float64            `json:"area"`
-	Price        int64              `json:"price"` // IN CENTS
-	Currency     string             `json:"currency"`
-	Rooms        float64            `json:"rooms"`
-	Beds         int                `json:"beds"`
-	Accommodates int                `json:"accommodates"`
-	Address      wunderflatsAddress `json:"address"`
-	Images       []wunderflatsImage `json:"images"`
+	ID            string             `json:"_id"`
+	Title         map[string]string  `json:"title"`
+	Area          float64            `json:"area"`
+	Price         int64              `json:"price"` // IN CENTS
+	Currency      string             `json:"currency"`
+	Rooms         float64            `json:"rooms"`
+	Beds          int                `json:"beds"`
+	Accommodates  int                `json:"accommodates"`
+	Address       wunderflatsAddress `json:"address"`
+	Images        []wunderflatsImage `json:"images"`
+	AvailableFrom string             `json:"availableFrom"`
+	Restrictions  struct {
+		OnlyStudentsAllowed *bool `json:"onlyStudentsAllowed"`
+	} `json:"restrictions"`
+	RoomsInformation []struct {
+		RoomType string `json:"roomType"`
+	} `json:"roomsInformation"`
 }
 
 type wunderflatsAddress struct {
@@ -163,24 +170,68 @@ func SearchWunderflats(ctx context.Context, location string, opts HotelSearchOpt
 	}
 	slog.Debug("wunderflats search", "location", location, "slug", slug)
 
-	body, err := wunderflatsFetchCity(ctx, slug, 0)
-	if err != nil {
-		return nil, fmt.Errorf("wunderflats fetch: %w", err)
+	opts = monthlyProviderOptions("wunderflats", opts)
+	if opts.CheckIn != "" || opts.CheckOut != "" {
+		if _, _, ok := stayDates(opts); !ok {
+			return nil, fmt.Errorf("wunderflats: invalid rental dates")
+		}
 	}
-
-	pd, err := extractWunderflatsPageData(body)
-	if err != nil {
-		return nil, fmt.Errorf("wunderflats extract: %w", err)
+	limit := min(max(opts.MaxPages, 1), maxPages)
+	seen := make(map[string]bool)
+	var hotels []models.HotelResult
+	for page := 0; page < limit; page++ {
+		body, err := wunderflatsFetchCity(ctx, slug, page)
+		var pd *wunderflatsPageData
+		if err == nil {
+			pd, err = extractWunderflatsPageData(body)
+		}
+		if err == nil && pd.ListingResults.Page != page {
+			err = fmt.Errorf("wunderflats: catalogue returned the wrong page")
+		}
+		if err != nil {
+			if page == 0 {
+				return nil, fmt.Errorf("wunderflats search: %w", err)
+			}
+			opts.markLimited("page_failed")
+			break
+		}
+		lr := pd.ListingResults
+		before := len(seen)
+		filtered := wunderflatsListingResults{}
+		for _, item := range lr.Items {
+			if item.ID == "" || seen[item.ID] {
+				continue
+			}
+			seen[item.ID] = true
+			if opts.MinBeds > 0 && item.Beds > 0 && item.Beds < opts.MinBeds {
+				continue
+			}
+			if bedrooms, known := wunderflatsBedrooms(item); known && bedrooms < opts.MinBedrooms {
+				continue
+			}
+			if opts.CheckIn != "" && len(item.AvailableFrom) >= 10 {
+				if date, err := time.Parse(time.DateOnly, item.AvailableFrom[:10]); err == nil && date.Format(time.DateOnly) > opts.CheckIn {
+					continue
+				}
+			}
+			filtered.Items = append(filtered.Items, item)
+		}
+		hotels = append(hotels, wunderflatsRows(filtered, opts.Guests)...)
+		if lr.Total > 0 && len(seen) >= lr.Total || len(lr.Items) == 0 {
+			break
+		}
+		if page > 0 && len(seen) == before {
+			opts.markLimited("repeated_page")
+			break
+		}
+		if page+1 == limit && (lr.Total > len(seen) || lr.Total == 0 && lr.ItemsPerPage > 0 && len(lr.Items) >= lr.ItemsPerPage) {
+			opts.markLimited("page_limit")
+		}
 	}
-
-	// Compare against the raw page, before discarding unpriced listings.
-	if lr := pd.ListingResults; lr.Total > len(lr.Items) || lr.Page > 0 ||
-		(lr.Total == 0 && lr.ItemsPerPage > 0 && len(lr.Items) >= lr.ItemsPerPage) {
-		opts.markLimited("page_limit")
-	}
-	hotels := wunderflatsRows(pd.ListingResults, opts.Guests)
-	slog.Debug("wunderflats results", "location", location,
-		"count", len(hotels), "total", pd.ListingResults.Total)
+	// No native date/sort contract is claimed: this orders only the bounded
+	// pages actually returned. Earliest availability is not a stay quote.
+	sortHotels(hotels, nativeHotelOrder(opts), opts.CenterLat, opts.CenterLon)
+	slog.Debug("wunderflats results", "location", location, "count", len(hotels))
 	return hotels, nil
 }
 
@@ -347,6 +398,24 @@ func wunderflatsRows(lr wunderflatsListingResults, guests int) []models.HotelRes
 		if it.Accommodates <= 0 {
 			h.PriceWarnings = []string{"occupancy_unverified"}
 		}
+		facts := map[string]any{}
+		if it.Accommodates > 0 {
+			facts["capacity"] = it.Accommodates
+		}
+		if it.Beds > 0 {
+			facts["beds"] = it.Beds
+		}
+		if it.AvailableFrom != "" {
+			facts["available_from"] = it.AvailableFrom
+		}
+		if it.Restrictions.OnlyStudentsAllowed != nil {
+			facts["only_students_allowed"] = *it.Restrictions.OnlyStudentsAllowed
+		}
+		if bedrooms, known := wunderflatsBedrooms(it); known {
+			facts["bedrooms"] = bedrooms
+		}
+		raw, _ := json.Marshal(facts)
+		h.SourceDetails = []models.HotelSourceDetails{{Source: "wunderflats", Details: raw}}
 		// GOTCHA: coordinates are GeoJSON [lng, lat] -> swap to lat, lon.
 		if len(it.Address.Location.Coordinates) == 2 {
 			h.Lon = it.Address.Location.Coordinates[0]
@@ -365,6 +434,19 @@ func wunderflatsRows(lr wunderflatsListingResults, guests int) []models.HotelRes
 		results = append(results, h)
 	}
 	return results
+}
+
+func wunderflatsBedrooms(item wunderflatsListing) (int, bool) {
+	if len(item.RoomsInformation) == 0 {
+		return 0, false
+	}
+	bedrooms := 0
+	for _, room := range item.RoomsInformation {
+		if room.RoomType == "BEDROOM" {
+			bedrooms++
+		}
+	}
+	return bedrooms, true
 }
 
 // wunderflatsTitle prefers the English localized title, falling back to German

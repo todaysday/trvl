@@ -82,6 +82,7 @@ func providersListOutputSchema() map[string]any {
 					"category": schemaString(), "kind": schemaString(), "family": schemaString(),
 					"configuration_status": schemaStringDesc("Local configuration, without a live availability check."),
 					"search_tools":         schemaStringArrayDesc("Search tools accepting this source ID."),
+					"detail_capabilities":  detailCapabilitiesSchema(),
 					"sellers":              schemaStringArrayDesc("Known labels including agencies, marketplaces and transport operators."),
 					"seller_scope":         schemaStringDesc("full for published labels, partial for known examples, dynamic when names depend on results, unavailable for non-selling entries."),
 					"sellers_complete":     schemaBoolDesc("Whether the adapter's entire static set of labels is known."),
@@ -102,7 +103,7 @@ func providersListReply(entries []catalogEntry) ([]ContentBlock, any, error) {
 	if len(entries) > 0 {
 		note += fmt.Sprintf(" For example, use sources=[%q] with %s.", entries[0].ID, entries[0].SearchTools[0])
 	}
-	note += " Seller labels may identify agencies, marketplaces or operators. Only full lists cover the published set. Read observed_sellers in the search response for actual labels by source. Configuration does not verify availability. Use list_providers for optional provider extensions."
+	note += " Seller labels may identify agencies, marketplaces or operators. Only full lists cover the published set. Read observed_sellers in the search response for actual labels by source. detail_capabilities describes implemented get_details reads, not evidence that a particular offer was verified. A snapshot_only source can reopen a cached search but cannot refresh it by reference. Configuration does not verify availability. Use list_providers for optional provider extensions."
 	result := map[string]any{"sources": entries, "note": note}
 	if slices.ContainsFunc(entries, func(e catalogEntry) bool { return e.MonthlyMode != "" }) {
 		ids := []string{}

@@ -2,21 +2,19 @@ package hotels
 
 // Landing (hellolanding.com) furnished mid-term apartment provider.
 //
-// The public city page embeds the catalog in __NEXT_DATA__. A shell page
-// without serverData may still provide a build ID for Next.js navigation.
-// Dated cards can quote a whole stay even when monthly_rent contains a
-// nightly amount. Only compare a stay total for one exact calendar month.
+// Search uses the documented anonymous public MCP. The page types below are
+// also used to interpret source price labels and older property snapshots.
+// A dated card can quote a whole stay even when monthly_rent is nightly;
+// only a full calendar month's total is compared as a monthly rent.
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -125,8 +123,8 @@ type landingDynImage struct {
 	DynamicImageURL string `json:"dynamic_image_url"`
 }
 
-// SearchLanding reads the public catalog. Guest capacity is not part of
-// the catalog query, so a dated listing is still an unverified alternative.
+// SearchLanding uses Landing's documented anonymous MCP search. Unlike the
+// limited HTTP search mirror, it applies filters and ordering before paging.
 func SearchLanding(ctx context.Context, location string, opts HotelSearchOptions) ([]models.HotelResult, error) {
 	if !landingEnabled {
 		return nil, nil
@@ -137,85 +135,7 @@ func SearchLanding(ctx context.Context, location string, opts HotelSearchOptions
 	if !landingServesCity(location) {
 		return nil, fmt.Errorf("landing lists US homes only, not %q: %w", location, models.ErrNotApplicable)
 	}
-
-	opts = monthlyProviderOptions("landing", opts)
-	params := url.Values{}
-	if opts.CheckIn != "" || opts.CheckOut != "" {
-		if _, _, ok := stayDates(opts); !ok {
-			return nil, fmt.Errorf("landing: invalid stay dates")
-		}
-		params.Set("startDate", opts.CheckIn)
-		params.Set("endDate", opts.CheckOut)
-	}
-	switch nativeHotelOrder(opts) {
-	case "price", "cheapest", "price_low_to_high":
-		params.Set("sortBy", "price_asc")
-	case "expensive", "price_high_to_low":
-		params.Set("sortBy", "price_desc")
-	}
-
-	slug := landingSlug(location)
-	// A bare city may cover a metro area across state lines. Restrict an
-	// explicitly qualified market (e.g. New York, NY), not its redirect.
-	state := ""
-	if i := strings.LastIndexByte(slug, '-'); i >= 0 && len(slug)-i == 3 {
-		state = strings.ToUpper(slug[i+1:])
-	}
-	limit := min(max(opts.MaxPages, 1), maxPages)
-	seen := make(map[string]bool)
-	var hotels []models.HotelResult
-	for page := 1; ; page++ {
-		if page > 1 {
-			params.Set("page", strconv.Itoa(page))
-		}
-		data, market, err := landingCatalog(ctx, slug, params)
-		if err == nil && data.CurrentPage != 0 && data.CurrentPage != page {
-			err = fmt.Errorf("landing: expected page %d, got %d", page, data.CurrentPage)
-		}
-		var rows []models.HotelResult
-		if err == nil {
-			rows, err = parseLandingHomes(data, opts)
-		}
-		if err != nil {
-			if len(hotels) == 0 {
-				return nil, err
-			}
-			opts.markLimited("page_failed")
-			break
-		}
-		slug = market
-		before := len(seen)
-		for _, h := range rows {
-			if !seen[h.HotelID] {
-				seen[h.HotelID] = true
-				if state != "" {
-					if match := landingAddressStateRe.FindStringSubmatch(h.Address); match != nil && match[1] != state {
-						continue
-					}
-				}
-				hotels = append(hotels, h)
-			}
-		}
-		if page > 1 && len(rows) > 0 && len(seen) == before {
-			opts.markLimited("repeated_page")
-			break
-		}
-		if page >= data.TotalPages || page >= limit || len(rows) == 0 {
-			if page < data.TotalPages || len(seen) < data.TotalResults {
-				opts.markLimited("page_limit")
-			}
-			break
-		}
-	}
-	// Landing sorts base rents. Fees and discounts can change their order.
-	switch params.Get("sortBy") {
-	case "price_asc":
-		sortHotels(hotels, "price", 0, 0)
-	case "price_desc":
-		sortHotels(hotels, "expensive", 0, 0)
-	}
-	slog.Debug("landing results", "location", location, "count", len(hotels))
-	return hotels, nil
+	return landingPublicSearch(ctx, location, monthlyProviderOptions("landing", opts))
 }
 
 func landingCatalog(ctx context.Context, slug string, params url.Values) (*landingServerData, string, error) {

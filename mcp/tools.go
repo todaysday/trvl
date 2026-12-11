@@ -105,6 +105,8 @@ func registerTools(s *Server) {
 	s.handlers["gottem_fetch"] = s.wrapHandler("gottem_fetch", handleGottemFetch)
 	s.toolDefs["get_details"] = getDetailsTool()
 	s.handlers["get_details"] = s.wrapHandler("get_details", s.handleGetDetails)
+	s.toolDefs["get_flight_price_insight"] = withSourcesSchema(flightPriceInsightTool())
+	s.handlers["get_flight_price_insight"] = s.wrapHandler("get_flight_price_insight", handleFlightPriceInsight)
 	s.tools = advertisedToolSurface(legacyTools, s.toolDefs)
 	// plan_journey is a smart capability reachable via the travel router intent,
 	// not a legacy compatibility alias — registered as a handler but kept out of

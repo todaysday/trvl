@@ -1,7 +1,6 @@
 package hotels
 
-// Anyplace publishes undated monthly base rents on public furnished apartment
-// pages. The former /listings/{city} search pages no longer carry inventory.
+// Anyplace's public GraphQL search returns dated monthly rents and availability.
 // Keep the previous data parser for deployments with an explicit build ID.
 
 import (
@@ -82,7 +81,7 @@ type anyplaceListing struct {
 	Address      string  `json:"address"`
 }
 
-// SearchAnyplace reads the public city inventory once. The operator-supplied
+// SearchAnyplace reads paginated public inventory. The operator-supplied
 // build ID selects the legacy endpoint explicitly, never as a fallback.
 func SearchAnyplace(ctx context.Context, location string, opts HotelSearchOptions) ([]models.HotelResult, error) {
 	if !anyplaceEnabled {
@@ -102,11 +101,7 @@ func SearchAnyplace(ctx context.Context, location string, opts HotelSearchOption
 	if slug == "" {
 		return nil, fmt.Errorf("anyplace: %w", models.ErrNotApplicable)
 	}
-	body, err := anyplaceGet(ctx, anyplaceBaseURL+"/furnished-apartments/"+slug, "text/html,application/xhtml+xml")
-	if err != nil {
-		return nil, fmt.Errorf("anyplace fetch apartments: %w", err)
-	}
-	return parseAnyplaceMarket(body, slug, opts)
+	return searchAnyplaceNative(ctx, slug, opts)
 }
 
 // anyplaceCitySlug converts a free-text location into the URL slug Anyplace uses

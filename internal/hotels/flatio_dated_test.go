@@ -110,3 +110,29 @@ func TestRentalPageFlatio(t *testing.T) {
 		t.Fatalf("unexpected Flatio facts: %v, %v", facts, err)
 	}
 }
+
+func TestFlatioAscendingRatingKeepsSourceAndPageLimitHonest(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Query().Has("f[order]") {
+			t.Errorf("ascending request used a descending source sort: %v", r.URL)
+		}
+		_, _ = fmt.Fprint(w, `<link rel="next" href="/s/Lisbon?page=2"/>
+		<script type="application/ld+json">{"@graph":[{"@type":"ItemList","itemListElement":[
+		 {"item":{"url":"https://www.flatio.com/rent/apartment/21-lisbon","aggregateRating":{"ratingValue":"4.9","bestRating":5,"ratingCount":10},"offers":{"price":30,"priceCurrency":"EUR"}}},
+		 {"item":{"url":"https://www.flatio.com/rent/apartment/22-lisbon","aggregateRating":{"ratingValue":"3.2","bestRating":5,"ratingCount":10},"offers":{"price":30,"priceCurrency":"EUR"}}}
+		 ]}]}</script>`)
+	}))
+	t.Cleanup(srv.Close)
+	enabled, base, client := flatioEnabled, flatioBaseURL, flatioClient
+	flatioEnabled, flatioBaseURL, flatioClient = true, srv.URL, srv.Client()
+	t.Cleanup(func() { flatioEnabled, flatioBaseURL, flatioClient = enabled, base, client })
+	coverage := &hotelPageCoverage{}
+	rows, err := SearchFlatio(context.Background(), "Lisbon", HotelSearchOptions{
+		Sort: "rating", SortOrder: "asc", MaxPages: 1, pageCoverage: coverage,
+	})
+	if err != nil || calls != 1 || len(rows) != 2 || rows[0].HotelID != "22" || coverage.reason != "page_limit" {
+		t.Fatalf("rows=%v calls=%d coverage=%q err=%v", rows, calls, coverage.reason, err)
+	}
+}

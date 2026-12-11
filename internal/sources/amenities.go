@@ -46,6 +46,69 @@ func CanonicalAmenity(name string) string {
 // Search keys are independent of amenity IDs returned on a property page.
 var amenityCodes = map[string]map[string]string{
 	"openbnb": identityCodes(openBNBAmenities),
+	"booking": {
+		"parking": "hotelfacility=2", "restaurant": "hotelfacility=3", "room_service": "hotelfacility=5",
+		"bar": "hotelfacility=7", "24hr_front_desk": "hotelfacility=8", "sauna": "hotelfacility=10",
+		"gym": "hotelfacility=11", "garden": "hotelfacility=14", "terrace": "hotelfacility=15",
+		"non_smoking_rooms": "hotelfacility=16", "airport_shuttle": "hotelfacility=17",
+		"business_center": "hotelfacility=20", "laundry_service": "hotelfacility=22",
+		"increased_accessibility": "hotelfacility=25", "family_rooms": "hotelfacility=28",
+		"elevator": "hotelfacility=48", "spa": "hotelfacility=54", "wifi": "hotelfacility=96",
+		"free_wifi": "hotelfacility=107", "air_conditioning": "hotelfacility=109", "pool": "hotelfacility=433",
+	},
+	"trivago": {
+		"air_conditioning": "airConditioning", "free_breakfast": "breakfastIncluded",
+		"free_cancellation": "freeCancellation", "free_wifi": "freeWiFi", "gym": "gym",
+		"kitchen": "kitchen", "parking": "parking", "pet_friendly": "petFriendly", "pool": "pool", "spa": "spa",
+	},
+	"agoda": {
+		"pool": "HotelFacilities:93", "internet": "HotelFacilities:90", "parking": "HotelFacilities:80",
+		"airport_shuttle": "HotelFacilities:17", "gym": "HotelFacilities:92", "24hr_front_desk": "HotelFacilities:116",
+		"kid_friendly": "HotelFacilities:89", "non_smoking_rooms": "HotelFacilities:15", "restaurant": "HotelFacilities:11",
+		"pet_friendly": "HotelFacilities:24", "increased_accessibility": "HotelFacilities:16", "business_center": "HotelFacilities:88",
+		"heating": "RoomAmenities:143", "tv": "RoomAmenities:35", "coffee_maker": "RoomAmenities:47",
+		"refrigerator": "RoomAmenities:86", "kitchen": "RoomAmenities:42", "balcony": "RoomAmenities:43",
+		"washer": "RoomAmenities:87", "bathtub": "RoomAmenities:37", "ironing_facilities": "RoomAmenities:33",
+		"air_conditioning": "RoomAmenities:25", "private_pool": "RoomAmenities:50",
+		"free_breakfast": "RoomBenefits:78322", "free_cancellation": "PaymentOptions:49499",
+	},
+	// Namespaced values keep the source's distinct filter families intact.
+	// These are the public search controls, not property-level evidence.
+	"housinganywhere": {
+		"washer": "amenities:washing_machine", "dishwasher": "amenities:dishwasher",
+		"air_conditioning": "amenities:ac", "dryer": "amenities:dryer",
+		"dedicated_workspace": "amenities:desk", "tv": "amenities:tv", "heating": "amenities:heating",
+		"kitchen": "facilities:kitchen", "private_bathroom": "facilities:private_bathroom",
+		"parking": "facilities:parking", "balcony": "facilities:balcony_terrace",
+		"pet_friendly": "facilities:pets_friendly", "wheelchair_accessible": "facilities:wheelchair_accessible",
+		"garden": "facilities:garden",
+	},
+	"blueground": {
+		"washer": "apartmentAmenities:washerUnit", "dishwasher": "apartmentAmenities:dishwasher",
+		"air_conditioning": "apartmentAmenities:airConditioning", "balcony": "apartmentAmenities:balcony",
+		"fireplace": "apartmentAmenities:fireplace", "pool": "buildingAmenities:pool",
+		"parking": "buildingAmenities:parkingSpace", "pet_friendly": "buildingAmenities:petsAllowed",
+		"elevator": "buildingAmenities:elevatorInTheBuilding", "garden": "buildingAmenities:garden",
+	},
+	"uniplaces": {
+		"wifi": "wi-fi", "washer": "washing-machine", "dishwasher": "dishwasher",
+		"air_conditioning": "air-conditioning", "elevator": "elevator", "oven": "oven",
+		"microwave": "microwave", "tv": "cable-tv", "heating": "central-heating",
+		"pet_friendly": "pets-allowed",
+	},
+	"landing": {
+		"pet_friendly": "pets", "parking": "parking", "pool": "pool", "gym": "gym",
+		"washer": "in_unit_laundry", "air_conditioning": "air_conditioned",
+		"balcony": "balcony", "elevator": "elevator", "self_check_in": "self_check_in",
+	},
+	"anyplace": {
+		"balcony": "unitAmenities:69", "bathtub": "unitAmenities:46", "microwave": "unitAmenities:21",
+		"dishwasher": "unitAmenities:30", "in_unit_laundry": "unitAmenities:88",
+		"ensuite_bathroom": "unitAmenities:50", "air_conditioning": "unitAmenities:62",
+		"private_parking": "propertyAmenities:73", "laundry_on_site": "propertyAmenities:4",
+		"resident_lounge": "propertyAmenities:8", "gym": "propertyAmenities:2", "pool": "propertyAmenities:63",
+		"coworking_space": "propertyAmenities:28", "pet_friendly": "rules:12",
+	},
 	"ghotels": {
 		"parking": "PARKING", "indoor_pool": "INDOOR_POOL", "outdoor_pool": "OUTDOOR_POOL", "pool": "POOL",
 		"gym": "GYM", "restaurant": "RESTAURANT", "breakfast": "BREAKFAST", "spa": "SPA", "beach_access": "BEACH_ACCESS",
@@ -89,6 +152,9 @@ func HotelsCombinedFreebie(name string) string { return combinedFreebies[Canonic
 // discovery filter must never be used as proof of a room feature.
 func AmenityCode(provider, name string) string {
 	key := CanonicalAmenity(name)
+	if code := amenityCodes[provider][key]; code != "" {
+		return code
+	}
 	if key == "free_wifi" {
 		key = "wifi"
 	}

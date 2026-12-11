@@ -43,7 +43,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -105,18 +104,20 @@ func SearchSpotahome(ctx context.Context, location string, opts HotelSearchOptio
 			opts.markLimited("page_failed")
 			break
 		}
-		before := len(hotels)
+		before := len(seen)
 		for _, h := range rows {
 			if !seen[h.HotelID] {
 				seen[h.HotelID] = true
-				hotels = append(hotels, h)
+				if spotahomeMatchesLayout(h, opts) {
+					hotels = append(hotels, h)
+				}
 			}
 		}
-		if page > 1 && len(hotels) == before && len(rows) > 0 {
+		if page > 1 && len(seen) == before && len(rows) > 0 {
 			opts.markLimited("repeated_page")
 			break
 		}
-		if len(hotels) >= total {
+		if len(seen) >= total {
 			break
 		}
 		if len(rows) == 0 || page >= limit {
@@ -124,10 +125,7 @@ func SearchSpotahome(ctx context.Context, location string, opts HotelSearchOptio
 			break
 		}
 	}
-	switch opts.Sort {
-	case "price", "cheapest", "expensive":
-		sortHotels(hotels, opts.Sort, 0, 0)
-	}
+	sortHotels(hotels, nativeHotelOrder(opts), opts.CenterLat, opts.CenterLon)
 	slog.Debug("spotahome results", "location", location, "count", len(hotels))
 	return hotels, nil
 }
@@ -138,8 +136,8 @@ func spotahomeDataURL(city string, page int, opts HotelSearchOptions) string {
 	if page > 1 {
 		q.Set("page", strconv.Itoa(page))
 	}
-	if opts.Guests > 0 {
-		q.Set("tenants", strconv.Itoa(opts.Guests))
+	if guests := opts.Guests + opts.Infants; guests > 0 {
+		q.Set("tenants", strconv.Itoa(guests))
 	}
 	if opts.CheckIn != "" && opts.CheckOut != "" {
 		q.Set("move-in", opts.CheckIn)
@@ -147,7 +145,8 @@ func spotahomeDataURL(city string, page int, opts HotelSearchOptions) string {
 		q.Set("flexibleMoveIn", "0")
 		q.Set("flexibleMoveOut", "0")
 	}
-	if opts.Sort == "price" || opts.Sort == "cheapest" {
+	switch nativeHotelOrder(opts) {
+	case "", "price", "cheapest":
 		q.Set("sortBy", "bestPrice")
 	}
 	if len(q) > 0 {
@@ -223,7 +222,13 @@ func parseSpotahomePage(raw []byte, city, moveIn string) ([]models.HotelResult, 
 	root, _ := dec.resolve(0).(map[string]any)
 	route, _ := root["marketplace-search-with-filters"].(map[string]any)
 	data, _ := route["data"].(map[string]any)
+	if data == nil {
+		return nil, 0, fmt.Errorf("Spotahome supplied no search loader: %w", models.ErrParseFailed)
+	}
 	total := int(spotahomeFloat(data["paginatedCount"]))
+	if _, exists := data["paginatedCount"]; !exists {
+		total = int(spotahomeFloat(data["numberOfMarkers"]))
+	}
 	// Seasonal displayPrice is a range across dates. The map contains the
 	// price for the requested move-in, keyed by the same public listing ID.
 	dated := make(map[string]float64)
@@ -234,7 +239,10 @@ func parseSpotahomePage(raw []byte, city, moveIn string) ([]models.HotelResult, 
 			dated[spotahomeString(m["id"])] = spotahomeFloat(m["minimumPrice"])
 		}
 	}
-	cards := dec.cards()
+	cards, valid := spotahomePageCards(data)
+	if !valid {
+		return nil, 0, fmt.Errorf("Spotahome supplied no active search cards: %w", models.ErrParseFailed)
+	}
 	results := make([]models.HotelResult, 0, len(cards))
 	for _, c := range cards {
 		id := spotahomeString(c["id"])
@@ -255,15 +263,17 @@ func parseSpotahomePage(raw []byte, city, moveIn string) ([]models.HotelResult, 
 		}
 
 		h := models.HotelResult{
-			Name:         spotahomeName(c),
-			HotelID:      id,
-			Price:        price,
-			PriceBasis:   models.PriceBasisMonthly, // a monthly rent, never a nightly rate
-			Currency:     currency,
-			ImageURL:     spotahomeString(c["mainPhotoUrl"]),
-			BookingURL:   spotahomeListingURL(city, id),
-			PropertyType: spotahomePropertyType(spotahomeString(c["type"])),
-			Description:  spotahomeDescription(c),
+			Name:            spotahomeName(c),
+			HotelID:         id,
+			Price:           price,
+			PriceBasis:      models.PriceBasisMonthly, // a monthly rent, never a nightly rate
+			Currency:        currency,
+			ImageURL:        spotahomeString(c["mainPhotoUrl"]),
+			BookingURL:      spotahomeListingURL(city, id),
+			PropertyType:    spotahomePropertyType(spotahomeString(c["type"])),
+			Description:     spotahomeDescription(c),
+			PriceConfidence: models.PriceConfidenceUnverified,
+			PriceWarnings:   []string{models.PriceWarningFirstMonthRent},
 		}
 		if loc, ok := c["location"].(map[string]interface{}); ok {
 			h.Address = strings.TrimSpace(spotahomeString(loc["street"]))
@@ -276,6 +286,8 @@ func parseSpotahomePage(raw []byte, city, moveIn string) ([]models.HotelResult, 
 		if h.Name == "" {
 			h.Name = "Spotahome apartment"
 		}
+		facts, _ := json.Marshal(map[string]any{"bedrooms": c["numberOfBedrooms"], "bathrooms": c["numberOfBathrooms"], "instant_booking": c["isInstantBooking"], "features": c["features"]})
+		h.SourceDetails = []models.HotelSourceDetails{{Source: "spotahome", Details: facts}}
 		h.Sources = []models.PriceSource{{
 			Provider:   "spotahome",
 			Price:      price,
@@ -285,15 +297,6 @@ func parseSpotahomePage(raw []byte, city, moveIn string) ([]models.HotelResult, 
 		}}
 		results = append(results, h)
 	}
-	// Deterministic order: ascending numeric id.
-	sort.Slice(results, func(i, j int) bool {
-		ai, _ := strconv.Atoi(results[i].HotelID)
-		aj, _ := strconv.Atoi(results[j].HotelID)
-		if ai != aj {
-			return ai < aj
-		}
-		return results[i].HotelID < results[j].HotelID
-	})
 	return results, total, nil
 }
 

@@ -69,7 +69,10 @@ func defaultFetchBookingRooms(ctx context.Context, bookingURL, checkIn, checkOut
 	// Append date and currency parameters to the Booking URL so the
 	// detail page returns availability-specific room pricing.
 	pageURL := buildBookingDetailURL(bookingURL, checkIn, checkOut, currency)
+	return fetchBookingRoomsAtURL(ctx, pageURL, currency)
+}
 
+func fetchBookingRoomsAtURL(ctx context.Context, pageURL, fallbackCurrency string) ([]RoomType, error) {
 	body, err := fetchBookingPage(ctx, pageURL)
 	if err != nil {
 		return nil, fmt.Errorf("fetch booking detail page: %w", err)
@@ -88,7 +91,7 @@ func defaultFetchBookingRooms(ctx context.Context, bookingURL, checkIn, checkOut
 
 	rooms := make([]RoomType, 0, len(offers))
 	for _, offer := range offers {
-		rooms = append(rooms, roomTypeFromBookingOffer(offer, pageURL, currency))
+		rooms = append(rooms, roomTypeFromBookingOffer(offer, pageURL, fallbackCurrency))
 	}
 
 	return rooms, nil

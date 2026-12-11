@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/MikkoParkkola/trvl/internal/models"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 // Use the public unit ID, not the result row ID (a different number).
@@ -48,6 +50,8 @@ type haUnit struct {
 	BookableDateFromStart string
 	TotalSize             string `json:"facility_total_size"`
 	BedroomSize           string `json:"facility_bedroom_size"`
+	BedroomCount          string `json:"facility_bedroom_count"`
+	StudentHousing        string `json:"facility_student_housing"`
 	PriceType             string
 	PricingValues         struct {
 		Flat    float64
@@ -58,8 +62,9 @@ type haUnit struct {
 type haCityPage struct {
 	CityInfo struct{ City, Country string }
 	Filters  struct {
-		StartDate, EndDate, Sorting string
-		FlexDays                    *int
+		StartDate, EndDate, Sorting                     string
+		FlexDays                                        *int
+		Categories, Amenities, Facilities, BedroomCount []string
 	}
 	PageInfo struct{ Offset, Total, Pages int }
 	Listings []haUnit
@@ -130,10 +135,11 @@ func haDatedSearch(ctx context.Context, city, country string, opts HotelSearchOp
 	}
 	// Otherwise HousingAnywhere expands both ends of the stay by two weeks.
 	q := url.Values{"startDate": {opts.CheckIn}, "endDate": {opts.CheckOut}, "flexDays": {"0"}, "currency": {"USD"}}
-	order := haDatedSort(opts.Sort)
+	order := haDatedSort(nativeHotelOrder(opts))
 	if order != "" {
 		q.Set("sorting", order)
 	}
+	haSearchFilters(q, opts)
 	limit := min(max(opts.MaxPages, 1), maxPages)
 	seen := map[string]bool{}
 	var result []models.HotelResult
@@ -148,8 +154,8 @@ func haDatedSearch(ctx context.Context, city, country string, opts HotelSearchOp
 		}
 		if err == nil && (!haHitMatchesRequestedDestination(p.CityInfo.City, p.CityInfo.Country, city, country) ||
 			p.Filters.StartDate != opts.CheckIn || p.Filters.EndDate != opts.CheckOut ||
-			p.Filters.FlexDays == nil || *p.Filters.FlexDays != 0 || order != "" && p.Filters.Sorting != order) {
-			err = fmt.Errorf("housinganywhere: search did not honor the requested destination, dates or sort order")
+			p.Filters.FlexDays == nil || *p.Filters.FlexDays != 0 || order != "" && p.Filters.Sorting != order || !haAppliedFilters(p, q)) {
+			err = fmt.Errorf("housinganywhere: search did not honor the requested destination, dates, filters or sort order")
 		}
 		if err != nil {
 			if i == 0 {
@@ -169,7 +175,7 @@ func haDatedSearch(ctx context.Context, city, country string, opts HotelSearchOp
 			}
 			seen[unit.ListingPath] = true
 			if unit.RecordType != "unit-type" || unit.FreePlaces < max(opts.Guests, 1) ||
-				!haHitMatchesRequestedDestination(unit.City, unit.Country, city, country) {
+				!haHitMatchesRequestedDestination(unit.City, unit.Country, city, country) || !haUnitMatches(unit, opts) {
 				continue
 			}
 			if h, ok := unit.rental(ci, co); ok {
@@ -251,5 +257,81 @@ func (u haUnit) rental(ci, co time.Time) (models.HotelResult, bool) {
 	if u.PriceType == "monthly" {
 		h.PriceWarnings = []string{models.PriceWarningFirstMonthRent}
 	}
+	facts := map[string]any{"capacity": u.FreePlaces, "minimum_stay_months": u.MinimalRentalPeriod}
+	if bedrooms, err := strconv.Atoi(u.BedroomCount); err == nil && bedrooms >= 0 {
+		facts["bedrooms"] = bedrooms
+	}
+	if u.StudentHousing == "yes" || u.StudentHousing == "no" {
+		// The source calls this student housing, not a tenant eligibility check.
+		facts["student_housing"] = u.StudentHousing == "yes"
+	}
+	raw, _ := json.Marshal(facts)
+	h.SourceDetails = []models.HotelSourceDetails{{Source: "housinganywhere", Details: raw}}
 	return h, true
+}
+
+func haSearchFilters(q url.Values, opts HotelSearchOptions) {
+	switch opts.RoomType {
+	case "entire_home":
+		q.Set("categories", "apartment-for-rent,studio-for-rent")
+	case "private_room":
+		q.Set("categories", "private-rooms")
+	case "shared_room":
+		q.Set("categories", "shared-rooms")
+	}
+	if opts.MinBedrooms > 0 {
+		var values []string
+		for n := min(opts.MinBedrooms, 4); n < 4; n++ {
+			values = append(values, strconv.Itoa(n))
+		}
+		q.Set("bedroomCount", strings.Join(append(values, "4+"), ","))
+	}
+	for _, code := range sources.AmenityValues("housinganywhere", opts.Amenities) {
+		family, value, ok := strings.Cut(code, ":")
+		if ok {
+			if previous := q.Get(family); previous != "" {
+				value = previous + "," + value
+			}
+			q.Set(family, value)
+		}
+	}
+}
+
+func haAppliedFilters(p *haCityPage, q url.Values) bool {
+	for key, actual := range map[string][]string{
+		"categories": p.Filters.Categories, "amenities": p.Filters.Amenities,
+		"facilities": p.Filters.Facilities, "bedroomCount": p.Filters.BedroomCount,
+	} {
+		if requested := q.Get(key); requested != "" {
+			for _, value := range strings.Split(requested, ",") {
+				if !slices.Contains(actual, value) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func haUnitMatches(u haUnit, opts HotelSearchOptions) bool {
+	switch opts.RoomType {
+	case "entire_home":
+		if u.PropertyType != "APARTMENT" && u.PropertyType != "STUDIO" {
+			return false
+		}
+	case "private_room":
+		if u.PropertyType != "PRIVATE_ROOM" {
+			return false
+		}
+	case "shared_room":
+		if u.PropertyType != "SHARED_ROOM" {
+			return false
+		}
+	}
+	if opts.MinBedrooms > 0 {
+		if bedrooms, err := strconv.Atoi(u.BedroomCount); err == nil && bedrooms < opts.MinBedrooms {
+			return false
+		}
+	}
+	return true
 }

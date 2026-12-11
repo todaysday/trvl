@@ -81,7 +81,7 @@ func domainSourceArgs(target string, args map[string]any) (map[string]any, error
 	}
 	var category sources.Category
 	switch target {
-	case "search_flights", "plan_flight_bundle", "search_dates", "find_interactive",
+	case "search_flights", "plan_flight_bundle", "search_dates", "get_flight_price_insight", "find_interactive",
 		"suggest_dates", "optimize_multi_city", "optimize_nested_rt", "optimize_trip_dates", "optimize_booking", "search_hidden_city":
 		category = sources.Flights
 	case "search_cars":
@@ -161,7 +161,7 @@ func withSourcesSchema(tool ToolDef) ToolDef {
 		delete(tool.InputSchema.Properties, "currency")
 	}
 	supported := []string{
-		"travel", "plan_natural", "plan_journey", "search_flights", "plan_flight_bundle", "find_interactive", "search_dates",
+		"travel", "plan_natural", "plan_journey", "search_flights", "plan_flight_bundle", "find_interactive", "search_dates", "get_flight_price_insight",
 		"search_accommodations", "search_hotels", "search_hotels_with_details", "search_hotel_by_name", "hotel_prices", "hotel_reviews", "hotel_rooms",
 		"search_ground", "search_cars", "calculate_trip_cost", "weekend_getaway", "suggest_dates", "optimize_multi_city", "plan_multimodal", "plan_trip", "search_route",
 		"detect_travel_hacks", "detect_accommodation_hacks", "search_natural", "find_trip_window", "optimize_trip_dates", "assess_trip", "optimize_booking",

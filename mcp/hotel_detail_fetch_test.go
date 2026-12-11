@@ -20,6 +20,7 @@ func TestHotelDetailReferenceTypes(t *testing.T) {
 		{Source: "google_hotels", ID: "/g/hotel", Namespace: "google_hotel_id"},
 		{Source: "google_hotels", ID: "ChIJxyz"},
 		{Source: "booking", URL: directBookingURL},
+		{Source: "agoda", ID: "123"},
 		{Source: "Booking.com", URL: directBookingURL, Kind: "property"},
 		{Source: "ghotels", ID: "opaque", Namespace: "ghotels"},
 		{Source: "openbnb", ID: "7", Namespace: "airbnb"},
@@ -57,7 +58,7 @@ func TestHotelDetailReferenceTypes(t *testing.T) {
 		{Source: "openbnb", URL: "https://www.airbnb.com/s/Paris"},
 		{Source: "hotelscombined", Namespace: "hotelscombined_hotel", ID: "999", URL: directCombinedURL},
 		{Source: "hotelscombined", Namespace: "search_name", ID: "Grand"},
-		{Source: "agoda", ID: "123"},
+		{Source: "agoda", ID: "123", Namespace: "booking"},
 		{Source: "unknown", ID: "/g/hotel"},
 	} {
 		if hotelDetailSupported(ref) {
@@ -117,20 +118,20 @@ func TestFetchHotelDetailsConflictingID(t *testing.T) {
 }
 
 func TestFetchHotelDetailsBookingOnly(t *testing.T) {
-	original := hotels.FetchBookingRooms
-	t.Cleanup(func() { hotels.FetchBookingRooms = original })
+	original := hotels.FetchBookingRoomsForStay
+	t.Cleanup(func() { hotels.FetchBookingRoomsForStay = original })
 	calls := 0
-	args := map[string]any{"check_in": futureDateAfter(14), "check_out": futureDateAfter(18), "adults": 3, "rooms": 2}
+	args := map[string]any{"check_in": futureDateAfter(14), "check_out": futureDateAfter(18), "adults": 3, "rooms": 2, "children_ages": []int{5, 12}}
 	rows := []hotels.RoomType{{Name: "Suite", Description: "Sea view", TotalPrice: 420, Currency: "USD", CancellationPolicy: "Free until check-in"}}
-	hotels.FetchBookingRooms = func(ctx context.Context, u, in, out, currency string) ([]hotels.RoomType, error) {
+	hotels.FetchBookingRoomsForStay = func(ctx context.Context, req hotels.BookingRoomRequest) ([]hotels.RoomType, error) {
 		calls++
-		if sources.ContextKey(ctx) != "booking" || u != directBookingURL || in != args["check_in"] || out != args["check_out"] || currency != "USD" {
-			t.Errorf("wrong booking request %s %s %s %s", u, in, out, currency)
+		if sources.ContextKey(ctx) != "booking" || req.URL != directBookingURL || req.CheckIn != args["check_in"] || req.CheckOut != args["check_out"] || req.Adults != 3 || req.Rooms != 2 || !reflect.DeepEqual(req.ChildrenAges, []int{5, 12}) {
+			t.Errorf("wrong booking request %+v", req)
 		}
 		return rows, nil
 	}
 	result, err := fetchHotelDetails(context.Background(), models.SourceRef{Source: "booking.com", URL: directBookingURL}, args)
-	if err != nil || calls != 1 || !reflect.DeepEqual(result["rooms"], rows) || result["room_occupancy_verified"] != false {
+	if err != nil || calls != 1 || !reflect.DeepEqual(result["rooms"], rows) || result["room_occupancy_verified"] != false || result["room_occupancy_requested"] != true {
 		t.Fatalf("unexpected room details %+v, calls=%d err=%v", result, calls, err)
 	}
 }

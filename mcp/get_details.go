@@ -20,21 +20,21 @@ import (
 func getDetailsTool() ToolDef {
 	return ToolDef{
 		Name: "get_details", Title: "Inspect a search result",
-		Description: "Inspect one result using its detail_id or its source_refs and the search response's detail_params. For OpenBNB use source_ref with source=openbnb and its numeric id or full Airbnb /rooms/ URL. Dates and guests in the Airbnb URL apply unless overridden. For PriceWin direct hotels use source=pricewin, namespace=opentravel and id=propertyId. Omit both dates for static OpenBNB or OpenTravel information. Use rate_plan_id for one plan's cancellation terms or compare_url to compare a hotel link via PriceWin. After 10 minutes of inactivity or eviction, retry an expired ID with the original references and trip parameters. By default request available details including offers, policies, photos and review samples. Restrict sources to inspect a particular channel. search_snapshot records the original result only. Transport without a detail endpoint returns unsupported and never repeats a broad search.",
+		Description: "Inspect one result using its detail_id or its source_refs and detail_params. Prefer the selected row's detail_params over the search response's, especially for full-month alternatives or partial stays. For OpenBNB use source_ref with source=openbnb and its numeric id or full Airbnb /rooms/ URL. Dates and guests in the Airbnb URL apply unless overridden. For PriceWin direct hotels use source=pricewin, namespace=opentravel and id=propertyId. Omit both dates for static OpenBNB, OpenTravel or rental information. Dated rental lookups retrieve source calendars, quotes or published lease terms where available; inspect availability, occupancy and quote verification flags. Original numeric Agoda property IDs provide static information, photos and review scores, without availability or dated prices. Use rate_plan_id for one OpenTravel plan's cancellation terms or compare_url to compare a hotel link via PriceWin. After 10 minutes of inactivity or eviction, retry an expired ID with the original references and trip parameters. By default request available details including offers, policies, photos and review samples. Restrict sources to inspect a particular channel. search_snapshot records the original result only. Transitous trip references retrieve current schedules and stops, without fares or seat availability. Other transport sources without a verified detail endpoint return unsupported and never repeat a broad search.",
 		InputSchema: InputSchema{Type: "object", Properties: map[string]Property{
 			"detail_id":     {Type: "string", Description: "Opaque short-lived ID from one search result. Use alone or with sources or rate_plan_id."},
 			"rate_plan_id":  {Type: "string", Description: "Read only the cancellation terms of this OpenTravel roomTypes[].ratePlanId from dated details. Supply the same OpenTravel property reference and check_in or its detail_id."},
 			"compare_url":   {Type: "string", Description: "Compare a single HTTPS hotel link from Booking.com, Agoda, Traveloka, Trip.com, Hotels.com or Airbnb via PriceWin. Supply check_in and check_out, optionally adults and children_ages. Link dates and guests take priority. Use instead of a detail_id or references. Keep the returned currency."},
 			"source_refs":   {Type: "array", Items: &Property{Type: "object"}, Description: "Copy all source_refs from a single result, preserving source, id, url, namespace and kind."},
-			"source_ref":    {Type: "object", Description: "One original property reference instead of source_refs. For monthly rentals and Flatio, use the original listing URL. The page provides static details only, without checking dates or party availability."},
+			"source_ref":    {Type: "object", Description: "One original property reference instead of source_refs. For monthly rentals and Flatio, use the original listing URL and the selected row's trip parameters. Dated quotes, calendar checks and party checks depend on source support; read the returned verification flags. For Agoda static details, use source=agoda and the original numeric property id."},
 			"sources":       {Type: "array", Items: &Property{Type: "string"}, Description: "Optional channel IDs from providers_list. Never seller names."},
-			"detail_params": {Type: "object", Description: "Copy this object from the search response when using original references."},
+			"detail_params": {Type: "object", Description: "Copy the selected row's detail_params when present, otherwise the search response's. This preserves the actual dates of full-month alternatives and partial stays when using original references."},
 			"category":      {Type: "string", Description: "hotels (default), flights, ground or cars. May also come from detail_params."},
 			"check_in":      {Type: "string", Description: "Hotel check-in YYYY-MM-DD."},
 			"check_out":     {Type: "string", Description: "Hotel check-out YYYY-MM-DD."},
 			"adults":        {Type: "integer", Description: "Number of adults. OpenBNB uses the listing URL or its own default when omitted."},
-			"infants":       {Type: "integer", Description: "OpenBNB only. Nonnegative infant count, separate from children_ages."},
-			"pets":          {Type: "integer", Description: "OpenBNB only. Nonnegative number of pets."},
+			"infants":       {Type: "integer", Description: "Nonnegative infant count, separate from children_ages, for OpenBNB and rental details. Source coverage varies; check returned occupancy and pricing verification flags."},
+			"pets":          {Type: "integer", Description: "Nonnegative pet count for OpenBNB and rental details. Acceptance and additional charges depend on the source; a supplied count alone does not verify either."},
 			"rooms":         {Type: "integer", Description: "Number of rooms, default 1."},
 			"children_ages": {Type: "array", Items: &Property{Type: "integer"}, Description: "Child ages, one per child."},
 		}},
@@ -42,8 +42,9 @@ func getDetailsTool() ToolDef {
 			"status":  schemaStringDesc("ok, partial, error, unsupported, ambiguous or expired"),
 			"message": schemaString(), "detail_params": schemaObject(), "source_refs": schemaArray(sourceReferenceSchema()),
 			"search_snapshot": schemaObject(), "captured_at": schemaStringDesc("Original search time, not a quote refresh."),
-			"truncated":           schemaBool(),
-			"unsupported_sources": schemaStringArrayDesc("Channels without a direct lookup for this card."),
+			"truncated":                 schemaBool(),
+			"detail_references_omitted": schemaInt(),
+			"unsupported_sources":       schemaStringArrayDesc("Channels without a direct lookup for this card."),
 			"results": schemaArray(map[string]any{"type": "object", "properties": map[string]any{
 				"source_ref": sourceReferenceSchema(), "status": schemaString(), "details": schemaObject(), "error": schemaString(), "truncated": schemaBool(),
 			}}),
@@ -94,6 +95,7 @@ func detailStay(params map[string]any, targets []models.SourceRef) error {
 		hasIn, hasOut = q.Has("check_in"), q.Has("check_out")
 	}
 	openTravel := len(targets) == 1 && priceWinOpenTravel(targets[0])
+	staticAgoda := len(targets) == 1 && hotels.AgodaDetailSupported(targets[0])
 	rentals := len(targets) > 0
 	for _, ref := range targets {
 		rentals = rentals && hotels.RentalListingKey(ref) != ""
@@ -105,7 +107,7 @@ func detailStay(params map[string]any, targets []models.SourceRef) error {
 		}
 	} else if hasIn != hasOut {
 		return fmt.Errorf("provide both check_in and check_out together")
-	} else if !openBNB && !openTravel && !rentals || hasIn {
+	} else if !openBNB && !openTravel && !rentals && !staticAgoda || hasIn {
 		if err := models.ValidateDateRange(in, out); err != nil {
 			return err
 		}
@@ -252,11 +254,11 @@ func (s *Server) handleGetDetails(ctx context.Context, args map[string]any, _ El
 		}
 		entry, ok := s.loadDetail(id)
 		if !ok {
-			return detailReply(body, "expired", "The detail ID expired or is unavailable. Retry without detail_id using the original row's source_refs and the response's detail_params.", nil)
+			return detailReply(body, "expired", "The detail ID expired or is unavailable. Retry without detail_id using the original row's source_refs and its detail_params when present; otherwise use the search response's detail_params.", nil)
 		}
 		params, _ = entry["detail_params"].(map[string]any)
 		if params == nil {
-			return detailReply(body, "expired", "Missing trip parameters. Use source_refs with detail_params.", nil)
+			return detailReply(body, "expired", "Missing trip parameters. Retry without detail_id using the original row's source_refs and its detail_params when present; otherwise use the search response's detail_params.", nil)
 		}
 		raw = entry["source_refs"]
 		if snap, ok := entry["search_snapshot"].(map[string]any); ok {
@@ -331,7 +333,7 @@ func (s *Server) handleGetDetails(ctx context.Context, args map[string]any, _ El
 		body["detail_params"] = trip
 	}
 	if category != sources.Hotels {
-		return detailReply(body, "unsupported", "This transport source has no verified single-result lookup. Any search_snapshot is the original result. No fare was rechecked.", nil)
+		return transportDetails(ctx, category, selected, body)
 	}
 	targets, conflict := detailTargets(selected)
 	if conflict {

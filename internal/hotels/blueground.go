@@ -5,10 +5,10 @@ package hotels
 // Blueground (https://www.theblueground.com) lists professionally-managed
 // furnished apartments for monthly stays across Europe / US / MENA.
 //
-// Public city pages with checkIn/checkOut embed monthly rents for the specified
-// dates. totalMonthly includes utilities and recurring charges, excluding taxes.
-// Undated pages contain zero rents. Only that legacy lookup needs a bounded
-// second hop for each property's advertised minimum.
+// Dated searches use the public site's JSON API so currency, amenities and
+// layout are applied by the source. totalMonthly includes utilities and
+// recurring charges, excluding taxes. An undated lookup retains a bounded
+// property hop for advertised minimum rents.
 
 import (
 	"cmp"
@@ -29,6 +29,7 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/logredact"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/providers"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 	"golang.org/x/text/unicode/norm"
 	"golang.org/x/time/rate"
 )
@@ -90,13 +91,14 @@ type bluegroundRent struct {
 }
 
 type bluegroundProperty struct {
-	Rent     bluegroundRent `json:"rent"`
-	Code     string         `json:"code"`
-	Name     string         `json:"name"`
-	Path     string         `json:"path"`
-	Bedrooms int            `json:"bedrooms"`
-	LotSize  float64        `json:"lotSize"`
-	Address  struct {
+	Rent      bluegroundRent `json:"rent"`
+	Code      string         `json:"code"`
+	Name      string         `json:"name"`
+	Path      string         `json:"path"`
+	Bedrooms  *int           `json:"bedrooms"`
+	Bathrooms *float64       `json:"bathrooms"`
+	LotSize   float64        `json:"lotSize"`
+	Address   struct {
 		Building string  `json:"building"`
 		Lng      float64 `json:"lng"`
 		Lat      float64 `json:"lat"`
@@ -192,20 +194,78 @@ func SearchBlueground(ctx context.Context, location string, opts HotelSearchOpti
 // Dated listings include all the pricing data needed for search. Do not
 // substitute baseRent, an aggregate city price, or a property's undated minimum.
 func bluegroundDatedSearch(ctx context.Context, endpoint string, opts HotelSearchOptions) ([]models.HotelResult, error) {
+	if opts.RoomType == "private_room" || opts.RoomType == "shared_room" {
+		return nil, fmt.Errorf("blueground supplies entire apartments: %w", models.ErrNotApplicable)
+	}
+	// The HTML search ignores currency and amenities. It is used once only
+	// to obtain the actual city placeId and supported bedroom counts. Prices
+	// come from the same public JSON endpoint used by the site's search UI.
+	body, err := bluegroundGet(ctx, endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("blueground city metadata: %w", err)
+	}
+	var metadata struct {
+		Configuration struct {
+			InitialData struct {
+				Location struct {
+					PlaceID    string `json:"placeId"`
+					MarketCode string `json:"marketCode"`
+					Bedrooms   []int  `json:"bedrooms"`
+				} `json:"location"`
+			} `json:"initialData"`
+		} `json:"configuration"`
+	}
+	match := bluegroundStateRe.FindSubmatch(body)
+	if match == nil || json.Unmarshal(match[1], &metadata) != nil {
+		return nil, fmt.Errorf("blueground: missing city search metadata")
+	}
+	city := metadata.Configuration.InitialData.Location
+	validCity := false
+	for _, market := range bluegroundMarkets {
+		if endpoint == bluegroundBaseURL+"/"+market.slug && strings.EqualFold(city.MarketCode, market.code) {
+			validCity = true
+			break
+		}
+	}
+	if city.PlaceID == "" || !validCity {
+		return nil, fmt.Errorf("blueground: city search metadata does not match the requested destination")
+	}
 	params := url.Values{
+		"marketCode": {city.MarketCode}, "placeId": {city.PlaceID},
+		"language": {"en"}, "items": {"18"},
 		"checkIn":      {opts.CheckIn},
 		"checkOut":     {opts.CheckOut},
 		"currency":     {"USD"}, // Some markets still quote local currency. Read it from each rent.
 		"totalMonthly": {"true"},
 	}
+	if opts.MinBedrooms > 0 && len(city.Bedrooms) > 0 {
+		var bedrooms []string
+		for _, n := range city.Bedrooms {
+			if n >= opts.MinBedrooms {
+				bedrooms = append(bedrooms, strconv.Itoa(n))
+			}
+		}
+		if len(bedrooms) == 0 {
+			return []models.HotelResult{}, nil
+		}
+		params.Set("bedrooms", strings.Join(bedrooms, ","))
+	}
+	for _, code := range sources.AmenityValues("blueground", opts.Amenities) {
+		family, value, ok := strings.Cut(code, ":")
+		if ok {
+			if previous := params.Get(family); previous != "" {
+				value = previous + "," + value
+			}
+			params.Set(family, value)
+		}
+	}
 	limit := min(max(opts.MaxPages, 1), maxPages)
 	seen := make(map[string]bool)
 	var results []models.HotelResult
 	for page := 1; page <= limit; page++ {
-		if page > 1 {
-			params.Set("page", strconv.Itoa(page))
-		}
-		state, err := bluegroundDatedPage(ctx, endpoint+"?"+params.Encode(), opts, page)
+		// offset is a zero-based page number in the site's public API.
+		params.Set("offset", strconv.Itoa(page-1))
+		state, err := bluegroundDatedPage(ctx, bluegroundBaseURL+"/api/sp?"+params.Encode(), page)
 		if err != nil {
 			if len(results) == 0 {
 				return nil, err
@@ -214,17 +274,22 @@ func bluegroundDatedSearch(ctx context.Context, endpoint string, opts HotelSearc
 			break
 		}
 		before := len(seen)
+		eligible := 0
 		for _, p := range state.Properties.AllProperties.Main {
+			if p.Path == "" || seen[p.Path] {
+				continue
+			}
+			seen[p.Path] = true
+			if p.Bedrooms != nil && *p.Bedrooms < opts.MinBedrooms || p.Bathrooms != nil && *p.Bathrooms < float64(opts.MinBathrooms) {
+				continue
+			}
+			eligible++
 			d := p.Rent.MinDuration
 			if p.Path == "" || p.Code == "" || p.Rent.Amount <= 0 || !bluegroundCurrencyRe.MatchString(p.Rent.Currency) ||
 				d.Start != opts.CheckIn || d.End != opts.CheckOut {
 				opts.markLimited("unpriced_or_unmatched_dates")
 				continue
 			}
-			if seen[p.Path] {
-				continue
-			}
-			seen[p.Path] = true
 			h := bluegroundMonthlyResult(p, p.Rent)
 			if state.PriceFilter.TotalMonthly {
 				h.Description += " · Includes utilities and monthly charges, excludes taxes"
@@ -235,7 +300,7 @@ func bluegroundDatedSearch(ctx context.Context, endpoint string, opts HotelSearc
 			h.Sources[0].TaxesFeesIncluded = &taxesIncluded
 			results = append(results, h)
 		}
-		if len(results) == 0 && (len(state.Properties.AllProperties.Main) > 0 || state.Properties.Meta.Total > 0) {
+		if len(results) == 0 && eligible > 0 {
 			return nil, fmt.Errorf("blueground: no monthly rents matched the requested dates")
 		}
 		if len(seen) >= state.Properties.Meta.Total {
@@ -249,25 +314,35 @@ func bluegroundDatedSearch(ctx context.Context, endpoint string, opts HotelSearc
 			opts.markLimited("page_limit")
 		}
 	}
-	sortHotels(results, opts.Sort, opts.CenterLat, opts.CenterLon)
+	sortHotels(results, nativeHotelOrder(opts), opts.CenterLat, opts.CenterLon)
 	return results, nil
 }
 
-func bluegroundDatedPage(ctx context.Context, endpoint string, opts HotelSearchOptions, page int) (bluegroundState, error) {
+func bluegroundDatedPage(ctx context.Context, endpoint string, page int) (bluegroundState, error) {
 	body, err := bluegroundGet(ctx, endpoint)
 	if err != nil {
 		return bluegroundState{}, fmt.Errorf("blueground fetch: %w", err)
 	}
-	state, err := parseBluegroundPage(body)
-	if err != nil {
-		return state, fmt.Errorf("blueground parse: %w", err)
+	var data struct {
+		TotalItems  int `json:"totalItems"`
+		Destination struct {
+			CityCode string `json:"cityCode"`
+		} `json:"destination"`
+		Properties struct {
+			Main []bluegroundProperty `json:"main"`
+		} `json:"properties"`
 	}
-	if state.DatesFilter.CheckIn != opts.CheckIn || state.DatesFilter.CheckOut != opts.CheckOut {
-		return state, fmt.Errorf("blueground: catalogue did not apply requested dates")
+	var state bluegroundState
+	if err := json.Unmarshal(body, &data); err != nil || data.Properties.Main == nil {
+		return state, fmt.Errorf("blueground: invalid public search response")
 	}
-	if max(1, state.Properties.Meta.Page) != page {
-		return state, fmt.Errorf("blueground: catalogue returned the wrong page")
+	u, _ := url.Parse(endpoint)
+	if data.Destination.CityCode == "" || !strings.EqualFold(data.Destination.CityCode, u.Query().Get("marketCode")) {
+		return state, fmt.Errorf("blueground: search returned a different destination")
 	}
+	state.Properties.AllProperties.Main = data.Properties.Main
+	state.Properties.Meta.Total, state.Properties.Meta.Page = data.TotalItems, page
+	state.PriceFilter.TotalMonthly = true
 	return state, nil
 }
 
@@ -556,23 +631,33 @@ func bluegroundBaseResult(p bluegroundProperty) models.HotelResult {
 	}
 
 	descParts := []string{"Furnished apartment"}
-	if p.Bedrooms > 0 {
-		descParts = append(descParts, fmt.Sprintf("%d bed", p.Bedrooms))
+	if p.Bedrooms != nil && *p.Bedrooms > 0 {
+		descParts = append(descParts, fmt.Sprintf("%d bedrooms", *p.Bedrooms))
 	}
 	if p.LotSize > 0 {
 		descParts = append(descParts, fmt.Sprintf("%.0f m²", p.LotSize))
 	}
 
+	layout := make(map[string]any)
+	if p.Bedrooms != nil {
+		layout["bedrooms"] = *p.Bedrooms
+	}
+	if p.Bathrooms != nil {
+		layout["bathrooms"] = *p.Bathrooms
+	}
+	facts, _ := json.Marshal(layout)
 	return models.HotelResult{
-		Name:         name,
-		HotelID:      id,
-		Currency:     "EUR",
-		Address:      strings.Join(addrParts, ", "),
-		Neighborhood: strings.TrimSpace(p.Address.Area),
-		Lat:          p.Address.Lat,
-		Lon:          p.Address.Lng,
-		PropertyType: "apartment",
-		BookingURL:   bluegroundDetailURL(p.Path),
-		Description:  strings.Join(descParts, " · "),
+		Name:          name,
+		HotelID:       id,
+		Currency:      "EUR",
+		Address:       strings.Join(addrParts, ", "),
+		Neighborhood:  strings.TrimSpace(p.Address.Area),
+		Lat:           p.Address.Lat,
+		Lon:           p.Address.Lng,
+		PropertyType:  "apartment",
+		BookingURL:    bluegroundDetailURL(p.Path),
+		Description:   strings.Join(descParts, " · "),
+		PriceWarnings: []string{"occupancy_unverified"},
+		SourceDetails: []models.HotelSourceDetails{{Source: "blueground", Details: facts}},
 	}
 }

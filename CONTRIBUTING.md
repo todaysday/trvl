@@ -3,10 +3,10 @@
 ## Purpose
 
 trvl is a travel MCP server and CLI: **1 smart `travel` MCP tool** (advertised) plus
-**66 legacy-compatible capabilities** and **57 CLI commands** stitched
+**67 legacy-compatible capabilities** and **57 CLI commands** stitched
 together against flight, hotel, ground-transport, destination, and deals
 providers. The smart router advertises a single tool (~412 tokens) instead of
-66 (~33,500 tokens) to keep AI context lean; the 66 legacy-compatible capabilities remain callable via
+67 (~33,500 tokens) to keep AI context lean; the 67 legacy-compatible capabilities remain callable via
 the `intent` field. Pull requests are welcome from anyone — bug reports, missing
 airlines, parser breakages, new providers, documentation. Because trvl depends
 on a long tail of third-party Go libraries (cookie jars, HTTP clients, JS

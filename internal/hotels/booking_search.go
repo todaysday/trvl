@@ -15,6 +15,7 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/logredact"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/providers"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 	"golang.org/x/time/rate"
 )
 
@@ -106,13 +107,22 @@ func buildBookingSearchURL(location, checkIn, checkOut, currency string, adults,
 		for _, age := range opts.ChildrenAges {
 			q.Add("age", strconv.Itoa(age))
 		}
+		if filters := sources.AmenityValues("booking", opts.Amenities); len(filters) > 0 {
+			q.Set("nflt", strings.Join(filters, ";"))
+		}
 		switch opts.Sort {
 		case "price", "cheapest":
-			q.Set("order", "price")
+			if opts.SortOrder != "desc" {
+				q.Set("order", "price")
+			}
 		case "rating":
-			q.Set("order", "review_score_and_price")
+			if opts.SortOrder != "asc" {
+				q.Set("order", "review_score_and_price")
+			}
 		case "distance":
-			q.Set("order", "distance")
+			if opts.SortOrder != "desc" {
+				q.Set("order", "distance")
+			}
 		}
 	}
 	if currency != "" {

@@ -1,6 +1,6 @@
 # trvl — MCP Tools & Filters Reference
 
-> Moved out of the README to keep it readable. The smart `travel` router and its 66 legacy-compatible capabilities, the search-filter matrices, and the MCP protocol feature set.
+> Moved out of the README to keep it readable. The smart `travel` router and its 67 legacy-compatible capabilities, the search-filter matrices, and the MCP protocol feature set.
 
 Dates in the compact examples are illustrative; use future dates for live provider calls.
 
@@ -11,6 +11,7 @@ Dates in the compact examples are illustrative; use future dates for live provid
 | **travel** | Smart MCP router for natural or structured requests; forwards to the right callable capability | "find hotels in Tokyo" / `intent=search_flights` |
 | **search_flights** | Search flights on a specific date | HEL -> NRT, 2026-06-15, business class, nonstop |
 | **search_dates** | Find cheapest day to fly across a date range | HEL -> BCN, June-August 2026 |
+| **get_flight_price_insight** | Read stored PriceWin fare observations for a route and departure date through `travel`; this does not check live fares or availability | `intent=get_flight_price_insight`, `params={"origin":"MNL","destination":"CEB","departure_date":"2027-01-21"}` |
 | **search_accommodations** | Traveller-first room/apartment search; verifies matched offers before ranking | Paris, Jul 1-5, apartment with kitchen, refundable |
 | **search_hotels** | Discover hotel candidates in any city; prices are lead-in until verified | Tokyo, June 15-18, 4+ stars |
 | **search_hotels_with_details** | Search hotels and verify top picks with rooms, rates, cancellation, board, fees, and amenities | Paris, Jul 1-5, top 3 detailed |
@@ -154,7 +155,7 @@ When the tool's own reply would reach 48,000 bytes (2 KB under the 50 KB cap, le
 |---------|---------|
 | **Structured content** | Typed JSON (`structuredContent`) alongside human-readable summaries |
 | **Content annotations** | `audience: ["user"]` for summaries, `audience: ["assistant"]` for data |
-| **Output schemas** | Full JSON Schema validation for the `travel` smart router and all 66 legacy-compatible capability tool responses |
+| **Output schemas** | Full JSON Schema validation for the `travel` smart router and all 67 legacy-compatible capability tool responses |
 | **Prompts** | `plan-trip`, `find-cheapest-dates`, `compare-hotels`, `where-should-i-go`, `packing-list`, `setup_profile`, `setup_providers` |
 | **Resources** | Airport codes (50 major hubs), flight/hotel usage guides, price-watch subscriptions |
 | **Tool description orchestration** | `find_trip_window` instructs the LLM to fetch calendar data first, then pass busy intervals in — works on every MCP client. See [MCP-ORCHESTRATION.md](MCP-ORCHESTRATION.md) |

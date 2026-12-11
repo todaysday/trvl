@@ -20,7 +20,7 @@ func TestUniplacesEmbeddedOffersFilterGuestsAndRoomType(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		if r.URL.Path != "/accommodation/lisbon" {
+		if r.URL.Path != "/accommodation/lisbon" && r.URL.Path != "/accommodation/lisbon/f/entire-house" {
 			t.Errorf("unexpected follow-up %s", r.URL)
 			http.NotFound(w, r)
 			return

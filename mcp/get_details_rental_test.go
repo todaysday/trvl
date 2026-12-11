@@ -21,7 +21,7 @@ func TestGetDetailsRentalListings(t *testing.T) {
 	id := models.SourceRef{Source: "flatio", ID: "125151"}
 	withID := url
 	withID.ID = id.ID
-	rentalListingDetails = func(ctx context.Context, ref models.SourceRef) (map[string]any, error) {
+	rentalListingDetails = func(ctx context.Context, ref models.SourceRef, opts hotels.RentalDetailOptions) (map[string]any, error) {
 		calls.Add(1)
 		if sources.ContextKey(ctx) != "flatio" || ref != withID {
 			t.Errorf("lost source or opaque ID %+v", ref)
@@ -49,7 +49,7 @@ func TestGetDetailsRentalListings(t *testing.T) {
 	if calls.Load() != 0 {
 		t.Fatal("contacted a provider with an ambiguous or missing listing")
 	}
-	rentalListingDetails = func(context.Context, models.SourceRef) (map[string]any, error) {
+	rentalListingDetails = func(context.Context, models.SourceRef, hotels.RentalDetailOptions) (map[string]any, error) {
 		return nil, hotels.ErrNoRentalFacts
 	}
 	getDetailsRequest(t, s, map[string]any{"source_ref": url}, "unsupported")

@@ -186,7 +186,9 @@ func flatioParams(opts HotelSearchOptions) url.Values {
 	case "cheapest", "price", "":
 		q.Set("f[order]", "cheapest")
 	case "rating":
-		q.Set("f[order]", "bestRated")
+		if opts.SortOrder != "asc" {
+			q.Set("f[order]", "bestRated")
+		}
 	}
 	if opts.RoomType == "private_room" {
 		q.Set("f[singleRoom]", "1")
@@ -278,7 +280,11 @@ func SearchFlatio(ctx context.Context, location string, opts HotelSearchOptions)
 			opts.markLimited("page_limit")
 		}
 	}
-	sortHotels(results, nativeHotelOrder(opts), opts.CenterLat, opts.CenterLon)
+	if opts.Sort == "rating" && opts.SortOrder == "asc" {
+		sortHotelSearch(results, opts)
+	} else {
+		sortHotels(results, nativeHotelOrder(opts), opts.CenterLat, opts.CenterLon)
+	}
 	return results, nil
 }
 

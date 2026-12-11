@@ -20,7 +20,7 @@ import (
 // describe. No searches, probes or external tools are needed for discovery.
 func (s *Server) registerCatalogTools() {
 	for name, description := range map[string]string{
-		"providers_list": "List providers and sellers for hotels, flights, ground transport and cars. Pass hotel dates for monthly_sources usable in sources. Read observed_sellers for actual sellers. Use list_providers for optional extensions.",
+		"providers_list": "List providers, sellers and direct detail capabilities for hotels, flights, ground transport and cars. Pass hotel dates for monthly_sources usable in sources. Read observed_sellers for actual sellers. Use list_providers for optional extensions.",
 		"list_filters":   "List shared search parameters and which filters each source supports before local evaluation.",
 		"list_amenities": "List accommodation amenities by provider, including OpenBNB labels, descriptions and usage.",
 	} {
@@ -51,25 +51,26 @@ func (s *Server) registerCatalogTools() {
 }
 
 type catalogEntry struct {
-	ID              string           `json:"id"`
-	Category        sources.Category `json:"category"`
-	Kind            string           `json:"kind"`
-	Family          string           `json:"family,omitempty"`
-	Configuration   string           `json:"configuration_status"`
-	SearchTools     []string         `json:"search_tools"`
-	Sellers         []string         `json:"sellers"`
-	SellerScope     string           `json:"seller_scope"`
-	SellersComplete bool             `json:"sellers_complete"`
-	SellerParameter string           `json:"seller_parameter,omitempty"`
-	Modes           []string         `json:"modes,omitempty"`
-	SearchMinNights int              `json:"search_min_nights,omitempty"`
-	MonthlyMode     string           `json:"monthly_mode,omitempty"`
-	MonthlyEligible *bool            `json:"monthly_date_eligible,omitempty"`
-	RentalCheckOut  string           `json:"rental_check_out,omitempty"`
-	Minimum         string           `json:"minimum_stay,omitempty"`
-	Eligible        *bool            `json:"date_eligible,omitempty"`
-	MaxRooms        int              `json:"max_rooms,omitempty"`
-	ChildrenInput   string           `json:"children_input,omitempty"`
+	ID              string             `json:"id"`
+	Category        sources.Category   `json:"category"`
+	Kind            string             `json:"kind"`
+	Family          string             `json:"family,omitempty"`
+	Configuration   string             `json:"configuration_status"`
+	SearchTools     []string           `json:"search_tools"`
+	Sellers         []string           `json:"sellers"`
+	SellerScope     string             `json:"seller_scope"`
+	SellersComplete bool               `json:"sellers_complete"`
+	SellerParameter string             `json:"seller_parameter,omitempty"`
+	Modes           []string           `json:"modes,omitempty"`
+	SearchMinNights int                `json:"search_min_nights,omitempty"`
+	MonthlyMode     string             `json:"monthly_mode,omitempty"`
+	MonthlyEligible *bool              `json:"monthly_date_eligible,omitempty"`
+	RentalCheckOut  string             `json:"rental_check_out,omitempty"`
+	Minimum         string             `json:"minimum_stay,omitempty"`
+	Eligible        *bool              `json:"date_eligible,omitempty"`
+	MaxRooms        int                `json:"max_rooms,omitempty"`
+	ChildrenInput   string             `json:"children_input,omitempty"`
+	Details         detailCapabilities `json:"detail_capabilities"`
 }
 
 func (s *Server) sourceCatalog(ctx context.Context, name string, args map[string]any) ([]ContentBlock, any, error) {
@@ -130,6 +131,10 @@ func (s *Server) sourceCatalog(ctx context.Context, name string, args map[string
 				entry := catalogEntry{
 					ID: id, Category: c, Kind: channelKind(id), Family: sources.Family(id),
 					Configuration: s.configurationStatus(id), SearchTools: target[c],
+					Details: sourceDetailCapabilities(c, id),
+				}
+				if c == sources.Flights && (id == "google_flights" || id == "pricewin") {
+					entry.SearchTools = []string{"search_flights", "search_dates"}
 				}
 				entry.Sellers, entry.SellerScope = catalogSellers(c, id)
 				entry.SellersComplete = entry.SellerScope == "full"
@@ -145,7 +150,7 @@ func (s *Server) sourceCatalog(ctx context.Context, name string, args map[string
 						entry.MaxRooms, entry.ChildrenInput = 1, "unsupported"
 					case "ghotels":
 						entry.MaxRooms, entry.ChildrenInput = 1, "ages"
-					case "openbnb":
+					case "openbnb", "anyplace":
 						entry.MaxRooms, entry.ChildrenInput = 1, "count_only"
 					}
 				}
@@ -279,7 +284,7 @@ func searchFilters(c sources.Category, id string) []string {
 		const dated = "location check_in check_out guests currency"
 		switch id {
 		case "google_hotels":
-			fields = dated + " children_ages rooms min_price max_price stars min_rating max_distance free_cancellation refundable_required property_type eco_certified max_pages"
+			fields = dated + " children_ages rooms min_price max_price stars min_rating max_distance free_cancellation refundable_required property_type eco_certified max_pages sort"
 		case "openbnb":
 			fields = dated + " children_ages infants pets min_price max_price max_total_price min_rating min_review_count min_bedrooms min_beds min_bathrooms property_type room_type" +
 				" sort sort_order max_pages target_results cursor superhost instant_book guest_favorite luxe private_bathroom host_languages" +
@@ -291,16 +296,26 @@ func searchFilters(c sources.Category, id string) []string {
 		case "hotelscombined":
 			// Only USD quotes are parsed. Price limits are checked locally.
 			fields = "location check_in check_out guests stars sort min_rating property_type max_pages free_cancellation refundable_required hotelscombined_sites hotelscombined_excluded_sites hotelscombined_types hotelscombined_styles hotelscombined_deals"
-		case "agoda", "trivago":
-			fields = dated + " rooms children_ages"
-		case "booking", "expedia", "airbnb":
+		case "agoda":
+			fields = dated + " rooms children_ages sort sort_order"
+		case "trivago":
+			fields = dated + " rooms children_ages min_price max_price stars min_rating free_cancellation refundable_required"
+		case "booking":
+			fields = dated + " rooms children_ages sort"
+		case "expedia", "airbnb":
 			fields = dated
+		case "anyplace":
+			fields = "location check_in check_out guests infants pets room_type property_type sort max_pages"
 		case "housinganywhere":
-			fields = "location check_in check_out currency sort sort_order max_pages"
+			fields = "location check_in check_out currency room_type min_bedrooms sort sort_order max_pages"
+		case "uniplaces":
+			fields = "location check_in check_out guests room_type sort sort_order max_pages"
+		case "wunderflats":
+			fields = "location max_pages"
 		case "landing":
-			fields = "location check_in check_out sort sort_order max_pages"
+			fields = "location check_in check_out min_bedrooms min_bathrooms pets min_price max_price min_rating sort sort_order max_pages"
 		case "blueground":
-			fields = "location check_in check_out max_pages"
+			fields = "location check_in check_out currency min_bedrooms max_pages"
 		case "spotahome":
 			fields = "location check_in check_out guests sort max_pages"
 		case "flatio":

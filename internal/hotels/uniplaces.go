@@ -33,11 +33,14 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/MikkoParkkola/trvl/internal/models"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 	"golang.org/x/time/rate"
 )
 
@@ -75,11 +78,13 @@ var uniplacesBuildIDRe = regexp.MustCompile(`"buildId"\s*:\s*"([^"]+)"`)
 // ---- Response types (only the fields we consume) ----
 
 type uniplacesResponse struct {
+	Query     map[string]json.RawMessage `json:"-"`
 	PageProps struct {
 		Offers struct {
 			Data []uniplacesOffer `json:"data"`
 			Meta struct {
 				TotalFound int `json:"total_found"`
+				TotalPages int `json:"total_page_number"`
 			} `json:"meta"`
 		} `json:"offers"`
 	} `json:"pageProps"`
@@ -88,24 +93,33 @@ type uniplacesResponse struct {
 type uniplacesOffer struct {
 	ID         string `json:"id"`
 	Attributes struct {
+		MatchedDates *struct {
+			MoveIn  string `json:"move_in"`
+			MoveOut string `json:"move_out"`
+			IsExact bool   `json:"is_exact"`
+		} `json:"matched_dates"`
 		AccommodationOffer struct {
-			Title          string  `json:"title"`
-			Description    string  `json:"description"`
-			ReviewsAverage float64 `json:"reviews_average"`
-			ReviewsCount   int     `json:"reviews_count"`
-			MaxGuests      int     `json:"max_guests"`
-			ContractType   string  `json:"contract_type"`
-			IsSoldOut      bool    `json:"is_sold_out"`
-			Price          struct {
+			Title            string  `json:"title"`
+			Description      string  `json:"description"`
+			ReviewsAverage   float64 `json:"reviews_average"`
+			ReviewsCount     int     `json:"reviews_count"`
+			MaxGuests        int     `json:"max_guests"`
+			ContractType     string  `json:"contract_type"`
+			IsSoldOut        bool    `json:"is_sold_out"`
+			HasVariablePrice bool    `json:"has_variable_price"`
+			Price            struct {
 				Amount       int64  `json:"amount"` // CENTS
 				CurrencyCode string `json:"currency_code"`
 			} `json:"price"`
 		} `json:"accommodation_offer"`
 		Property struct {
-			RentBy            string    `json:"rent_by"`
-			AccommodationType string    `json:"accommodation_type"`
-			Type              string    `json:"type"`
-			Coordinates       []float64 `json:"coordinates"` // [lat, lon]
+			RentBy            string          `json:"rent_by"`
+			AccommodationType string          `json:"accommodation_type"`
+			Type              string          `json:"type"`
+			Coordinates       []float64       `json:"coordinates"` // [lat, lon]
+			NumberOfRooms     *int            `json:"number_of_rooms"`
+			NumberOfBathrooms *int            `json:"number_of_bathrooms"`
+			Documentation     json.RawMessage `json:"documentation"`
 			Neighbourhood     struct {
 				Name string `json:"name"`
 			} `json:"neighbourhood"`
@@ -129,22 +143,87 @@ func SearchUniplaces(ctx context.Context, location string, opts HotelSearchOptio
 		return nil, fmt.Errorf("uniplaces: could not derive city slug from %q", location)
 	}
 
-	buildID, data, err := resolveUniplacesBuildID(ctx, city)
-	if err != nil {
-		return nil, fmt.Errorf("uniplaces resolve: %w", err)
+	opts = monthlyProviderOptions("uniplaces", opts)
+	params := url.Values{}
+	if opts.CheckIn != "" || opts.CheckOut != "" {
+		if _, _, valid := stayDates(opts); !valid {
+			return nil, fmt.Errorf("uniplaces: invalid rental dates")
+		}
+		params.Set("move-in", opts.CheckIn)
+		params.Set("move-out", opts.CheckOut)
+		params.Set("move-in-flex-days", "0")
+		params.Set("move-out-flex-days", "0")
 	}
-	if data.PageProps.Offers.Data == nil {
-		raw, err := fetchUniplacesOffers(ctx, buildID, city)
+	if opts.Guests > 0 {
+		params.Set("guests", strconv.Itoa(opts.Guests))
+	}
+	if order := uniplacesOrder(opts); order != "" {
+		params.Set("order", order)
+	}
+	route := uniplacesSearchRoute(city, opts)
+	limit := min(max(opts.MaxPages, 1), maxPages)
+	seen := map[string]bool{}
+	var hotels []models.HotelResult
+	for page := 1; page <= limit; page++ {
+		if page > 1 {
+			params.Set("page", strconv.Itoa(page))
+		}
+		buildID, data, err := resolveUniplacesBuildID(ctx, route, params)
+		if err == nil && data.PageProps.Offers.Data == nil {
+			var raw json.RawMessage
+			raw, err = fetchUniplacesOffers(ctx, buildID, route, params)
+			if err == nil {
+				err = json.Unmarshal(raw, &data)
+			}
+		}
+		if err == nil {
+			err = uniplacesAppliedQuery(data.Query, route, params)
+		}
+		var rows []models.HotelResult
+		if err == nil {
+			rows, err = uniplacesRows(data, city, opts)
+		}
 		if err != nil {
-			return nil, fmt.Errorf("uniplaces offers: %w", err)
+			if page == 1 {
+				return nil, fmt.Errorf("uniplaces search: %w", err)
+			}
+			opts.markLimited("page_failed")
+			break
 		}
-		if err := json.Unmarshal(raw, &data); err != nil {
-			return nil, fmt.Errorf("uniplaces parse: %w", err)
+		before := len(seen)
+		// Track source rows even when local eligibility or price validation
+		// removes them. A filtered first page is not the end of the catalogue.
+		fresh := make(map[string]bool)
+		for _, row := range data.PageProps.Offers.Data {
+			if row.ID != "" && !seen[row.ID] {
+				seen[row.ID], fresh[row.ID] = true, true
+			}
+		}
+		for _, h := range rows {
+			if fresh[h.HotelID] {
+				hotels = append(hotels, h)
+				delete(fresh, h.HotelID)
+			}
+		}
+		meta := data.PageProps.Offers.Meta
+		if meta.TotalFound > 0 && len(seen) >= meta.TotalFound || len(data.PageProps.Offers.Data) == 0 {
+			break
+		}
+		if page > 1 && len(seen) == before {
+			opts.markLimited("repeated_page")
+			break
+		}
+		if meta.TotalPages > 0 && page >= meta.TotalPages {
+			break
+		}
+		if page == limit && (meta.TotalFound > len(seen) || len(data.PageProps.Offers.Data) >= 48) {
+			opts.markLimited("page_limit")
 		}
 	}
-	hotels, err := uniplacesRows(data, city, opts)
-	if err != nil {
-		return nil, err
+	if opts.Sort == "rating" && opts.SortOrder == "asc" {
+		sortHotelSearch(hotels, opts)
+	} else {
+		sortHotels(hotels, nativeHotelOrder(opts), opts.CenterLat, opts.CenterLon)
 	}
 	slog.Debug("uniplaces results", "location", location, "count", len(hotels))
 	return hotels, nil
@@ -180,12 +259,19 @@ func uniplacesCitySlug(location string) string {
 }
 
 // A complete city page already includes the same offers as the JSON view.
-func resolveUniplacesBuildID(ctx context.Context, city string) (string, uniplacesResponse, error) {
-	var page struct{ Props uniplacesResponse }
+func resolveUniplacesBuildID(ctx context.Context, city string, params ...url.Values) (string, uniplacesResponse, error) {
+	var page struct {
+		Props uniplacesResponse
+		Query map[string]json.RawMessage
+	}
 	if city == "" {
 		return "", page.Props, fmt.Errorf("empty city")
 	}
-	body, err := uniplacesGet(ctx, uniplacesBaseURL+"/accommodation/"+city, "text/html,application/xhtml+xml")
+	endpoint := uniplacesBaseURL + "/accommodation/" + city
+	if len(params) > 0 && len(params[0]) > 0 {
+		endpoint += "?" + params[0].Encode()
+	}
+	body, err := uniplacesGet(ctx, endpoint, "text/html,application/xhtml+xml")
 	if err != nil {
 		return "", page.Props, err
 	}
@@ -194,6 +280,7 @@ func resolveUniplacesBuildID(ctx context.Context, city string) (string, uniplace
 			return "", page.Props, err
 		}
 		if page.Props.PageProps.Offers.Data != nil {
+			page.Props.Query = page.Query
 			return "", page.Props, nil
 		}
 	}
@@ -206,11 +293,14 @@ func resolveUniplacesBuildID(ctx context.Context, city string) (string, uniplace
 
 // fetchUniplacesOffers fetches the SSR JSON search payload for a city using the
 // resolved buildId.
-func fetchUniplacesOffers(ctx context.Context, buildID, city string) (json.RawMessage, error) {
+func fetchUniplacesOffers(ctx context.Context, buildID, city string, params ...url.Values) (json.RawMessage, error) {
 	if buildID == "" {
 		return nil, fmt.Errorf("empty buildId")
 	}
 	url := uniplacesBaseURL + "/_next/data/" + buildID + "/en/accommodation/" + city + ".json"
+	if len(params) > 0 && len(params[0]) > 0 {
+		url += "?" + params[0].Encode()
+	}
 	body, err := uniplacesGet(ctx, url, "application/json")
 	if err != nil {
 		return nil, err
@@ -263,14 +353,18 @@ func uniplacesRows(resp uniplacesResponse, city string, opts HotelSearchOptions)
 	if offers == nil {
 		return nil, fmt.Errorf("uniplaces: missing offers.data")
 	}
-	if total := resp.PageProps.Offers.Meta.TotalFound; total > len(offers) || (total == 0 && len(offers) >= 48) {
-		opts.markLimited("page_limit")
-	}
 	results := make([]models.HotelResult, 0, len(offers))
 	for _, o := range offers {
 		ao := o.Attributes.AccommodationOffer
 		if ao.IsSoldOut || (ao.MaxGuests > 0 && opts.Guests > ao.MaxGuests) {
 			continue
+		}
+		if opts.CheckIn != "" {
+			dates := o.Attributes.MatchedDates
+			if dates == nil || !dates.IsExact || dates.MoveIn != opts.CheckIn || dates.MoveOut != opts.CheckOut {
+				opts.markLimited("unmatched_dates")
+				continue
+			}
 		}
 		// property.type describes the building, even for a single room.
 		property := o.Attributes.Property
@@ -284,6 +378,8 @@ func uniplacesRows(resp uniplacesResponse, city string, opts HotelSearchOptions)
 			default:
 				kind = "room"
 			}
+		} else if property.RentBy == "subunit" {
+			kind = "shared_room"
 		}
 		switch opts.RoomType {
 		case "private_room", "shared_room":
@@ -321,6 +417,15 @@ func uniplacesRows(resp uniplacesResponse, city string, opts HotelSearchOptions)
 		if ao.MaxGuests <= 0 {
 			h.PriceWarnings = []string{"occupancy_unverified"}
 		}
+		if ao.HasVariablePrice {
+			h.PriceWarnings = append(h.PriceWarnings, models.PriceWarningFirstMonthRent)
+		}
+		facts, _ := json.Marshal(map[string]any{
+			"capacity": ao.MaxGuests, "contract_type": ao.ContractType, "has_variable_price": ao.HasVariablePrice,
+			"matched_dates": o.Attributes.MatchedDates, "property_room_count": property.NumberOfRooms,
+			"property_bathroom_count": property.NumberOfBathrooms, "documentation": property.Documentation,
+		})
+		h.SourceDetails = []models.HotelSourceDetails{{Source: "uniplaces", Details: facts}}
 		// coordinates are [lat, lon] (verified order).
 		if coords := o.Attributes.Property.Coordinates; len(coords) == 2 {
 			h.Lat = coords[0]
@@ -339,6 +444,65 @@ func uniplacesRows(resp uniplacesResponse, city string, opts HotelSearchOptions)
 		results = append(results, h)
 	}
 	return results, nil
+}
+
+func uniplacesOrder(opts HotelSearchOptions) string {
+	switch nativeHotelOrder(opts) {
+	case "price", "cheapest", "price_low_to_high":
+		return "price_asc"
+	case "expensive", "price_high_to_low":
+		return "price_desc"
+	case "rating", "ratings":
+		// This source order is highest-rated first; no ascending source
+		// selector has been verified. Preserve the bounded local sort.
+		if opts.SortOrder != "asc" {
+			return "ratings"
+		}
+	case "newest", "recent":
+		return "recency"
+	}
+	return ""
+}
+
+func uniplacesSearchRoute(city string, opts HotelSearchOptions) string {
+	var filters []string
+	switch opts.RoomType {
+	case "entire_home":
+		filters = append(filters, "entire-house")
+	case "private_room":
+		filters = append(filters, "private-bedroom")
+	case "shared_room":
+		filters = append(filters, "shared-bedroom")
+	}
+	filters = append(filters, sources.AmenityValues("uniplaces", opts.Amenities)...)
+	if len(filters) > 0 {
+		return city + "/f/" + strings.Join(filters, ";")
+	}
+	return city
+}
+
+func uniplacesAppliedQuery(query map[string]json.RawMessage, route string, params url.Values) error {
+	// Next.js navigation responses omit the query. Dated result rows carry
+	// matched_dates and are independently checked before they can be returned.
+	if len(query) == 0 {
+		return nil
+	}
+	for _, key := range []string{"move-in", "move-out", "order", "guests", "page"} {
+		want := params.Get(key)
+		if want == "" {
+			continue
+		}
+		var got string
+		_ = json.Unmarshal(query[key], &got)
+		if got != want && !(key == "page" && want == "1" && got == "") {
+			return fmt.Errorf("uniplaces: requested %s was not applied", key)
+		}
+	}
+	var path []string
+	if json.Unmarshal(query["city"], &path) == nil && strings.Join(path, "/") != route {
+		return fmt.Errorf("uniplaces: search returned another city or filter set")
+	}
+	return nil
 }
 
 // uniplacesListingURL builds the canonical listing URL for an offer from its id.

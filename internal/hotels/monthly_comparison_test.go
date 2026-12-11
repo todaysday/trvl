@@ -160,7 +160,7 @@ func TestMonthlyOptionDispatchAtThreshold(t *testing.T) {
 
 func TestMonthlyCurrencyMustComeFromListing(t *testing.T) {
 	// Two Spotahome cards sharing an amount. Only one has a currency.
-	raw := []byte(`[[1,2],{"_3":4,"_5":6},{"_3":7,"_5":6,"_8":9},"id","missing","displayPrice","550","known","currencyIsoCode","EUR"]`)
+	raw := []byte(`[{"_1":2},"marketplace-search-with-filters",{"_3":4},"data",{"_5":6,"_7":8},"initialHomecards",[9,10],"paginatedCount",2,{"_11":12,"_13":14},{"_11":15,"_13":14,"_16":17},"id","missing","displayPrice","550","known","currencyIsoCode","EUR"]`)
 	spot, err := parseSpotahomeData(raw, "lisbon")
 	if err != nil || len(spot) != 1 || spot[0].HotelID != "known" || spot[0].Currency != "EUR" {
 		t.Fatalf("expected only the EUR card, got %+v err=%v", spot, err)

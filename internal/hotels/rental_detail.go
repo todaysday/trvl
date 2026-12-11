@@ -3,8 +3,6 @@ package hotels
 import (
 	"context"
 	"errors"
-	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -12,7 +10,6 @@ import (
 	"time"
 
 	"github.com/MikkoParkkola/trvl/internal/models"
-	"github.com/MikkoParkkola/trvl/internal/sources"
 	"golang.org/x/time/rate"
 )
 
@@ -111,44 +108,5 @@ func rentalDetailClient(ref models.SourceRef) *http.Client {
 // RentalListingDetails reads one public property page without making a city
 // search or treating undated metadata as a quote for the requested party.
 func RentalListingDetails(ctx context.Context, ref models.SourceRef) (map[string]any, error) {
-	if RentalListingKey(ref) == "" {
-		return nil, fmt.Errorf("expected an original rental property link")
-	}
-	if err := sources.Require(ctx, ref.Source); err != nil {
-		return nil, err
-	}
-	site := rentalSites[ref.Source]
-	if err := site.limiter.Wait(ctx); err != nil {
-		return nil, err
-	}
-	client := rentalDetailClient(ref)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ref.URL, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", site.userAgent)
-	req.Header.Set("Accept", "text/html,application/xhtml+xml")
-	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s property page returned HTTP %d", ref.Source, resp.StatusCode)
-	}
-	const maxPage = 16 << 20
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPage+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(body) > maxPage {
-		return nil, fmt.Errorf("rental listing exceeds the response size limit")
-	}
-	if ref.Source == "wunderflats" && resp.Request != nil {
-		if group := wunderflatsGroupKey(resp.Request.URL); group != "" {
-			return parseWunderflatsGroup(ref, body, group)
-		}
-	}
-	return parseRentalPage(ref, body)
+	return RentalListingDetailsForStay(ctx, ref, RentalDetailOptions{})
 }

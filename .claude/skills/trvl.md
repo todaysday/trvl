@@ -1,6 +1,6 @@
 ---
 name: trvl
-description: "AI Travel Agent — flights, accommodations, hotels, buses, trains, ferries, night trains, restaurants, price tracking, destinations, hacks, visas, points/award redemptions, airport lounges, traveller profile. Searches Google Flights/Hotels, Skiplagged, Kiwi, AFKLM Offers v3, Trivago, Airbnb, Booking.com, Hostelworld, Ferryhopper, FlixBus, RegioJet, Eurostar/Snap, Deutsche Bahn, ÖBB, NS, VR, SNCF, Trainline, Transitous, Renfe, European Sleeper, Snälltåget, Tallink, Viking Line, Eckerö Line, Finnlines, Stena Line, DFDS in real-time. 1 smart MCP tool, 66 legacy-compatible capabilities, 36 hack detectors. No API keys required by default."
+description: "AI Travel Agent — flights, accommodations, hotels, buses, trains, ferries, night trains, restaurants, price tracking, destinations, hacks, visas, points/award redemptions, airport lounges, traveller profile. Searches Google Flights/Hotels, Skiplagged, Kiwi, AFKLM Offers v3, Trivago, Airbnb, Booking.com, Hostelworld, Ferryhopper, FlixBus, RegioJet, Eurostar/Snap, Deutsche Bahn, ÖBB, NS, VR, SNCF, Trainline, Transitous, Renfe, European Sleeper, Snälltåget, Tallink, Viking Line, Eckerö Line, Finnlines, Stena Line, DFDS in real-time. 1 smart MCP tool, 67 legacy-compatible capabilities, 36 hack detectors. No API keys required by default."
 triggers:
   - flight
   - flights
@@ -57,7 +57,7 @@ allowed-tools:
 
 # trvl — AI Travel Agent
 
-> **1 smart MCP tool, 66 legacy-compatible capabilities, 57 CLI commands, 36 hack detectors, 25 providers.** Single-binary travel agent for any AI assistant. No API keys required by default.
+> **1 smart MCP tool, 67 legacy-compatible capabilities, 57 CLI commands, 36 hack detectors, 25 providers.** Single-binary travel agent for any AI assistant. No API keys required by default.
 
 ## LOAD PROFILE — ALWAYS FIRST
 
@@ -80,7 +80,7 @@ From? · To? · When (date/window)? · Flex? · Travelers? · Budget? · Carry-o
 
 ---
 
-## CORE TOOL ROUTING (primary `travel` tool + 66 legacy-compatible capabilities)
+## CORE TOOL ROUTING (primary `travel` tool + 67 legacy-compatible capabilities)
 
 Use `travel` for new calls. Put the target family or exact capability name in `intent`,
 state-changing verbs in `action`, and the old tool arguments in `params`.
@@ -104,7 +104,7 @@ The full compatibility surface is below.
 
 ---
 
-## COMPATIBILITY SURFACE — ALL 66 CALLABLE CAPABILITIES
+## COMPATIBILITY SURFACE — ALL 67 CALLABLE CAPABILITIES
 
 ### Flights (12)
 
@@ -112,6 +112,7 @@ The full compatibility surface is below.
 |---|---|---|
 | `search_flights` | Point-to-point flights via Google Flights + Kiwi + Skiplagged merge (single-provider opt-in) | `origin`, `destination`, `departure_date`, `return_date`, `cabin_class`, `max_stops`, `sort_by`, `alliances`, `provider`, `depart_after`/`depart_before`, `max_price`, `max_duration`, `exclude_basic`, `less_emissions`, `carry_on_bags`, `checked_bags`, `require_checked_bag`, `currency`, `min_layover_minutes`, `layover_at`, `no_early_connection`, `lounge_required`, `first_result` |
 | `search_dates` | Cheapest-by-date across a range (one price per departure) | `origin`, `destination`, `start_date`, `end_date`, `trip_duration`, `is_round_trip` |
+| `get_flight_price_insight` | Read stored one-adult PriceWin fare observations through `travel`; no live price or availability check | `origin`, `destination`, `departure_date`, `cabin_class` |
 | `suggest_dates` | 3 cheapest dates near a target + weekday/weekend analysis | `origin`, `destination`, `target_date`, `flex_days`, `duration`, `round_trip` |
 | `optimize_trip_dates` | Cheapest-pair dates for fixed trip length (1 API call) | `origin`, `destination`, `from_date`, `to_date`, `trip_length` |
 | `find_trip_window` | Calendar-aware optimal window: intersects price calendar with `busy_intervals` + `preferred_intervals` | `destination`, `window_start`, `window_end`, `min_nights`, `max_nights`, `budget_eur`, `busy_intervals`, `preferred_intervals` |

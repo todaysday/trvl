@@ -6,7 +6,7 @@ import "testing"
 // count cited by docs. It is a deliberate tripwire: when the alias surface
 // changes, this test fails and forces a single, intentional update here (and a
 // docs sweep), rather than letting the number drift silently across files.
-const expectedCompatibilityAliasCount = 66
+const expectedCompatibilityAliasCount = 67
 
 func TestAdvertisedSurfaceIsSingleSmartTool(t *testing.T) {
 	if got := AdvertisedToolCount(); got != 1 {

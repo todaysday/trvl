@@ -117,10 +117,18 @@ func dateSearchOutputSchema() interface{} {
 	return map[string]interface{}{
 		"type": "object",
 		"properties": map[string]interface{}{
-			"success":    schemaBool(),
-			"count":      schemaInt(),
-			"trip_type":  schemaString(),
-			"date_range": schemaString(),
+			"success":      schemaBool(),
+			"count":        schemaInt(),
+			"trip_type":    schemaString(),
+			"date_range":   schemaString(),
+			"stored_count": schemaInt(),
+			"stored_observations": schemaArray(map[string]any{"type": "object", "properties": map[string]any{
+				"date": schemaString(), "price": schemaNum(), "currency": schemaString(), "source": schemaString(),
+				"observed_source": schemaString(), "observed_at": schemaString(), "retrieved_at": schemaString(),
+				"cabin": schemaString(), "price_basis": schemaString(), "data_kind": schemaString(),
+			}}),
+			"provider_statuses": schemaArray(flightProviderStatusSchema()),
+			"completeness":      schemaObject(), "data_kinds": schemaObject(), "notice": schemaString(),
 			"dates": schemaArray(map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{

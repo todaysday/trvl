@@ -62,7 +62,7 @@ func withSearchMetadata(tool ToolDef) ToolDef {
 		return tool
 	}
 	props["observed_sellers"] = map[string]any{"type": "object", "additionalProperties": schemaStringArray(), "description": "Unique seller names by channel in this search before the response-size limit."}
-	tool.Description += " Open one result with get_details(detail_id). If the ID expires, use that row's source_refs and the response's detail_params."
+	tool.Description += " Open one result with get_details(detail_id). If the ID expires, use that row's source_refs and its detail_params when present; otherwise use the response's detail_params."
 	props["detail_params"] = schemaObject()
 	props["detail_metadata_partial"] = schemaBoolDesc("Some optional links or seller names did not fit. Narrow the search for a smaller response.")
 	if cat == sources.Hotels && tool.Name != "search_hotel_by_name" {
@@ -75,6 +75,7 @@ func withSearchMetadata(tool ToolDef) ToolDef {
 		if fields != nil {
 			fields["source_refs"] = schemaArray(sourceReferenceSchema())
 			fields["detail_id"] = schemaStringDesc("One result, valid for 10 minutes after last access. Pass to get_details.")
+			fields["detail_params"] = schemaObject()
 		}
 	}
 	return tool
@@ -200,6 +201,9 @@ func (c *searchCapture) annotate(content []ContentBlock, structured any) ([]Cont
 		params = map[string]any{"category": string(c.category)}
 	}
 	body["detail_params"] = params
+	if c.category == sources.Hotels {
+		attachMonthlyDetailParams(body, params)
+	}
 	body["observed_sellers"] = collectSearchSellers(c.evidence)
 	// Keep the original ranking, prices, warnings, and standalone references.
 	// Reserve the size of the omission flag before allocating optional metadata.

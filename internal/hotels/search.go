@@ -671,7 +671,7 @@ googleSearch:
 	// a hotel list comparing monthly rentals (StayAuto, #802), so no caller
 	// that multiplies by nights ever sees a monthly rent.
 	hotels, monthlyOmitted := applyStayTerm(hotels, opts)
-	models.PrepareHotelStayPrices(hotels, opts.CheckIn, opts.CheckOut, hotelAdults(opts), opts.ChildrenAges, opts.Rooms)
+	prepareSearchHotelStayPrices(hotels, opts)
 	models.FinalizeHotelPriceTrust(hotels, opts.Currency, time.Now(), trustConverter(ctx))
 	// FinalizeHotelPriceTrust may refresh Price/Currency from a source, so
 	// re-assert ComparablePrice for any headline already in the target currency.
@@ -777,7 +777,7 @@ googleSearch:
 		// Enrichment appends verified room prices as new sources after the
 		// initial finalize+sort, so re-run both: the verified room price wins
 		// the headline (verified leads) and re-ranks ahead of cheaper teasers.
-		models.PrepareHotelStayPrices(hotels, opts.CheckIn, opts.CheckOut, hotelAdults(opts), opts.ChildrenAges, opts.Rooms)
+		prepareSearchHotelStayPrices(hotels, opts)
 		models.FinalizeHotelPriceTrust(hotels, opts.Currency, time.Now(), trustConverter(ctx))
 		// Enrichment may have adopted a verified price in the target currency;
 		// re-assert ComparablePrice so ranking stays cross-currency honest.

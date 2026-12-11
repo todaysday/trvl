@@ -78,7 +78,7 @@ func searchDatesTool() ToolDef {
 	return ToolDef{
 		Name:        "search_dates",
 		Title:       "Search Flight Dates",
-		Description: "Find the cheapest flight prices across a date range. Returns one price per departure date, useful for finding the best travel dates.",
+		Description: "Compare live Google calendar prices and separate stored PriceWin observations across departure dates. Historical observations never enter live dates or trip totals. Missing stored prices do not mean sold out.",
 		InputSchema: InputSchema{
 			Type: "object",
 			Properties: map[string]Property{
@@ -88,6 +88,8 @@ func searchDatesTool() ToolDef {
 				"end_date":      {Type: "string", Description: "End of date range in YYYY-MM-DD format"},
 				"trip_duration": {Type: "integer", Description: "Trip duration in days for round-trip (omit for one-way)"},
 				"is_round_trip": {Type: "boolean", Description: "Whether to search round-trip fares (default: false)"},
+				"adults":        {Type: "integer", Description: "Adults for live calendar prices (default 1). Stored observations remain one-way per one adult."},
+				"cabin_class":   {Type: "string", Description: "economy (default), premium_economy, business or first. Google calendar supports economy; PriceWin history supports all four cabins."},
 			},
 			Required: []string{"origin", "destination", "start_date", "end_date"},
 		},

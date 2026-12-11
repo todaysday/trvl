@@ -2,6 +2,7 @@ package hotels
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -15,8 +16,8 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// These reduced city pages retain the original first node, matching public
-// URL and pagination information. No individual property request is needed.
+// The main dated search connection supplies availability and actual source
+// currency. A 22-night monthly comparison must reach it with the full lease.
 func TestAnyplaceMarketSearch(t *testing.T) {
 	freshHotelBreaker(t)
 	t.Setenv("ANYPLACE_BUILD_ID", "")
@@ -31,22 +32,30 @@ func TestAnyplaceMarketSearch(t *testing.T) {
 		{"New York", "manhattan-new-york-city", "ny", "11743", 6202},
 	} {
 		t.Run(tc.place, func(t *testing.T) {
-			data, err := os.ReadFile("testdata/anyplace_" + tc.fixture + ".html")
-			if err != nil {
-				t.Fatal(err)
-			}
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
-				if r.URL.Path != "/furnished-apartments/"+tc.slug {
+				if r.Method != http.MethodPost || r.URL.Path != "/api/graphql" {
 					http.NotFound(w, r)
 					return
 				}
-				_, _ = w.Write(data)
+				var body struct{ Variables map[string]any }
+				if json.NewDecoder(r.Body).Decode(&body) != nil {
+					t.Error("invalid search request")
+				}
+				filter := rentalMap(body.Variables["filter"])
+				if body.Variables["moveInDate"] != "2027-03-01" || body.Variables["moveOutDate"] != "2027-04-01" ||
+					filter["moveOutDate"] != "2027-04-01" || filter["orderBy"] != "low_to_high" || r.Header.Get("preferred-currency") != "USD" {
+					t.Errorf("monthly dates, source order or USD request lost: %+v", body.Variables)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"search": map[string]any{"results": map[string]any{
+					"nodes": []any{anyplaceTestNativeNode(tc.id, tc.slug, tc.rent)}, "totalCount": 2,
+					"pageInfo": map[string]any{"hasNextPage": true, "endCursor": "next"},
+				}}}})
 			}))
 			defer server.Close()
 			anyplaceBaseURL = server.URL
-			opts := stayOpts(StayAuto, "2027-03-01", "2027-04-01")
+			opts := stayOpts(StayAuto, "2027-03-01", "2027-03-23")
 			opts.Currency = "USD"
 			opts.Sources = []string{"anyplace"}
 			opts.CenterLat, opts.CenterLon = 37.77, -122.4
@@ -62,8 +71,9 @@ func TestAnyplaceMarketSearch(t *testing.T) {
 			}
 			h := result.Hotels[0]
 			if h.Name == "" || h.Price != tc.rent || h.PriceBasis != models.PriceBasisMonthly || h.Currency != "USD" || h.MinStayNights != 30 || len(h.Sources) != 1 ||
-				h.PriceConfidence != models.PriceConfidenceUnverified || !slices.Contains(h.PriceWarnings, "undated_monthly_base_rate") ||
-				!slices.Contains(h.PriceWarnings, "currency_inferred_from_market") || h.Sources[0].NightlyPrice != 0 || h.Sources[0].TotalPrice != 0 ||
+				h.PriceConfidence != models.PriceConfidenceUnverified || !slices.Contains(h.PriceWarnings, "dated_monthly_rent_before_fees") ||
+				slices.Contains(h.PriceWarnings, "currency_inferred_from_market") || h.Sources[0].NightlyPrice != 0 || h.Sources[0].TotalPrice != 0 ||
+				h.MonthlyOption == nil || h.MonthlyOption.RentalCheckOut != "2027-04-01" ||
 				!strings.HasPrefix(h.BookingURL, "https://www.anyplace.com/listings/"+tc.slug+"/") ||
 				!strings.HasSuffix(h.BookingURL, tc.id) ||
 				!slices.ContainsFunc(h.SourceRefs, func(ref models.SourceRef) bool { return ref.Source == "anyplace" && ref.ID == tc.id }) ||

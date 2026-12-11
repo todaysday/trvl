@@ -150,6 +150,11 @@ func SearchTransitous(ctx context.Context, fromLat, fromLon, toLat, toLon float6
 			if leg.Mode == "WALK" {
 				continue
 			}
+			if leg.TripId != "" {
+				route.SourceRefs = models.MergeSourceRefs(route.SourceRefs, []models.SourceRef{{
+					Source: "transitous", Namespace: "motis_trip", Kind: "trip", ID: leg.TripId,
+				}})
+			}
 			groundLeg := models.GroundLeg{
 				Type:     motisModeTo(leg.Mode),
 				Provider: transitousLegProvider(leg),

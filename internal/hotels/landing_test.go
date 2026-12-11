@@ -242,7 +242,7 @@ func TestLandingExtractBuildID(t *testing.T) {
 }
 
 // TestSearchLandingEndToEnd wires resolve (city HTML) + fetch (_next/data JSON)
-// against a mock server, exercising the full SearchLanding pipeline.
+// against a mock server, retaining coverage of older property-page snapshots.
 func TestSearchLandingEndToEnd(t *testing.T) {
 	html, err := os.ReadFile("testdata/landing_city_austin.html")
 	if err != nil {
@@ -276,9 +276,13 @@ func TestSearchLandingEndToEnd(t *testing.T) {
 	landingEnabled = true
 	defer func() { landingBaseURL, landingEnabled = origURL, origEnabled }()
 
-	hotels, err := SearchLanding(context.Background(), "Austin", HotelSearchOptions{})
+	data, _, err := landingCatalog(context.Background(), "austin", nil)
 	if err != nil {
-		t.Fatalf("SearchLanding: %v", err)
+		t.Fatal(err)
+	}
+	hotels, err := parseLandingHomes(data, HotelSearchOptions{})
+	if err != nil {
+		t.Fatalf("parse Landing catalogue: %v", err)
 	}
 	if len(hotels) == 0 {
 		t.Fatal("expected results from end-to-end search")
