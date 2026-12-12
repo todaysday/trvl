@@ -3,6 +3,7 @@ package mcp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -172,6 +173,20 @@ func (s *Server) Shutdown() {
 // tests switch it off in TestMain to stay offline.
 var startBackgroundScheduler = true
 
+// Decode IDs without float64 rounding, so cancelling one large integer ID
+// cannot affect a neighbouring one. Keep the one-JSON-value-per-line rule.
+func decodeStdioFrame(data []byte, dest any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(dest); err != nil {
+		return err
+	}
+	if len(bytes.TrimSpace(data[decoder.InputOffset():])) != 0 {
+		return fmt.Errorf("trailing data in stdio frame")
+	}
+	return nil
+}
+
 // ServeStdio runs the MCP server over stdin/stdout.
 // Each line of input is a JSON-RPC request; each response is written as a single JSON line.
 func (s *Server) ServeStdio(in io.Reader, out io.Writer) error {
@@ -201,15 +216,16 @@ func (s *Server) ServeStdio(in io.Reader, out io.Writer) error {
 	// handler has flushed its response before ServeStdio returns (clean shutdown;
 	// deterministic for buffered callers and tests).
 	var handlers sync.WaitGroup
+	// Register in wire order, before dispatch. A cancellation can arrive on
+	// the very next line, before its handler even gets scheduled. IDs are
+	// scoped to this stream, never shared with other sessions or HTTP clients.
+	type toolCall struct{ cancel context.CancelFunc }
+	var calls sync.Map // idKey -> *toolCall
 	for scanner.Scan() {
-		b := scanner.Bytes()
-		if len(b) == 0 {
+		line := scanner.Bytes()
+		if len(line) == 0 {
 			continue
 		}
-		// scanner reuses its buffer on the next Scan; copy before handing to a
-		// goroutine that may outlive this iteration.
-		line := make([]byte, len(b))
-		copy(line, b)
 
 		// A response to a server->client request (elicitation) carries no method;
 		// route it to the waiting handler instead of treating it as a request.
@@ -217,25 +233,60 @@ func (s *Server) ServeStdio(in io.Reader, out io.Writer) error {
 			continue
 		}
 
-		handlers.Add(1)
-		go func(line []byte) {
-			defer handlers.Done()
-			var req Request
-			if err := json.Unmarshal(line, &req); err != nil {
+		var req Request
+		if err := decodeStdioFrame(line, &req); err != nil {
+			handlers.Go(func() {
 				s.writeMessage(out, Response{
 					JSONRPC: "2.0",
 					Error:   &Error{Code: -32700, Message: fmt.Sprintf("parse error: %v", err)},
 				})
-				return
+			})
+			continue
+		}
+		if req.Method == "notifications/cancelled" && req.ID == nil {
+			var params struct {
+				RequestID any `json:"requestId"`
 			}
-
-			resp := s.HandleRequest(&req)
+			if _, err := protocolOf(&req); err == nil && decodeStdioFrame(req.Params, &params) == nil && params.RequestID != nil {
+				if call, ok := calls.LoadAndDelete(idKey(params.RequestID)); ok {
+					call.(*toolCall).cancel()
+					continue
+				}
+			}
+			// Leave subscriptions/listen cancellation to the existing handler.
+		}
+		ctx := context.Background()
+		var call *toolCall
+		if req.Method == "tools/call" && req.ID != nil {
+			call = &toolCall{}
+			ctx, call.cancel = context.WithCancel(ctx)
+			if _, duplicate := calls.LoadOrStore(idKey(req.ID), call); duplicate {
+				call.cancel()
+				handlers.Go(func() {
+					s.writeMessage(out, Response{JSONRPC: "2.0", ID: req.ID,
+						Error: &Error{Code: -32600, Message: "duplicate active request ID"}})
+				})
+				continue
+			}
+		}
+		handlers.Go(func() {
+			var resp *Response
+			if ctx.Err() == nil {
+				resp = s.handleRequest(ctx, &req)
+			}
+			if call != nil {
+				call.cancel()
+				// A cancelled call has no reply. Never remove a newer call
+				// if a client reused the ID immediately after cancellation.
+				if !calls.CompareAndDelete(idKey(req.ID), call) {
+					return
+				}
+			}
 			if resp == nil {
-				// Notification -- no response.
 				return
 			}
 			s.writeMessage(out, resp)
-		}(line)
+		})
 	}
 
 	handlers.Wait()

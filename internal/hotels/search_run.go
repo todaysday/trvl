@@ -7,7 +7,6 @@ import (
 
 	"github.com/MikkoParkkola/trvl/internal/batchexec"
 	"github.com/MikkoParkkola/trvl/internal/models"
-	"github.com/MikkoParkkola/trvl/internal/searchctx"
 	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
@@ -76,29 +75,10 @@ func doHotelSearchSingleflight(ctx context.Context, key string, fn func(context.
 var hotelSearchRegistered func()
 
 func doHotelSearchRun(ctx context.Context, key string, fn func(context.Context) (hotelSearchRun, error)) (hotelSearchRun, error) {
-	if err := ctx.Err(); err != nil {
-		return hotelSearchRun{}, err
-	}
-
-	ch := hotelGroup.DoChan(key, func() (any, error) {
-		sharedCtx, cancel := searchctx.DetachedWithin(ctx, sharedHotelSearchTimeout)
-		defer cancel()
+	value, err := hotelGroup.DoContext(ctx, key, sharedHotelSearchTimeout, hotelSearchRegistered, func(sharedCtx context.Context) (any, error) {
 		return fn(sharedCtx)
 	})
-	if hotelSearchRegistered != nil {
-		hotelSearchRegistered()
-	}
-
-	select {
-	case <-ctx.Done():
-		// The winner keeps running until the detached shared deadline expires; if
-		// the caller times out first, forget the key so later callers do not join
-		// that doomed execution.
-		hotelGroup.Forget(key)
-		return hotelSearchRun{}, ctx.Err()
-	case res := <-ch:
-		return sharedHotelRun(res.Val, res.Err)
-	}
+	return sharedHotelRun(value, err)
 }
 
 // sharedHotelRun gives each caller its own copy of a shared run: a cloned

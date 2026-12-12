@@ -293,6 +293,10 @@ func (s *Server) SendLog(level, message string) {
 // elicit reader (for receiving responses). Returns nil otherwise, which means
 // tool handlers must fall back to CLI instructions.
 func (s *Server) makeElicitFunc() ElicitFunc {
+	return s.makeElicitFuncContext(context.Background())
+}
+
+func (s *Server) makeElicitFuncContext(ctx context.Context) ElicitFunc {
 	s.capsMu.RLock()
 	elicitationSupported := s.clientCapabilities.Elicitation != nil
 	s.capsMu.RUnlock()
@@ -307,6 +311,9 @@ func (s *Server) makeElicitFunc() ElicitFunc {
 	}
 
 	return func(message string, schema map[string]interface{}) (map[string]interface{}, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		id := fmt.Sprintf("elicit-%d", time.Now().UnixNano())
 
 		ch := make(chan json.RawMessage, 1)
@@ -355,6 +362,8 @@ func (s *Server) makeElicitFunc() ElicitFunc {
 				return nil, nil
 			}
 			return resp.Result.Content, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		case <-time.After(elicitationTimeout):
 			return nil, fmt.Errorf("elicitation: timed out waiting for client response")
 		}
@@ -387,6 +396,10 @@ func (s *Server) makeProgressFunc(token string) ProgressFunc {
 
 // HandleRequest processes a single JSON-RPC request and returns the response.
 func (s *Server) HandleRequest(req *Request) *Response {
+	return s.handleRequest(context.Background(), req)
+}
+
+func (s *Server) handleRequest(ctx context.Context, req *Request) *Response {
 	version, verr := protocolOf(req)
 	if verr != nil {
 		return &Response{JSONRPC: "2.0", ID: req.ID, Error: verr}
@@ -416,7 +429,7 @@ func (s *Server) HandleRequest(req *Request) *Response {
 	case "tools/list":
 		resp = s.handleToolsList(req)
 	case "tools/call":
-		resp = s.handleToolsCall(req)
+		resp = s.handleToolsCallContext(ctx, req)
 	case "prompts/list":
 		resp = s.handlePromptsList(req)
 	case "prompts/get":
@@ -498,6 +511,10 @@ func (s *Server) handleToolsList(req *Request) *Response {
 }
 
 func (s *Server) handleToolsCall(req *Request) *Response {
+	return s.handleToolsCallContext(context.Background(), req)
+}
+
+func (s *Server) handleToolsCallContext(parent context.Context, req *Request) *Response {
 	var params ToolCallParams
 	if err := json.Unmarshal(req.Params, &params); err != nil {
 		return &Response{
@@ -516,23 +533,20 @@ func (s *Server) handleToolsCall(req *Request) *Response {
 		}
 	}
 
+	// The per-tool timeout also covers queueing and elicitation. Retain the
+	// transport's cancellation signal, including an earlier HTTP deadline.
+	ctx, cancel := context.WithTimeout(parent, effectiveToolTimeout())
+	defer cancel()
+	ctx = providers.WithInteractive(ctx)
+
 	// Log the tool call.
 	s.SendLog("info", fmt.Sprintf("Calling tool: %s", params.Name))
 
 	// Build elicit, sampling, and progress functions based on client capabilities.
-	elicit := s.makeElicitFunc()
+	elicit := s.makeElicitFuncContext(ctx)
 	sampling := s.makeSamplingFunc()
 	progressToken := fmt.Sprintf("%s-%v", params.Name, req.ID)
 	progress := s.makeProgressFunc(progressToken)
-
-	// Per-tool timeout. This is the hard ceiling for any single tool call.
-	// The wrapHandler wrapper also enforces toolTimeout (60s) as a fallback,
-	// but this server-level timeout is the canonical one. Previously 120s,
-	// which was too generous — agents spawning 8 parallel searches would all
-	// hang for 2 minutes before timing out.
-	ctx, cancel := context.WithTimeout(context.Background(), effectiveToolTimeout())
-	defer cancel()
-	ctx = providers.WithInteractive(ctx)
 
 	// Thread elicitation into the provider runtime context so Tier 4 WAF
 	// recovery can prompt the user instead of silently timing out.

@@ -210,7 +210,7 @@ func (h *HTTPServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp := h.server.HandleRequest(&req)
+	resp := h.server.handleRequest(r.Context(), &req)
 	if resp == nil {
 		// Notification — return 204 No Content.
 		w.WriteHeader(http.StatusNoContent)

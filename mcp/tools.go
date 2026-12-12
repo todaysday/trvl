@@ -242,6 +242,10 @@ func (s *Server) wrapHandler(name string, inner ToolHandler) ToolHandler {
 		case <-ctx.Done():
 			return nil, nil, fmt.Errorf("tool execution queued but timed out waiting for a slot: %w", ctx.Err())
 		}
+		// select may pick the slot even when cancellation is already ready.
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 
 		queuedMs := time.Since(enqueueTime).Milliseconds()
 		span.SetAttributes(attribute.Int64("tool.queued_ms", queuedMs))

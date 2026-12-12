@@ -15,8 +15,8 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/logredact"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/providers"
+	"github.com/MikkoParkkola/trvl/internal/searchctx"
 	"github.com/MikkoParkkola/trvl/internal/sources"
-	"golang.org/x/sync/singleflight"
 )
 
 var (
@@ -41,7 +41,7 @@ var SearchBooking = defaultSearchBooking
 var fetchHotelPageFullFn = fetchHotelPageFull
 
 // hotelGroup deduplicates concurrent in-flight searches with identical parameters.
-var hotelGroup singleflight.Group
+var hotelGroup searchctx.Group
 
 const (
 	sharedHotelSearchTimeout = 120 * time.Second

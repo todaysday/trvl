@@ -9,14 +9,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: travelmcp-binaries-2.0.0.5
+  group: travelmcp-binaries-2.0.0.6
   cancel-in-progress: false
 
 env:
   SOURCE_COMMIT: ${{ github.sha }}
   RELEASE_REPOSITORY: todaysday/trvl
-  RELEASE_VERSION: 2.0.0-travelmcp.5
-  RELEASE_TAG: trvl-fork-2.0.0.5
+  RELEASE_VERSION: 2.0.0-travelmcp.6
+  RELEASE_TAG: trvl-fork-2.0.0.6
   GOTOOLCHAIN: local
   CGO_ENABLED: "0"
   TRVL_NO_BROWSER_COOKIES: "1"
@@ -217,11 +217,11 @@ jobs:
           cat > "$RUNNER_TEMP/travelmcp-release-notes.md" <<'NOTES'
           Standalone trvl Go CLI/MCP for Linux amd64 and arm64. Gottem is not bundled.
 
-          Source: `${{ github.sha }}`. CLI/MCP version: `2.0.0-travelmcp.5`.
+          Built from `${{ github.sha }}` for Linux amd64 and arm64. Both CLI and MCP report `${{ env.RELEASE_VERSION }}`.
 
-          Google Hotels now runs natively in Go. Use `google_hotels` for ordinary searches, brand filters and special offers. The retired `ghotels` ID and its old cards are rejected. Repeat those searches to get current references.
+          This release propagates cancellation to running and queued tools. A cancelled stdio call releases its slot without emitting a late result. Direct HTTP tools receive the request context. Hotel and ground searches stop when the last caller leaves, while a matching search can continue for other callers.
 
-          This build adds dated rental comparisons from 22 nights, payment schedules, stays with one move, property matching across providers, HotelsCombined price refresh controls and ground fares for the requested party. It includes OpenBNB, PriceWin, HotelsCombined, 12Go, Virail and Go2Trip support. Configure private MCP sources and install any required local backends separately.
+          Install the matching TravelMCP gateway update to forward client cancellations over stdio. Native Google Hotels, room-level comparisons, split stays and party fares remain available.
 
           Both archives include the trvl license and the MIT notice for the adapted Google Hotels code.
 

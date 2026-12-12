@@ -19,12 +19,11 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/searchctx"
 	"github.com/MikkoParkkola/trvl/internal/sources"
-	"golang.org/x/sync/singleflight"
 	"golang.org/x/time/rate"
 )
 
 // groundGroup deduplicates concurrent in-flight searches with identical parameters.
-var groundGroup singleflight.Group
+var groundGroup searchctx.Group
 
 // groundCache caches ground transport search results.
 var groundCache = cache.New()
@@ -306,25 +305,10 @@ func searchRoundTripByName(ctx context.Context, from, to, date, returnDate strin
 }
 
 func doGroundSearchSingleflight(ctx context.Context, key string, fn func(context.Context) (*models.GroundSearchResult, error)) (*models.GroundSearchResult, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
-	ch := groundGroup.DoChan(key, func() (any, error) {
-		sharedCtx, cancel := searchctx.DetachedWithin(ctx, sharedGroundSearchTimeout)
-		defer cancel()
+	value, err := groundGroup.DoContext(ctx, key, sharedGroundSearchTimeout, nil, func(sharedCtx context.Context) (any, error) {
 		return fn(sharedCtx)
 	})
-
-	select {
-	case <-ctx.Done():
-		// Forget timed-out work eagerly so the next caller can launch a fresh
-		// execution instead of inheriting the prior caller's deadline-bound run.
-		groundGroup.Forget(key)
-		return nil, ctx.Err()
-	case res := <-ch:
-		return sharedGroundResult(res.Val, res.Err)
-	}
+	return sharedGroundResult(value, err)
 }
 
 func sharedGroundResult(v any, err error) (*models.GroundSearchResult, error) {
