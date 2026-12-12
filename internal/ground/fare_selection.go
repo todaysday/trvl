@@ -8,10 +8,10 @@ import (
 
 // Select complete offers before resolving the headline. A cabin on just one
 // segment cannot make a multi-segment itinerary a private cabin through fare.
-func selectGroundFares(rows []models.GroundRoute, opts SearchOptions) []models.GroundRoute {
+func selectGroundFares(rows []models.GroundRoute, opts SearchOptions) (matched, cabins []models.GroundRoute) {
 	normalize := func(s string) string { return strings.Join(strings.Fields(s), " ") }
 	want := normalize(opts.FareClass)
-	out := rows[:0]
+	matched = rows[:0]
 	for _, row := range rows {
 		quotes := make([]models.PriceSource, 0, len(row.Sources))
 		var refs []models.SourceRef
@@ -19,10 +19,19 @@ func selectGroundFares(rows []models.GroundRoute, opts SearchOptions) []models.G
 			if want != "" && !strings.EqualFold(normalize(q.Class), want) {
 				continue
 			}
-			if opts.PrivateCabinForTwo && (q.Cabin != "private_for_two" || q.SeatsLeft != nil && *q.SeatsLeft < 2) {
+			if q.MatchesRequest != nil && !*q.MatchesRequest {
 				continue
 			}
-			if q.MatchesRequest != nil && !*q.MatchesRequest {
+			if opts.PrivateCabinForTwo && q.SeatsLeft != nil && *q.SeatsLeft < 2 {
+				continue
+			}
+			if opts.PrivateCabinForTwo && q.Cabin != "private_for_two" {
+				if row.Type == "ferry" && unverifiedTwelveGoCabin(q, opts.MaxPrice) {
+					candidate := row
+					candidate.Sources, candidate.SourceRefs = []models.PriceSource{q}, q.SourceRefs
+					candidate.Provider, candidate.BookingURL, candidate.SeatsLeft = q.Provider, q.BookingURL, q.SeatsLeft
+					cabins = append(cabins, candidate)
+				}
 				continue
 			}
 			quotes = append(quotes, q)
@@ -33,10 +42,35 @@ func selectGroundFares(rows []models.GroundRoute, opts SearchOptions) []models.G
 			if len(refs) > 0 {
 				row.SourceRefs = refs
 			}
-			out = append(out, row)
+			matched = append(matched, row)
 		}
 	}
-	return out
+	// Resolve prices separately before flagging the failed privacy filter.
+	// Candidate quotes must never set the best fare or savings for matches.
+	cabins = models.ResolveGroundSources(cabins)
+	for i := range cabins {
+		cabins[i].Savings = 0
+		for j := range cabins[i].Sources {
+			q := &cabins[i].Sources[j]
+			q.MatchesRequest = new(false)
+			q.Warnings = append(q.Warnings, "12Go does not confirm exclusive occupancy for this cabin.")
+		}
+	}
+	sortGroundRoutes(cabins)
+	return matched, cabins
+}
+
+func unverifiedTwelveGoCabin(q models.PriceSource, maxPrice float64) bool {
+	if q.Provider != "12go" || q.Cabin != "" || q.Price <= 0 || q.Currency == "" || q.Provenance != models.PriceLive {
+		return false
+	}
+	name := strings.ToLower(strings.Join(strings.Fields(q.Class), " "))
+	if name != "cabin for 2" && name != "cabin for two" {
+		return false
+	}
+	// Only privacy may be uncertain when the caller also sets a budget.
+	unit := q.GroundUnitSize()
+	return maxPrice <= 0 || unit > 0 && q.ComparablePrice > 0 && q.ComparablePrice/float64(unit) <= maxPrice
 }
 
 // Keep only positive, source-quoted amounts in the separate section. A

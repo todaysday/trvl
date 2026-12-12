@@ -21,19 +21,17 @@ func cloneGroundSearchResult(shared *models.GroundSearchResult) *models.GroundSe
 		return nil
 	}
 	cp := *shared
-	if shared.BudgetUnverified != nil {
-		cp.BudgetUnverified = make([]models.GroundRoute, len(shared.BudgetUnverified))
-		for i, route := range shared.BudgetUnverified {
-			cp.BudgetUnverified[i] = route.Clone()
+	cloneRoutes := func(rows []models.GroundRoute) []models.GroundRoute {
+		out := slices.Clone(rows)
+		for i := range out {
+			out[i] = rows[i].Clone()
 		}
+		return out
 	}
+	cp.Routes = cloneRoutes(shared.Routes)
+	cp.BudgetUnverified = cloneRoutes(shared.BudgetUnverified)
+	cp.CabinUnverified = cloneRoutes(shared.CabinUnverified)
 	cp.AlternativeDates = slices.Clone(shared.AlternativeDates)
-	if shared.Routes != nil {
-		cp.Routes = make([]models.GroundRoute, len(shared.Routes))
-		for i, route := range shared.Routes {
-			cp.Routes[i] = route.Clone()
-		}
-	}
 	cp.ProviderStatuses = slices.Clone(shared.ProviderStatuses)
 	cp.Completeness = shared.Completeness.Clone()
 	cp.HackSaving = shared.HackSaving.Clone()

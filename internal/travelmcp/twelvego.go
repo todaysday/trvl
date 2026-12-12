@@ -35,12 +35,14 @@ type twelveGoStop struct {
 }
 type twelveGoOption struct {
 	Key       string        `json:"trip_key"`
+	MultiPax  *bool         `json:"is_multi_pax"`
 	Price     twelveGoMoney `json:"price"`
 	Bookable  bool          `json:"is_bookable"`
 	Departure string        `json:"dep_time"`
 	Arrival   string        `json:"arr_time"`
 	Seats     *int          `json:"available_seats"`
 	Class     struct {
+		ID   int64  `json:"id"`
 		Name string `json:"name"`
 	} `json:"class"`
 }
@@ -50,6 +52,7 @@ type twelveGoTrip struct {
 	From, To  twelveGoStop
 	Modes     []string `json:"vehclasses"`
 	Operators []struct {
+		ID   int64  `json:"id"`
 		Name string `json:"name"`
 	} `json:"operators"`
 	Options []twelveGoOption `json:"travel_options"`
@@ -189,8 +192,8 @@ func mapTwelveGoWithQuery(trips []twelveGoTrip, req GroundRequest, link string, 
 			}
 			dep := twelveGoGroundStop(t.From, req.From, o.Departure)
 			arr := twelveGoGroundStop(t.To, req.To, o.Arrival)
-			ref := twelveGoFareRef(t.ID, o, link, query)
-			basis, cabin, warnings := twelveGoFareTerms(o)
+			ref := twelveGoFareRef(t, o, link, query)
+			basis, cabin, warnings := twelveGoFareTerms(t, o)
 			price := models.PriceSource{
 				Provider: "12go", Seller: operator, Passengers: ptr(max(1, req.Adults)), RateID: o.Key,
 				GroundLegs: legs, Price: o.Price.Value, Currency: o.Price.Currency, Provenance: models.PriceLive,

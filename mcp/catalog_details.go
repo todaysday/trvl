@@ -22,8 +22,8 @@ func sourceDetailCapabilities(category sources.Category, id string) detailCapabi
 		switch id {
 		case "12go":
 			c.Lookup = "fare_recheck"
-			c.Data = []string{"class_fares", "schedule", "seat_availability"}
-			c.Limitations = []string{"Replays the original dated query once and requires an exact trip ID, option key and times. No substitute. A raw amount may have unverified units. Old ID-only references remain snapshots."}
+			c.Data = []string{"class_fares", "schedule", "seat_availability", "party_fare"}
+			c.Limitations = []string{"Replays the dated query once. If a ferry group ID changes, the same option key, stops, operator, class and times must match uniquely. Older references require the original ID. Unverified units have no party fare. Confirm final charges and exclusive cabin use separately."}
 		case "transitous":
 			c.Lookup = "trip"
 			c.Data = []string{"realtime", "schedule", "stops"}

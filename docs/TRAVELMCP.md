@@ -167,6 +167,15 @@ A composed request may select sources across domains. A subsearch with no
 matching selected source runs none; it does not widen to native defaults.
 An inner selection can narrow, but cannot widen, the inherited selection.
 
+When Google Flights refuses a search with code 13, check
+`provider_statuses[].fix_hint_code` for `GOOGLE_COOLDOWN`. The corresponding
+`fix_hint` gives the earliest local retry time in UTC when available. Google
+may still limit requests at that time. Code 9 produces `GOOGLE_DECLINED`
+without an assumed retry time. Either refusal suppresses background searches
+for adjacent dates. A mixed search keeps the other providers' results.
+For a Google-only search, `suggestions` can offer a separate Kiwi or PriceWin
+query with the same trip and filters. The caller decides whether to run it.
+
 ## Discovering providers, sellers and filters
 
 Call `providers_list({})` for all search channels or pass a `category` of
@@ -538,6 +547,13 @@ exclusive two-person cabin, set `adults: 2` and `private_cabin_for_two: true`.
 The carrier must explicitly indicate private occupancy. Two free seats or
 a generic cabin label cannot establish it.
 
+Check `cabin_unverified` even when `count` is zero. This section lists
+12Go ferry offers labelled `Cabin for 2` or `Cabin for two` where exclusive
+occupancy still needs confirmation. Each row has its own references and
+the source carries `matches_request: false`. These candidates stay outside
+the confirmed route count, savings and `budget_unverified`. A specified
+budget still requires a comparable fare within the limit.
+
 - Use inclusive station-local `depart_after`, `depart_before`,
   `arrive_after` and `arrive_before` in HH:MM. A window can cross midnight.
   Set `from_timezone` and `to_timezone` to IANA zones such as `Asia/Manila`.
@@ -776,7 +792,7 @@ search snapshot but cannot refresh the fare.
 
 | Source | Original reference | Fresh data and limits |
 | --- | --- | --- |
-| 12Go | `namespace: "12go_trip"`, `kind: "rate"`, original ID and full URL | Repeats the dated query for the same party. Requires the same trip, option key, departure, arrival and class. Reports fare, bookability and seat information where supplied. A missing or ambiguous fare fails the check. Terms and final price remain unverified. |
+| 12Go | `namespace: "12go_trip"`, `kind: "rate"`, original ID and full URL | Repeats the dated query for the same party. Requires the same fare key, departure, arrival and class. The ferry identity rules below also apply. A missing or ambiguous fare fails the check. Terms and final price remain unverified. |
 | Transitous | `namespace: "motis_trip"`, `kind: "trip"`, original trip ID | Complete vehicle schedule, stops and source realtime/cancellation fields. The trip can extend beyond the selected leg. No fare or seat availability check. |
 | Swiss Transport | `namespace: "swiss_transport_trip"`, `kind: "trip"`, original trip ID plus its source service date in the URL | Exact original service's stops, schedule, delays, platforms and cancellation state when supplied. A service date is not inferred from a departure after midnight. `capacity1st`/`capacity2nd` are occupancy forecasts, not free-seat inventory. No fare check. |
 | RegioJet | `namespace: "regiojet_route"`, `kind: "route"`, original route ID plus departure/arrival station IDs, REGULAR tariff and EUR/CZK context in the URL | Original segment's class fares, free-seat counts, schedule and fare conditions. Prices cover one REGULAR adult. Credit-account fares and mandatory surcharges are separate. `quote_total_verified` stays false; no seat is reserved. Unsupported display currency requests use the source's EUR response without relabelling it as USD. |
@@ -987,6 +1003,21 @@ combined.
 the requested day in the source currency. The feed supplies local times
 without a zone. Supply station zones when needed. Recheck the original
 fare and confirm the price basis and terms before booking.
+
+For scheduled ferry, bus and train options an explicit
+`is_multi_pax: false` indicates a per-passenger price unless the carrier
+specifies a unit in the fare label. A missing flag or a multi-passenger
+option without an explicit unit leaves the basis unverified. Check
+`route_cost.party_fare` in the search currency and `details.party_fare`
+in the provider currency. A fare excludes transfers and can change at checkout.
+
+12Go can change a ferry's grouping ID between calls. Preserve the whole
+`source_ref`, including its URL fragment. If the original group disappeared,
+a new ferry reference can still confirm a single exact match on the original
+option key, departure, arrival, class name and ID, both station IDs and
+operator ID. The result includes `original_trip_id`, the current `trip_id`
+and `match_method`. Legacy fare references without those identifiers require
+the original trip ID. A different sailing or an ambiguous match fails the check.
 
 ## Appendix — Google Hotels RPC attribution
 

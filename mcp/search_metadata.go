@@ -47,7 +47,7 @@ func searchSections(category sources.Category) []string {
 	case sources.Flights:
 		return []string{"flights"}
 	case sources.Ground:
-		return []string{"routes", "budget_unverified"}
+		return []string{"routes", "budget_unverified", "cabin_unverified"}
 	case sources.Cars:
 		return []string{"offers"}
 	}

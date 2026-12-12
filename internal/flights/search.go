@@ -227,7 +227,9 @@ func searchFlightsWithClient(ctx context.Context, client *batchexec.Client, orig
 	// and +/-1 day around this date). Best-effort and non-blocking — it never
 	// affects the result we just computed. Disabled inside prefetch-spawned and
 	// round-trip leg calls so it cannot recurse.
-	maybePrefetchFlights(ctx, client, origin, destination, date, opts)
+	if err == nil && result != nil && !googleRefusedSearch(result.ProviderStatuses) {
+		maybePrefetchFlights(ctx, client, origin, destination, date, opts)
+	}
 
 	return result, err
 }
@@ -418,8 +420,7 @@ func searchFlightsCore(ctx context.Context, client *batchexec.Client, origin, de
 		googleStatus.Status = okOrNoHit(len(googleFlights))
 		googleStatus.Results = len(googleFlights)
 	} else {
-		googleStatus.Status = models.ClassifyProviderError(googleErr)
-		googleStatus.Error = googleErr.Error()
+		googleStatus = googleFlightFailure(client, googleStatus.ID, googleStatus.Name, googleErr)
 	}
 
 	// Secondary providers depend only on the session currency (derived from the

@@ -92,12 +92,9 @@ func searchGoogleNativeRoundTrip(ctx context.Context, client *batchexec.Client, 
 
 	result, err := searchGoogleFlightsWithClient(ctx, client, origin, destination, date, rtOpts)
 	if err != nil {
-		return nil, []models.ProviderStatus{{
-			ID:     "native_roundtrip:google_flights",
-			Name:   "Google Flights (native round-trip)",
-			Status: models.ClassifyProviderError(err),
-			Error:  err.Error(),
-		}}
+		return nil, []models.ProviderStatus{
+			googleFlightFailure(client, "native_roundtrip:google_flights", "Google Flights (native round-trip)", err),
+		}
 	}
 
 	var native []models.FlightResult

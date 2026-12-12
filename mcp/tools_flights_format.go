@@ -95,6 +95,23 @@ func pluralSuffix(n int) string {
 
 // --- Suggestion builders ---
 
+// Preserve the trip and every public filter, including the resolved origin
+// when it was implicit. The caller alone decides whether to change sources.
+func flightAlternativeSuggestion(args map[string]any, origin, dest string, choices []string) Suggestion {
+	params := map[string]any{}
+	for key := range withSourcesSchema(searchFlightsTool()).InputSchema.Properties {
+		if value, ok := args[key]; ok && key != "provider" {
+			params[key] = value
+		}
+	}
+	params["origin"], params["destination"], params["sources"] = origin, dest, choices
+	return Suggestion{
+		Action:      "search_flights",
+		Description: "Google Flights declined this search. To check other sources, run this separate search with " + strings.Join(choices, " and ") + ".",
+		Params:      params,
+	}
+}
+
 func flightSuggestions(result *models.FlightSearchResult, origin, dest, date string, opts flights.SearchOptions) []Suggestion {
 	var suggestions []Suggestion
 

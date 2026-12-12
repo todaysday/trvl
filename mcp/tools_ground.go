@@ -37,7 +37,7 @@ func searchGroundTool() ToolDef {
 				"sort":                    {Type: "string", Description: "Order each direction before the display limit. price (cheapest) ranks comparable fares first, duration (fastest) ranks faster services first, departure and arrival sort known instants first, then unresolved local clocks. total_cost sorts party fares plus known transfer_costs, with incomplete totals last. Omit for live fares first with coverage across modes."},
 				"max_price":               {Type: "number", Description: "Maximum per-person fare excluding transfers. Unknown units or currency conversion appear in budget_unverified, outside the matches. Zero means no limit."},
 				"fare_class":              {Type: "string", Description: "Exact carrier fare class label, case insensitive, e.g. CABIN FOR 2. This alone does not establish exclusive use."},
-				"private_cabin_for_two":   {Type: "boolean", Description: "Require an explicitly private two-person cabin for adults=2. Generic cabin labels or two spare seats are insufficient."},
+				"private_cabin_for_two":   {Type: "boolean", Description: "Require an explicitly private two-person cabin for adults=2. Check cabin_unverified separately for 12Go cabins lacking proof of exclusive occupancy."},
 				"depart_after":            {Type: "string", Description: "Inclusive departure station clock HH:MM. With depart_before, windows may wrap midnight."},
 				"depart_before":           {Type: "string", Description: "Inclusive latest local departure HH:MM."},
 				"arrive_after":            {Type: "string", Description: "Inclusive arrival station clock HH:MM. With arrive_before, windows may wrap midnight."},
@@ -70,6 +70,8 @@ func groundSearchOutputSchema() interface{} {
 			"routes":                  groundRoutesOutputSchema(),
 			"budget_unverified":       groundRoutesOutputSchema(),
 			"budget_unverified_count": schemaIntDesc("Quoted routes with uncertain units or exchange rate. Outside matched route counts and ranked offers."),
+			"cabin_unverified":        groundRoutesOutputSchema(),
+			"cabin_unverified_count":  schemaIntDesc("Two-person 12Go cabins without confirmed exclusive occupancy before display limits. Excluded from matches and budget_unverified."),
 			"hidden_by_type":          schemaObject(),
 			"alternative_dates": schemaArrayDesc("Calendar minima on other dates. Excluded from routes and counts.", map[string]any{
 				"type": "object", "properties": map[string]any{
@@ -315,6 +317,7 @@ func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitF
 
 	result.Routes = display.filter(result.Routes)
 	result.BudgetUnverified = display.filter(result.BudgetUnverified)
+	result.CabinUnverified = display.filter(result.CabinUnverified)
 	if opts.NoHacks {
 		result.HackSaving = nil
 	}
@@ -323,7 +326,7 @@ func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitF
 		result.Count = len(result.Routes)
 		result.Success = result.Count > 0
 	}
-	if !result.Success && len(result.BudgetUnverified) == 0 {
+	if !result.Success && len(result.BudgetUnverified) == 0 && len(result.CabinUnverified) == 0 {
 		result.Completeness = models.ComputeCompleteness(result.ProviderStatuses)
 		if result.Error != "" {
 			if len(result.ProviderStatuses) == 0 {
@@ -362,6 +365,8 @@ func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitF
 		display.sort(result.Routes, order)
 		result.BudgetUnverified = slices.Clone(result.BudgetUnverified)
 		display.sort(result.BudgetUnverified, order)
+		result.CabinUnverified = slices.Clone(result.CabinUnverified)
+		display.sort(result.CabinUnverified, order)
 	}
 	// Best-effort, free sea-state enrichment for ferry legs only. Never blocks
 	// the core result: failures and missing coordinates leave routes unchanged.
@@ -370,23 +375,30 @@ func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitF
 	// Best-effort destination intelligence for the arrival city on the default
 	// ground search path: weather, safety, holidays, currency, country facts
 	// inline, with no extra switch. Silent degrade — never blocks the search.
-	result.Destination = enrichDestination(ctx, to, models.DateRange{CheckIn: date, CheckOut: opts.ReturnDate})
+	if len(result.Routes) != 0 || len(result.BudgetUnverified) != 0 {
+		result.Destination = enrichDestination(ctx, to, models.DateRange{CheckIn: date, CheckOut: opts.ReturnDate})
+	}
 
 	// trvl sizes the result itself (no limit knob): the best-ranked rows per
 	// direction, then fewer while the reply would pass the shared budget.
 	total := len(result.Routes)
-	captureSellers(ctx, result.Routes, result.BudgetUnverified)
+	captureSellers(ctx, result.Routes, result.BudgetUnverified, result.CabinUnverified)
 	found, dirs := groundDirectionCounts(result.Routes)
 	ranked := capGroundDisplay(result.Routes, groundRowsPerDirection, order == "")
 	combined := append(ranked, capGroundDisplay(result.BudgetUnverified, groundRowsPerDirection, order == "")...)
+	firstCabin := len(combined)
+	combined = append(combined, capGroundDisplay(result.CabinUnverified, groundRowsPerDirection, order == "")...)
 	dropRoute := func(rows []models.GroundRoute) ([]models.GroundRoute, bool) {
 		if len(rows) <= 1 {
 			return rows, false
 		}
-		if len(rows) > len(ranked) {
-			return append(rows[:len(ranked)], dropGroundDisplayRow(rows[len(ranked):], order == "")...), true
+		// Shrink the last nonempty section first, preserving matches.
+		for _, start := range []int{firstCabin, len(ranked), 0} {
+			if len(rows) > start {
+				return append(rows[:start], dropGroundDisplayRow(rows[start:], order == "")...), true
+			}
 		}
-		return dropGroundDisplayRow(rows, order == ""), true
+		return rows, false
 	}
 	return fitSearchReply(combined, dropRoute, func(all []models.GroundRoute, trimmed bool) (string, any) {
 		n := min(len(all), len(ranked))
@@ -396,8 +408,13 @@ func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitF
 		view.Count = len(shown)
 		resp := groundSearchResponse{GroundSearchResult: &view, TotalCount: total, Routes: make([]groundRouteOut, 0, len(shown))}
 		resp.UnverifiedCount = len(result.BudgetUnverified)
-		for _, r := range all[n:] {
+		resp.CabinUnverifiedCount = len(result.CabinUnverified)
+		cabinStart := min(firstCabin, len(all))
+		for _, r := range all[n:cabinStart] {
 			resp.Unverified = append(resp.Unverified, display.compact(r))
+		}
+		for _, r := range all[cabinStart:] {
+			resp.CabinUnverified = append(resp.CabinUnverified, display.compact(r))
 		}
 		if len(shown) < total {
 			resp.HiddenByType = map[string]int{}
@@ -443,6 +460,12 @@ func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitF
 				summary = "No fare was confirmed within the budget."
 			}
 			summary += fmt.Sprintf("\n\nShowing %d of %d additional routes in budget_unverified. Their fare units or conversion could not be confirmed.", len(resp.Unverified), resp.UnverifiedCount)
+		}
+		if resp.CabinUnverifiedCount > 0 {
+			if total == 0 && resp.UnverifiedCount == 0 {
+				summary = "No returned offer confirmed a private cabin for two with the requested filters."
+			}
+			summary += fmt.Sprintf("\n\nShowing %d of %d alternatives in cabin_unverified. Confirm exclusive occupancy with the operator.", len(resp.CabinUnverified), resp.CabinUnverifiedCount)
 		}
 		// Partial-failure caveat: some providers returned routes but others timed
 		// out / failed, so this set is not exhaustive — say so rather than imply the
@@ -798,11 +821,13 @@ func safeTimeSlice(t string) string {
 // rest of GroundSearchResult keeps its JSON shape.
 type groundSearchResponse struct {
 	*models.GroundSearchResult
-	Routes          []groundRouteOut `json:"routes"`
-	TotalCount      int              `json:"total_count"`
-	HiddenByType    map[string]int   `json:"hidden_by_type,omitempty"`
-	Unverified      []groundRouteOut `json:"budget_unverified,omitempty"`
-	UnverifiedCount int              `json:"budget_unverified_count,omitempty"`
+	Routes               []groundRouteOut `json:"routes"`
+	TotalCount           int              `json:"total_count"`
+	HiddenByType         map[string]int   `json:"hidden_by_type,omitempty"`
+	Unverified           []groundRouteOut `json:"budget_unverified,omitempty"`
+	UnverifiedCount      int              `json:"budget_unverified_count,omitempty"`
+	CabinUnverified      []groundRouteOut `json:"cabin_unverified,omitempty"`
+	CabinUnverifiedCount int              `json:"cabin_unverified_count,omitempty"`
 }
 
 // groundRouteOut drops what repeats the route: legs that add nothing, leg

@@ -44,6 +44,20 @@ var ErrRefused = errors.New("google refused further requests until the cooldown 
 // cue to call another Google endpoint.
 var ErrDeclined = errors.New("google declined the request")
 
+// GoogleCooldownUntil snapshots a known local deadline for reporting a
+// refusal. Never queue a failed search behind another request for this hint.
+// A zero time means no deadline is available. beginGoogle remains the gate.
+func (c *Client) GoogleCooldownUntil() time.Time {
+	if !c.googleMu.TryLock() {
+		return time.Time{}
+	}
+	defer c.googleMu.Unlock()
+	if time.Now().Before(c.refuseUntil) {
+		return c.refuseUntil
+	}
+	return time.Time{}
+}
+
 // WrbStatus returns the positive status code from a payload-less wrb.fr row,
 // the shape ["wrb.fr", null, null, null, null, [code]]. A normal fare or city
 // row carries its JSON in slot 3 and has no status array, so it is not a hit.

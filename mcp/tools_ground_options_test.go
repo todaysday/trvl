@@ -104,3 +104,50 @@ func TestGroundOneWayTransferAndStrictFilters(t *testing.T) {
 		}
 	}
 }
+
+func TestGroundCabinCandidateOnlyWithStationWindow(t *testing.T) {
+	prev := searchGroundByNameFunc
+	t.Cleanup(func() { searchGroundByNameFunc = prev })
+	searchGroundByNameFunc = func(_ context.Context, _, _, _ string, opts ground.SearchOptions) (*models.GroundSearchResult, error) {
+		if !opts.PrivateCabinForTwo || opts.Adults != 2 {
+			t.Errorf("lost filters %+v", opts)
+		}
+		q := models.PriceSource{Provider: "12go", Class: "Cabin for 2", Price: 30, Currency: "USD", PriceBasis: "per_person", Warnings: []string{"Privacy unknown"}, MatchesRequest: new(false)}
+		r := models.GroundRoute{Type: "ferry", Provider: "12go", Price: 30, Currency: "USD", PriceProvenance: models.PriceLive, SourceRefs: []models.SourceRef{{Source: "12go", ID: "one"}}, Sources: []models.PriceSource{q}, Departure: models.GroundStop{Time: "2027-03-12T07:30:00"}}
+		later := r
+		later.Departure.Time = "2027-03-12T19:30:00"
+		return &models.GroundSearchResult{CabinUnverified: []models.GroundRoute{later, r}}, nil
+	}
+	got := callSearchGround(t, withArgs(map[string]any{"adults": 2, "private_cabin_for_two": true, "depart_before": "12:00", "from_timezone": "Asia/Manila", "currency": "USD", "transfer_costs": map[string]any{"12go": 15}}))
+	if got.isError || len(structuredRoutes(t, got)) != 0 || got.structured["success"] != false || got.structured["total_count"] != float64(0) || got.structured["cabin_unverified_count"] != float64(1) || got.structured["budget_unverified"] != nil || !strings.Contains(got.userText, "cabin_unverified") {
+		t.Fatalf("unexpected results: %+v", got)
+	}
+	row := got.structured["cabin_unverified"].([]any)[0].(map[string]any)
+	source := row["sources"].([]any)[0].(map[string]any)
+	if row["detail_id"] == nil || row["source_refs"] == nil || row["route_cost"].(map[string]any)["total_with_transfers"] != float64(75) || source["matches_request"] != false || source["warnings"] == nil || row["departure"].(map[string]any)["time"] != "2027-03-12T07:30:00+08:00" {
+		t.Fatalf("missing metadata or incorrect quote: %+v", row)
+	}
+}
+
+func TestGroundCabinCandidatesKeepOtherSectionsInBudget(t *testing.T) {
+	stubDestination(t)
+	prev := searchGroundByNameFunc
+	t.Cleanup(func() { searchGroundByNameFunc = prev })
+	searchGroundByNameFunc = func(_ context.Context, _, _, _ string, _ ground.SearchOptions) (*models.GroundSearchResult, error) {
+		r := models.GroundRoute{Provider: "12go", Type: "ferry", Sources: []models.PriceSource{{Provider: "12go", Class: "Cabin for 2", Warnings: []string{strings.Repeat("x", 3200)}}}}
+		res := &models.GroundSearchResult{Success: true, Count: 1, Routes: groundContractFixture(1), BudgetUnverified: []models.GroundRoute{{Provider: "expected"}}}
+		for i := 0; i < 42; i++ {
+			r.Direction = []string{"inbound", "outbound"}[i%2]
+			res.CabinUnverified = append(res.CabinUnverified, r)
+		}
+		return res, nil
+	}
+	got := callSearchGround(t, withArgs(map[string]any{"adults": 2, "private_cabin_for_two": true}))
+	if got.isError || got.size >= 50_000 || len(structuredRoutes(t, got)) != 1 || got.structured["budget_unverified_count"] != float64(1) || got.structured["cabin_unverified_count"] != float64(42) {
+		t.Fatalf("section size: %d / %s", got.size, got.userText)
+	}
+	candidates := got.structured["cabin_unverified"].([]any)
+	if len(candidates) < 2 || len(candidates) >= 40 || candidates[0].(map[string]any)["direction"] == candidates[1].(map[string]any)["direction"] || got.structured["budget_unverified"].([]any)[0].(map[string]any)["provider"] != "expected" {
+		t.Fatalf("incorrect trim: %s", got.userText)
+	}
+}

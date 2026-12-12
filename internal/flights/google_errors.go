@@ -3,10 +3,65 @@ package flights
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"time"
 
 	"github.com/MikkoParkkola/trvl/internal/batchexec"
 	"github.com/MikkoParkkola/trvl/internal/models"
+	"github.com/MikkoParkkola/trvl/internal/travelmcp"
 )
+
+const (
+	googleCooldownCode = "GOOGLE_COOLDOWN"
+	googleDeclinedCode = "GOOGLE_DECLINED"
+)
+
+// The transport already honors Retry-After and coordinates all Google calls.
+// Surface the actual gate even on the first refusal, without issuing a probe.
+func googleFlightFailure(client *batchexec.Client, id, name string, err error) models.ProviderStatus {
+	st := models.ProviderStatus{ID: id, Name: name, Status: models.ClassifyProviderError(err), Error: err.Error()}
+	if errors.Is(err, batchexec.ErrDeclined) {
+		st.FixHintCode = googleDeclinedCode
+		st.FixHint = "Google Flights declined the request without a retry time. Check the itinerary or select another source."
+		return st
+	}
+	if !errors.Is(err, models.ErrRateLimited) || st.EffectiveReason() != models.ReasonRateLimited {
+		return st
+	}
+	st.FixHintCode = googleCooldownCode
+	st.FixHint = "Retry Google Flights after its cooldown ends"
+	if until := client.GoogleCooldownUntil(); !until.IsZero() {
+		// Round up so a client following the hint cannot arrive too early.
+		retry := until.UTC().Add(time.Second - 1).Truncate(time.Second)
+		st.FixHint = "Retry Google Flights after " + retry.Format(time.RFC3339)
+	}
+	return st
+}
+
+func googleRefusedSearch(statuses []models.ProviderStatus) bool {
+	return slices.ContainsFunc(statuses, func(st models.ProviderStatus) bool {
+		return st.FixHintCode == googleCooldownCode || st.FixHintCode == googleDeclinedCode
+	})
+}
+
+// GoogleSearchAlternatives is only a suggestion for a separate search. Never
+// widen the current request, repeat an already selected provider, or invite
+// callers to drop a fare constraint to get a result.
+func GoogleSearchAlternatives(statuses []models.ProviderStatus, opts SearchOptions) []string {
+	if len(opts.Sources) != 1 || opts.Sources[0] != "google_flights" || !googleRefusedSearch(statuses) {
+		return nil
+	}
+	// Native Kiwi supports returns. PriceWin is composed from two one-ways.
+	opts.ReturnDate = ""
+	if !kiwiEligibleOptions(opts) {
+		return nil
+	}
+	choices := []string{"kiwi"}
+	if travelmcp.Enabled("pricewin") {
+		choices = append(choices, "pricewin")
+	}
+	return choices
+}
 
 // Google Flights error wording lives here so every path names a refusal the
 // same way, and the provider reason reads rate_limited for a quota refusal or
@@ -26,6 +81,11 @@ func googleRequestError(err error) error {
 // wrb.fr status row, a rate-limit error object, or a challenge page.
 func googleNonFlightError(body []byte) error {
 	if code, ok := batchexec.WrbStatus(body); ok && code > 0 {
+		// A search rejected with status 9 has no quota signal or deadline.
+		// Preserve the distinct upstream refusal instead of advising retries.
+		if code == 9 {
+			return fmt.Errorf("google flights (code %d): %w", code, batchexec.ErrDeclined)
+		}
 		return googleWrbError(code)
 	}
 	if batchexec.QuotaRefusal(200, body) {

@@ -8,6 +8,9 @@ type GroundSearchResult struct {
 	// BudgetUnverified preserves quoted routes whose fare basis or currency
 	// could not be checked against MaxPrice. Never count them as matches.
 	BudgetUnverified []GroundRoute `json:"budget_unverified,omitempty"`
+	// CabinUnverified lists two-person cabins lacking evidence of exclusive
+	// occupancy. These are not matches, even with a known party fare.
+	CabinUnverified []GroundRoute `json:"cabin_unverified,omitempty"`
 	// Daily fare suggestions never participate in requested-date counts or ranking.
 	AlternativeDates []GroundDateFare `json:"alternative_dates,omitempty"`
 	// HackSaving, when non-nil, is the single best money-saving option the

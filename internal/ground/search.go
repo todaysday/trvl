@@ -226,7 +226,7 @@ func SearchByName(ctx context.Context, from, to, date string, opts SearchOptions
 // currency, provider filters, price and type filters, browser fallbacks. The
 // cache key appends savingsoff to it; the savings-pass memo uses it as is.
 func groundTripKey(from, to, date string, opts SearchOptions) string {
-	return fmt.Sprintf("ground_v2|sources=%s|mcp=%s|adults=%d|class=%q|private=%t|", sources.Key(opts.Sources), sources.ConfigurationKey(), max(1, opts.Adults), opts.FareClass, opts.PrivateCabinForTwo) + fmt.Sprintf("%s|%s|%s|%s|%s|%g|%s|%t|x=%s", from, to, date, opts.Currency, groundProviderKey(opts), opts.MaxPrice, opts.Type, browserFallbacksEnabled(opts), groundExcludeKey(opts))
+	return fmt.Sprintf("ground_v3|sources=%s|mcp=%s|adults=%d|class=%q|private=%t|", sources.Key(opts.Sources), sources.ConfigurationKey(), max(1, opts.Adults), opts.FareClass, opts.PrivateCabinForTwo) + fmt.Sprintf("%s|%s|%s|%s|%s|%g|%s|%t|x=%s", from, to, date, opts.Currency, groundProviderKey(opts), opts.MaxPrice, opts.Type, browserFallbacksEnabled(opts), groundExcludeKey(opts))
 }
 
 // groundPassKey is the savings-pass memo key for a ground trip.
@@ -278,6 +278,10 @@ func searchRoundTripByName(ctx context.Context, from, to, date, returnDate strin
 		for _, route := range res.BudgetUnverified {
 			route.Direction = dir
 			combined.BudgetUnverified = append(combined.BudgetUnverified, route)
+		}
+		for _, route := range res.CabinUnverified {
+			route.Direction = dir
+			combined.CabinUnverified = append(combined.CabinUnverified, route)
 		}
 		for _, fare := range res.AlternativeDates {
 			fare.Direction = dir
@@ -735,8 +739,9 @@ func searchByNameCore(ctx context.Context, from, to, date string, opts SearchOpt
 	beforeResolution := opts
 	beforeResolution.MaxPrice = 0
 	allRoutes = filterGroundRoutes(allRoutes, beforeResolution)
+	var cabins []models.GroundRoute
 	if opts.FareClass != "" || opts.PrivateCabinForTwo {
-		allRoutes = selectGroundFares(allRoutes, opts)
+		allRoutes, cabins = selectGroundFares(allRoutes, opts)
 		// Calendar minima carry no fare class.
 		alternatives = nil
 	}
@@ -754,6 +759,7 @@ func searchByNameCore(ctx context.Context, from, to, date string, opts SearchOpt
 		Routes:           allRoutes,
 		AlternativeDates: alternatives,
 		BudgetUnverified: unverified,
+		CabinUnverified:  cabins,
 		ProviderStatuses: statuses,
 		Completeness:     models.ComputeCompleteness(statuses),
 	}

@@ -272,8 +272,17 @@ func handleSearchFlights(ctx context.Context, args map[string]any, elicit Elicit
 		if details := models.ProviderFailureLines(result.ProviderStatuses); details != "" {
 			summary += "\n" + details
 		}
-		content, buildErr := buildAnnotatedContentBlocks(summary, result)
-		return content, result, buildErr
+		var response any = result
+		if choices := flights.GoogleSearchAlternatives(result.ProviderStatuses, opts); len(choices) > 0 {
+			suggestion := flightAlternativeSuggestion(args, origin, dest, choices)
+			summary += "\n" + suggestion.Description
+			response = struct {
+				*models.FlightSearchResult
+				Suggestions []Suggestion `json:"suggestions"`
+			}{result, []Suggestion{suggestion}}
+		}
+		content, buildErr := buildAnnotatedContentBlocks(summary, response)
+		return content, response, buildErr
 	}
 
 	// Apply the shared budget/time/bag preference policy — single source of

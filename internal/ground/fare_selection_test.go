@@ -1,6 +1,7 @@
 package ground
 
 import (
+	"context"
 	"testing"
 
 	"github.com/MikkoParkkola/trvl/internal/models"
@@ -18,7 +19,8 @@ func TestGroundFaresMatchActualClassBeforeResolution(t *testing.T) {
 	}
 	rows := []models.GroundRoute{{Provider: "12go", Type: "ferry", Sources: quotes}}
 	filter := func(opts SearchOptions) models.GroundRoute {
-		rows := models.ResolveGroundSources(selectGroundFares([]models.GroundRoute{rows[0].Clone()}, opts))
+		matches, _ := selectGroundFares([]models.GroundRoute{rows[0].Clone()}, opts)
+		rows := models.ResolveGroundSources(matches)
 		if len(rows) != 1 || len(rows[0].Sources) != 1 || len(rows[0].SourceRefs) != 1 {
 			t.Fatalf("wrong subset %+v", rows)
 		}
@@ -109,5 +111,66 @@ func TestGroundFerryLegMinimaKeepCompatibleUnits(t *testing.T) {
 	direct := ferryhopperBuildRoutes([]ferryhopperItinerary{{Segments: []ferryhopperSegment{first}}})[0]
 	if direct.Price != 0 || len(direct.Sources) != 2 || direct.Sources[0].Price != 18 || direct.Sources[0].Provenance != models.PriceLive || direct.Sources[0].Cabin != "private_for_two" {
 		t.Fatalf("lost direct cabin quotes: %+v", direct)
+	}
+}
+
+func TestTwelveGoCabinCandidatesStaySeparate(t *testing.T) {
+	q := models.PriceSource{Provider: "12go", Class: " Cabin  FOR  2 ", SeatsLeft: new(2), Price: 30, Currency: "USD", PriceBasis: "per_person", ComparablePrice: 30, ComparableCurrency: "USD", Provenance: models.PriceLive, SourceRefs: []models.SourceRef{{Source: "12go", ID: "generic"}}}
+	confirmed := q
+	confirmed.Class, confirmed.Cabin, confirmed.Price, confirmed.ComparablePrice = "Private cabin for 2", "private_for_two", 60, 60
+	confirmed.SourceRefs = []models.SourceRef{{Source: "12go", ID: "private"}}
+	row := models.GroundRoute{Type: "ferry", Provider: "12go", Sources: []models.PriceSource{confirmed, q}, SourceRefs: models.MergeSourceRefs(q.SourceRefs, confirmed.SourceRefs)}
+	opts := SearchOptions{PrivateCabinForTwo: true, Adults: 2}
+	matches, candidates := selectGroundFares([]models.GroundRoute{row}, opts)
+	matches = models.ResolveGroundSources(matches)
+	if len(matches) != 1 || len(matches[0].Sources) != 1 || matches[0].Price != 60 || len(matches[0].SourceRefs) != 1 || matches[0].SourceRefs[0].ID != "private" {
+		t.Fatalf("candidate changed matched price or references: %+v", matches)
+	}
+	if len(candidates) != 1 || len(candidates[0].Sources) != 1 || candidates[0].Price != 30 || len(candidates[0].SourceRefs) != 1 || candidates[0].SourceRefs[0].ID != "generic" {
+		t.Fatalf("wrong candidate: %+v", candidates)
+	}
+	got := candidates[0].Sources[0]
+	if got.Cabin != "" || got.MatchesRequest == nil || *got.MatchesRequest || len(got.Warnings) == 0 || len(row.Sources[1].Warnings) > 0 {
+		t.Fatalf("privacy unresolved: %+v", got)
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*models.GroundRoute, *models.PriceSource, *SearchOptions)
+		want int
+	}{
+		{"word", func(_ *models.GroundRoute, q *models.PriceSource, _ *SearchOptions) { q.Class = "Cabin for TWO" }, 1},
+		{"strict class", func(_ *models.GroundRoute, _ *models.PriceSource, o *SearchOptions) { o.FareClass = "Tourist" }, 0},
+		{"ordinary class", func(_ *models.GroundRoute, _ *models.PriceSource, o *SearchOptions) {
+			o.PrivateCabinForTwo = false
+			o.FareClass = "Cabin for 2"
+		}, 0},
+		{"shared", func(_ *models.GroundRoute, q *models.PriceSource, _ *SearchOptions) { q.Class = "Cabin for two shared" }, 0},
+		{"sold", func(_ *models.GroundRoute, q *models.PriceSource, _ *SearchOptions) { q.SeatsLeft = new(1) }, 0},
+		{"other source", func(_ *models.GroundRoute, q *models.PriceSource, _ *SearchOptions) { q.Provider = "other" }, 0},
+		{"mixed", func(r *models.GroundRoute, _ *models.PriceSource, _ *SearchOptions) { r.Type = "mixed" }, 0},
+		{"within", func(_ *models.GroundRoute, _ *models.PriceSource, o *SearchOptions) { o.MaxPrice = 30 }, 1},
+		{"above", func(_ *models.GroundRoute, _ *models.PriceSource, o *SearchOptions) { o.MaxPrice = 29 }, 0},
+		{"unknown budget", func(_ *models.GroundRoute, q *models.PriceSource, o *SearchOptions) {
+			q.PriceBasis = "unverified"
+			o.MaxPrice = 40
+		}, 0},
+		{"unknown unit", func(_ *models.GroundRoute, q *models.PriceSource, _ *SearchOptions) { q.PriceBasis = "unverified" }, 1},
+	} {
+		r, o := row.Clone(), opts
+		tc.edit(&r, &r.Sources[1], &o)
+		_, got := selectGroundFares([]models.GroundRoute{r}, o)
+		if len(got) != tc.want {
+			t.Errorf("%s: got %d candidates, want %d", tc.name, len(got), tc.want)
+		}
+	}
+}
+
+func TestTwelveGoUnverifiedCabinRoundTrip(t *testing.T) {
+	opts := SearchOptions{Adults: 2, PrivateCabinForTwo: true, SearchOverride: func(_ context.Context, _, _, _ string, _ SearchOptions) (*models.GroundSearchResult, error) {
+		return &models.GroundSearchResult{CabinUnverified: []models.GroundRoute{{Provider: "12go"}}}, nil
+	}}
+	got, err := searchRoundTripByName(context.Background(), "Batangas", "Caticlan", "2027-01-12", "2027-01-20", opts)
+	if err != nil || got.Success || got.Count != 0 || len(got.CabinUnverified) != 2 || got.CabinUnverified[0].Direction != "outbound" || got.CabinUnverified[1].Direction != "inbound" {
+		t.Fatalf("unverified cabin directions: %+v %v", got, err)
 	}
 }

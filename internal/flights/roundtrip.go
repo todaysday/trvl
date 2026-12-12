@@ -262,13 +262,18 @@ func searchRoundTripAndLegs(ctx context.Context, client *batchexec.Client, origi
 		// legacy "unexpected flight data format" string (#198 + #228). A genuine
 		// parse bug or other hard failure still falls through to joinLegErrors.
 		if legErrorsRateLimited(outErr, inErr) {
-			const msg = "flight providers are rate-limiting or temporarily unavailable; retry in ~60s"
+			msg := "flight providers are rate-limiting or temporarily unavailable; retry in ~60s"
+			hint := "retry in ~60s, or search each direction one-way"
+			if googleRefusedSearch(statuses) {
+				msg = "flight providers are rate-limiting or temporarily unavailable"
+				hint = "Check Google Flights guidance in provider_statuses before retrying either direction"
+			}
 			statuses = append(statuses, models.ProviderStatus{
 				ID:      "roundtrip_composer_upstream",
 				Name:    "Round-trip composer (upstream)",
 				Status:  models.StatusRateLimited,
 				Error:   msg,
-				FixHint: "retry in ~60s, or search each direction one-way",
+				FixHint: hint,
 			})
 			err := fmt.Errorf("%s: %w", msg, models.ErrRateLimited)
 			return &models.FlightSearchResult{
