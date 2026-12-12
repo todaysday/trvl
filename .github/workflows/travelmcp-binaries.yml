@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SOURCE_COMMIT: c17e25edf03a5bb66dfdccff757764575a6aa5fd
+  SOURCE_COMMIT: ${{ github.sha }}
   RELEASE_REPOSITORY: todaysday/trvl
   RELEASE_VERSION: 2.0.0-travelmcp.5
   RELEASE_TAG: trvl-fork-2.0.0.5
@@ -217,7 +217,7 @@ jobs:
           cat > "$RUNNER_TEMP/travelmcp-release-notes.md" <<'NOTES'
           Standalone trvl Go CLI/MCP for Linux amd64 and arm64. Gottem is not bundled.
 
-          Source: `c17e25edf03a5bb66dfdccff757764575a6aa5fd`. CLI/MCP version: `2.0.0-travelmcp.5`.
+          Source: `${{ github.sha }}`. CLI/MCP version: `2.0.0-travelmcp.5`.
 
           Google Hotels now runs natively in Go. Use `google_hotels` for ordinary searches, brand filters and special offers. The retired `ghotels` ID and its old cards are rejected. Repeat those searches to get current references.
 
@@ -227,7 +227,7 @@ jobs:
 
           Verify `checksums.txt`, extract the matching archive and install `trvl` manually. The archives include the license and integration guides. Upstream `self-update` has not been redirected to this fork; use `TRVL_DISABLE_UPDATE_CHECK=1` and manual updates for this build. The TravelMCP deployment also sets `TRVL_NO_BROWSER_COOKIES=1`, `TRVL_NO_TIER2_CDP=1` and `TRVL_NO_TELEMETRY=1`.
 
-          [Configuration](https://github.com/todaysday/trvl/blob/c17e25edf03a5bb66dfdccff757764575a6aa5fd/docs/TRAVELMCP.md) · [Verification](https://github.com/todaysday/trvl/blob/c17e25edf03a5bb66dfdccff757764575a6aa5fd/docs/TRAVELMCP_VERIFICATION.md)
+          [Configuration](https://github.com/todaysday/trvl/blob/${{ github.sha }}/docs/TRAVELMCP.md) · [Verification](https://github.com/todaysday/trvl/blob/${{ github.sha }}/docs/TRAVELMCP_VERIFICATION.md)
 
           Gottem is published separately; Apify is deferred. amd64 CLI/MCP startup is checked; arm64 is cross-built and its ELF architecture is checked, without an execution claim. These archives are not upstream-signed self-update packages.
           NOTES
