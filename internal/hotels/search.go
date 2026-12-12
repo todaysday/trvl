@@ -162,7 +162,8 @@ type HotelSearchOptions struct {
 	// Brand is a case-insensitive name substring applied to all sources.
 	Brand string
 
-	// ghotels filters by brand family and active deals before ranking.
+	// The native Google Hotels RPC filters by brand family and active deals.
+	GooglePin     *GooglePlacePin
 	Brands        []string
 	SpecialOffers bool
 
@@ -242,6 +243,11 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 		sortOrders = []string{"8"}
 	case "rating":
 		sortOrders = []string{"3"}
+		if _, direction := sources.NormalizeHotelSort(opts.Sort, opts.SortOrder); direction == "asc" {
+			// Google only offers highest-rated first. Avoid selecting the
+			// opposite end of the inventory before ranking locally.
+			sortOrders = []string{""}
+		}
 	case "":
 		if pageLimit == 1 {
 			sortOrders = []string{""}
@@ -288,8 +294,15 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 		providerStatusesMu.Unlock()
 	}
 
+	useGoogleRPC := GoogleRPCSearch(opts)
+	fetchGooglePage := fetchHotelPageFullFn
 	if !sources.Allows(opts.Sources, "google_hotels") {
 		sortOrders = nil
+	} else if useGoogleRPC {
+		sortOrders, pageLimit = []string{""}, 1
+		fetchGooglePage = func(ctx context.Context, client *batchexec.Client, query string, opts HotelSearchOptions, _ int, _ string) (parseResult, error) {
+			return googleRPCSearchPage(ctx, client, query, opts)
+		}
 	}
 googleSearch:
 	for sortIdx, googleSort := range sortOrders {
@@ -311,7 +324,7 @@ googleSearch:
 		// A refusal on any page terminates Google for this run, including
 		// other sort orders. Earlier pages and independent providers survive.
 		for page := 0; page < pageLimit; page++ {
-			current, err := fetchHotelPageFullFn(ctx, client, googleLocation, opts, page*pageSize, googleSort)
+			current, err := fetchGooglePage(ctx, client, googleLocation, opts, page*pageSize, googleSort)
 			call.note(0, err)
 			if err != nil {
 				if sortIdx == 0 && page == 0 {
@@ -362,6 +375,11 @@ googleSearch:
 		st := hotelProviderStatusFromError("google_hotels", "Google Hotels", googlePageErr)
 		st.Status, st.Results = models.StatusPartial, googleRows
 		addProviderStatus(st)
+	case useGoogleRPC && googleRows > 0:
+		addProviderStatus(models.ProviderStatus{
+			ID: "google_hotels", Name: "Google Hotels", Status: models.StatusPartial,
+			Results: googleRows, Reason: "google_filtered_batch", Error: "Google Hotels filtered search returned one batch. Ranking covers retrieved properties only.",
+		})
 	case pageCapped || totalAvailable > googleRows:
 		addProviderStatus(models.ProviderStatus{
 			ID: "google_hotels", Name: "Google Hotels", Status: models.StatusPartial,

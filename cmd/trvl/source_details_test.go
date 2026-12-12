@@ -125,3 +125,15 @@ func TestCLINativeDetailUsesGoogleReferenceWithNarrowContext(t *testing.T) {
 		t.Fatalf("native routing = %q handled=%v scope=%v err=%v", id, handled, sources.From(ctx), err)
 	}
 }
+
+func TestCLILegacyGoogleSelectionKeepsEntityType(t *testing.T) {
+	ctx, err := sources.With(context.Background(), []string{"ghotels"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = "ChYInb3Dn7D48odRGgovbS8wODBteGw4EAE"
+	ref, explicit, err := detailSourceRef(pricesCmd(), ctx, key)
+	if err != nil || !explicit || ref.Source != "google_hotels" || ref.ID != key || ref.Namespace != "google_entity_key" {
+		t.Fatalf("wrong entity type: %+v %v", ref, err)
+	}
+}

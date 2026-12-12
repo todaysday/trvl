@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MikkoParkkola/trvl/internal/hotels"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/sources"
 )
@@ -18,6 +19,7 @@ type searchCapture struct {
 	server   *Server
 	category sources.Category
 	hotels   []models.HotelResult
+	location string
 	openbnb  *models.HotelSearchMetadata
 	stay     map[string]any
 	evidence []any
@@ -45,7 +47,7 @@ func searchSections(category sources.Category) []string {
 	case sources.Flights:
 		return []string{"flights"}
 	case sources.Ground:
-		return []string{"routes"}
+		return []string{"routes", "budget_unverified"}
 	case sources.Cars:
 		return []string{"offers"}
 	}
@@ -99,9 +101,10 @@ func captureHotels(ctx context.Context, req hotelSearchRequest, rows []models.Ho
 		return
 	}
 	c.hotels = rows
+	c.location = req.Location
 	// By-name lookup carries no search options and makes no ranking promise.
 	if req.Options.CheckIn != "" && req.Options.CheckOut != "" {
-		c.ordering = &hotelOrderRequest{sort: req.Options.Sort, direction: req.Options.SortOrder, dated: true}
+		c.ordering = &hotelOrderRequest{googleRPC: hotels.GoogleRPCSearch(req.Options), sort: discoveryOrder(req.Options.Sort), defaulted: req.Options.Sort == "", direction: req.Options.SortOrder, dated: true}
 	}
 	captureSellers(ctx, rows)
 	adults := adultsFromGuests(req.Options.Guests, req.Options.ChildrenAges)
@@ -283,7 +286,7 @@ func (c *searchCapture) annotate(content []ContentBlock, structured any) ([]Cont
 			if actual, ok := row["detail_params"].(map[string]any); ok {
 				detailParams = actual
 			}
-			entries[i] = map[string]any{"detail_params": detailParams, "search_snapshot": searchSnapshot(row), "captured_at": now, "source_refs": refs}
+			entries[i] = map[string]any{"detail_params": detailParams, "search_snapshot": c.snapshotWithProperty(row), "captured_at": now, "source_refs": refs}
 		}
 		for i, id := range c.server.saveDetails(entries) {
 			if id != "" {

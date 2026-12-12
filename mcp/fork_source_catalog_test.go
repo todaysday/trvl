@@ -28,7 +28,10 @@ func TestForkSourceCatalogConfigurationAndCategories(t *testing.T) {
 	for _, entry := range entries {
 		byID[entry["id"].(string)] = entry
 	}
-	for id, status := range map[string]string{"openbnb": "configured", "hotelscombined": "configured", "12go": "disabled", "pricewin": "not_configured", "ghotels": "not_configured", "virail": "not_configured", "go2trip": "not_configured"} {
+	if byID["ghotels"] != nil {
+		t.Fatal("removed bridge still listed")
+	}
+	for id, status := range map[string]string{"openbnb": "configured", "hotelscombined": "configured", "12go": "disabled", "pricewin": "not_configured", "virail": "not_configured", "go2trip": "not_configured"} {
 		if byID[id]["configuration_status"] != status || byID[id]["health_status"] != "not_checked" {
 			t.Fatalf("%s status: %#v", id, byID[id])
 		}

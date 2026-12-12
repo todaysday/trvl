@@ -22,7 +22,7 @@ func TestMCPSourceUnavailableKeepsStructuredEvidence(t *testing.T) {
 	}{
 		{"flights", "go2trip", handleSearchFlights, map[string]any{"origin": "HEL", "destination": "LHR", "departure_date": "2099-04-11"}},
 		{"ground", "virail", handleSearchGround, map[string]any{"from": "Berlin", "to": "Prague", "date": "2099-04-11"}},
-		{"hotels", "ghotels", handleSearchHotels, map[string]any{"location": "Paris", "check_in": "2099-04-11", "check_out": "2099-04-13"}},
+		{"hotels", "openbnb", handleSearchHotels, map[string]any{"location": "Paris", "check_in": "2099-04-11", "check_out": "2099-04-13"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

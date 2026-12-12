@@ -41,8 +41,8 @@ func TestForkSourcesAppearInProviderHealth(t *testing.T) {
 	if err := json.Unmarshal(encoded, &result); err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Providers) != 7 {
-		t.Fatalf("expected 7 sources, got %d", len(result.Providers))
+	if len(result.Providers) != 6 {
+		t.Fatalf("expected 6 sources, got %d", len(result.Providers))
 	}
 	for _, p := range result.Providers {
 		if p.Provider == "12go" {

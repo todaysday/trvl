@@ -2,47 +2,34 @@ package mcp
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
 	"testing"
 
-	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/MikkoParkkola/trvl/internal/hotels"
+	"github.com/MikkoParkkola/trvl/internal/models"
 )
 
-// Exercise the public accommodations handler, shared search options and
-// actual MCP transport. No live backend or native provider is invoked.
-func TestGHotelsAccommodationFilters(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("TRVL_NO_GEO", "1")
+func TestNativeGoogleAccommodationFilters(t *testing.T) {
+	stubHotelSearch(t, nil)
 	calls := make(chan map[string]any, 4)
-	s := sdk.NewServer(&sdk.Implementation{Name: "ghotels", Version: "fixture"}, nil)
-	s.AddTool(&sdk.Tool{Name: "search_hotels", InputSchema: map[string]any{"type": "object"}}, func(_ context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
-		var args map[string]any
-		if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {
-			return nil, err
+	searchHotelsFunc = func(_ context.Context, _ string, o hotels.HotelSearchOptions) (*models.HotelSearchResult, error) {
+		if !reflect.DeepEqual(o.Sources, []string{"google_hotels"}) {
+			t.Errorf("wrong source: %+v", o.Sources)
 		}
-		calls <- args
-		return &sdk.CallToolResult{StructuredContent: map[string]any{"results": []any{}}, Content: []sdk.Content{}}, nil
-	})
-	srv := httptest.NewServer(sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return s }, &sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true}))
-	t.Cleanup(srv.Close)
-	cfg := filepath.Join(home, "bridge.json")
-	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"mcpServers":{"ghotels":{"url":%q}}}`, srv.URL)), 0600); err != nil {
-		t.Fatal(err)
+		v := map[string]any{}
+		if hotels.GoogleRPCSearch(o) {
+			v["brands"] = o.Brands
+			v["special_offers"] = o.SpecialOffers
+			v["min_guest_rating"] = o.MinRating
+		}
+		calls <- v
+		return &models.HotelSearchResult{Success: true}, nil
 	}
-	t.Setenv("TRVL_MCP_CONFIG", cfg)
-
 	props := searchAccommodationsTool().InputSchema.Properties
 	if props["brands"].Type != "array" || props["special_offers"].Type != "boolean" || props["brand"].Type != "string" {
-		t.Fatal("ghotels filters missing or shared name filter overwritten")
+		t.Fatal("Google Hotels filters missing or shared name filter overwritten")
 	}
-	args := map[string]any{"location": "Chicago", "check_in": "2099-05-03", "check_out": "2099-05-06", "sources": []any{"ghotels"},
+	args := map[string]any{"location": "Chicago", "check_in": "2099-05-03", "check_out": "2099-05-06", "sources": []any{"google_hotels"},
 		"brands": []any{"Hilton", "Best Western", "FOUR-SEASONS", "hilton"}, "special_offers": true, "min_rating": 8.0}
 	for _, filtered := range []bool{true, false} {
 		if !filtered {
@@ -59,8 +46,8 @@ func TestGHotelsAccommodationFilters(t *testing.T) {
 		}
 		got := <-calls
 		if filtered {
-			if !reflect.DeepEqual(got["brands"], []any{"BEST_WESTERN", "FOUR_SEASONS", "HILTON"}) || got["special_offers"] != true || got["min_guest_rating"] != 4.0 {
-				t.Fatalf("filters lost across the bridge: %v", got)
+			if !reflect.DeepEqual(got["brands"], []string{"BEST_WESTERN", "FOUR_SEASONS", "HILTON"}) || got["special_offers"] != true || got["min_guest_rating"] != 8.0 {
+				t.Fatalf("filters lost on the native route: %v", got)
 			}
 		} else if got["brands"] != nil || got["special_offers"] != nil || got["brand"] != nil {
 			t.Fatalf("local brand substring leaked into initial provider filtering: %v", got)
@@ -90,12 +77,12 @@ func TestGHotelsAndPriceWinFilterScope(t *testing.T) {
 		source, other, key string
 		value              any
 	}{
-		{"ghotels", "pricewin", "brands", []any{"unknown"}},
-		{"ghotels", "pricewin", "brands", nil},
-		{"ghotels", "pricewin", "special_offers", "true"},
-		{"pricewin", "ghotels", "hotel_name", []any{"hotel"}},
-		{"pricewin", "ghotels", "area", map[string]any{}},
-		{"pricewin", "ghotels", "area", "   "},
+		{"google_hotels", "pricewin", "brands", []any{"unknown"}},
+		{"google_hotels", "pricewin", "brands", nil},
+		{"google_hotels", "pricewin", "special_offers", "true"},
+		{"pricewin", "google_hotels", "hotel_name", []any{"hotel"}},
+		{"pricewin", "google_hotels", "area", map[string]any{}},
+		{"pricewin", "google_hotels", "area", "   "},
 	} {
 		for _, source := range []string{tc.source, tc.other} {
 			a := args(source)
@@ -111,7 +98,7 @@ func TestGHotelsAndPriceWinFilterScope(t *testing.T) {
 			}
 		}
 	}
-	for _, ids := range [][]string{nil, {"ghotels", "pricewin"}, {"pricewin"}, {"ghotels"}, {"openbnb"}} {
+	for _, ids := range [][]string{nil, {"google_hotels", "pricewin"}, {"pricewin"}, {"google_hotels"}, {"openbnb"}} {
 		a := args(ids...)
 		a["brands"], a["special_offers"] = []any{"Hilton"}, true
 		a["hotel_name"], a["area"] = " Name ", " Area "
@@ -119,7 +106,7 @@ func TestGHotelsAndPriceWinFilterScope(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantG := len(ids) != 1 || ids[0] == "ghotels"
+		wantG := len(ids) != 1 || ids[0] == "google_hotels"
 		wantP := len(ids) != 1 || ids[0] == "pricewin"
 		o := r.Options
 		if o.Brand != "ibis" || o.SpecialOffers != wantG || (len(o.Brands) > 0) != wantG ||

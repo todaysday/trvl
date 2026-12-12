@@ -22,7 +22,7 @@ func TestHotelDetailReferenceTypes(t *testing.T) {
 		{Source: "booking", URL: directBookingURL},
 		{Source: "agoda", ID: "123"},
 		{Source: "Booking.com", URL: directBookingURL, Kind: "property"},
-		{Source: "ghotels", ID: "opaque", Namespace: "ghotels"},
+		{Source: "google_hotels", ID: "ChYInb3Dn7D48odRGgovbS8wODBteGw4EAE", Namespace: googleEntityNS},
 		{Source: "openbnb", ID: "7", Namespace: "airbnb"},
 		{Source: "openbnb", URL: "https://www.airbnb.com/rooms/7"},
 		{Source: "pricewin", Namespace: "booking", URL: directBookingURL},
@@ -78,7 +78,6 @@ func TestFetchHotelDetailsSingleBridgeCall(t *testing.T) {
 		{Source: "openbnb", Namespace: "airbnb", ID: "123", URL: "https://www.airbnb.com/rooms/123"},
 		{Source: "pricewin", Namespace: "booking", URL: directBookingURL},
 		{Source: "pricewin", Namespace: "opentravel", ID: "123"},
-		{Source: "ghotels", Namespace: "ghotels", ID: "123"},
 		{Source: "hotelscombined", Namespace: "hotelscombined_hotel", ID: "321", URL: directCombinedURL},
 	} {
 		calls := 0
@@ -109,7 +108,6 @@ func TestFetchHotelDetailsConflictingID(t *testing.T) {
 		{models.SourceRef{Source: "openbnb", ID: "1"}, map[string]any{"listingId": "2"}},
 		{models.SourceRef{Source: "openbnb", URL: "https://www.airbnb.com/rooms/1"}, map[string]any{"listingId": "2"}},
 		{models.SourceRef{Source: "pricewin", Namespace: "opentravel", ID: "1"}, map[string]any{"property": map[string]any{"propertyId": "2"}}},
-		{models.SourceRef{Source: "ghotels", Namespace: "ghotels", ID: "1"}, map[string]any{"results": []any{map[string]any{"entity_key": "2"}}}},
 	} {
 		if err := checkHotelDetailIdentity(tc.ref, tc.result); err == nil {
 			t.Errorf("accepted conflicting %+v", tc.ref)

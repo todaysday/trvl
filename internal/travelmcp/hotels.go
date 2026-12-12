@@ -3,7 +3,6 @@ package travelmcp
 import (
 	"context"
 	"fmt"
-	"math"
 	"strings"
 	"time"
 
@@ -246,162 +245,6 @@ func mapOpenBNB(m map[string]any, req HotelRequest) (models.HotelResult, bool) {
 	return h, true
 }
 
-func searchGHotels(ctx context.Context, client *mcpbridge.Client, req HotelRequest) ([]models.HotelResult, error) {
-	args := map[string]any{"query": req.Location, "check_in": req.CheckIn, "check_out": req.CheckOut,
-		"adults": req.Adults, "children": len(req.ChildrenAges), "child_ages": req.ChildrenAges, "currency": req.Currency, "max_results": nil}
-	// Explicit null disables the Python wrapper's local result slice.
-	// Filtering, deduplication and final truncation belong to the caller.
-	// For one fixed stay, ascending nightly and total costs have the same
-	// ranking. Unsupported directions are sorted locally after discovery.
-	direction := strings.ToLower(strings.TrimSpace(req.SortOrder))
-	args["sort_by"] = "RELEVANCE"
-	switch strings.ToLower(strings.TrimSpace(req.Sort)) {
-	case "", "price", "cheapest", "nightly_price", "total_price":
-		if direction != "desc" {
-			args["sort_by"] = "LOWEST_PRICE"
-		}
-	case "rating":
-		if direction != "asc" {
-			args["sort_by"] = "HIGHEST_RATING"
-		}
-	case "review_count":
-		if direction != "asc" {
-			args["sort_by"] = "MOST_REVIEWED"
-		}
-	}
-	switch req.PropertyType {
-	case "apartment", "vacation_rental", "villa", "entire_apartment":
-		args["property_type"] = "VACATION_RENTALS"
-	}
-	if req.Stars > 0 {
-		var stars []int
-		for i := req.Stars; i <= 5; i++ {
-			stars = append(stars, i)
-		}
-		args["hotel_class"] = stars
-	}
-	if len(req.Brands) != 0 {
-		args["brands"] = req.Brands
-	}
-	if req.SpecialOffers {
-		args["special_offers"] = true
-	}
-	if req.EcoCertified {
-		args["eco_certified"] = true
-	}
-	if req.RefundableRequired {
-		args["free_cancellation"] = true
-	}
-	if req.MinPrice > 0 {
-		args["price_min"] = int(req.MinPrice)
-	}
-	if req.MaxPrice > 0 {
-		args["price_max"] = int(math.Ceil(req.MaxPrice))
-	}
-	if codes := sources.AmenityValues("ghotels", req.Amenities); len(codes) > 0 {
-		args["amenities"] = codes
-	}
-	// The public scale is 0–10. Never round a provider floor up and lose valid results.
-	for _, floor := range []float64{4.5, 4, 3.5} {
-		if req.MinRating >= 2*floor {
-			args["min_guest_rating"] = floor
-			break
-		}
-	}
-	r, err := client.Call(ctx, "search_hotels", args)
-	if err != nil {
-		return nil, err
-	}
-	m, err := payload(r)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := requireArray(m, "results")
-	if err != nil {
-		return nil, err
-	}
-	var hotels []models.HotelResult
-	for _, row := range rows {
-		if h, ok := mapGHotel(object(row), req); ok {
-			hotels = append(hotels, h)
-		}
-	}
-	return hotels, checkArrayParse(len(rows), len(hotels))
-}
-
-func mapGHotel(m map[string]any, req HotelRequest) (models.HotelResult, bool) {
-	name, id := text(m, "name"), text(m, "entity_key")
-	if name == "" {
-		return models.HotelResult{}, false
-	}
-	refs := []models.SourceRef{sourceRef("ghotels", "ghotels", id, "")}
-	if gid := text(m, "google_hotel_id"); gid != "" {
-		refs = append(refs, sourceRef("ghotels", "google_hotel_id", gid, ""))
-	}
-	if kgmid := text(m, "kgmid"); kgmid != "" {
-		refs = append(refs, sourceRef("ghotels", "google_kgmid", kgmid, ""))
-	}
-	if fid := text(m, "fid"); fid != "" {
-		refs = append(refs, sourceRef("ghotels", "google_fid", fid, ""))
-	}
-	price, rating := object(m["price"]), object(m["rating"])
-	q := quote("ghotels", "", id, "", number(price["amount"]), text(price, "currency"), "lead_in")
-	datedQuote(&q, req)
-	q.SourceRefs = refs
-	q.CheckIn, q.CheckOut = text(price, "check_in"), text(price, "check_out")
-	// PriceSnapshot.amount has no unit guarantee. Only provider room rates
-	// in ghotels' detail parser explicitly represent a price per night.
-	if q.Price > 0 {
-		q.Warnings = append(q.Warnings, "ghotels_display_price_unit_unverified")
-	}
-	h := models.HotelResult{Name: name, HotelID: id, SourceRefs: refs, Sources: []models.PriceSource{q}, Price: q.Price, Currency: q.Currency,
-		PriceBasis: q.PriceBasis, PriceConfidence: q.PriceConfidence, HeadlineProvider: "ghotels", Lat: number(m["latitude"]), Lon: number(m["longitude"]),
-		Stars: int(number(m["star_class"])), Rating: number(rating["score"]), RatingScale: 5, ReviewCount: int(number(rating["review_count"])),
-		Description: text(m, "description"), Address: text(m, "address"), Amenities: stringsList(m["amenities"])}
-	images := stringsList(m["image_urls"])
-	if len(images) > 0 {
-		h.ImageURL = images[0]
-	}
-	h.SourceDetails = []models.HotelSourceDetails{facts("ghotels", m, h.Rating, 5, h.ReviewCount, images, h.Amenities)}
-	for _, roomValue := range array(m["rooms"]) {
-		room := object(roomValue)
-		for _, rateValue := range array(room["rates"]) {
-			rate := object(rateValue)
-			p := quote("ghotels", text(rate, "provider"), id, link(rate["booking_url"]), number(rate["price"]), text(rate, "currency"), "room_nightly")
-			datedQuote(&p, req)
-			completeHotelOffer(&p, "per_room", p.Price, 0)
-			p.SourceRefs = refs
-			p.Warnings = []string{"provider_minimum_rate_room_type_unknown"}
-			cancel := object(rate["cancellation"])
-			p.CancellationPolicy = text(cancel, "description")
-			switch text(cancel, "kind") {
-			case "free", "free_until":
-				p.Refundable = ptr(true)
-			case "non_refundable":
-				p.Refundable = ptr(false)
-			}
-			if text(cancel, "free_until") != "" {
-				p.CancellationPolicy = strings.TrimSpace(p.CancellationPolicy + "; free until " + text(cancel, "free_until"))
-			}
-			// These parser fields default to false, so only a positive signal is evidence.
-			if b := boolean(rate["includes_taxes_and_fees"]); b != nil && *b {
-				p.TaxesFeesIncluded = ptr(true)
-			}
-			if b := boolean(rate["breakfast_included"]); b != nil && *b {
-				p.Board = "breakfast"
-			}
-			h.Sources = append(h.Sources, p)
-			// ghotels synthesizes "Standard Room". Keep the actual offer without
-			// claiming that synthetic room is a verified room category.
-			h.RoomTypes = append(h.RoomTypes, models.Room{Name: "", Source: "ghotels", Provider: p.Seller, ProviderURL: p.BookingURL,
-				Price: p.Price, NightlyPrice: p.NightlyPrice, TotalPrice: p.TotalPrice, PriceScope: p.PriceScope, PriceDerived: p.PriceDerived, Currency: p.Currency, PriceBasis: p.PriceBasis, PriceConfidence: "unverified",
-				Refundable: p.Refundable, CancellationPolicy: p.CancellationPolicy, Board: p.Board, TaxesFeesIncluded: p.TaxesFeesIncluded,
-				SourceRefs: refs, Description: "Provider minimum offer; room type was not supplied"})
-		}
-	}
-	return h, true
-}
-
 func EnrichHotel(ctx context.Context, source string, h models.HotelResult, req HotelRequest) (models.HotelResult, error) {
 	if req.Adults < 1 {
 		req.Adults = 2
@@ -451,22 +294,6 @@ func EnrichHotel(ctx context.Context, source string, h models.HotelResult, req H
 	}
 	if err != nil {
 		return h, err
-	}
-	if source == "ghotels" {
-		rows, err := requireArray(m, "results")
-		if err != nil || len(rows) == 0 {
-			return h, models.ErrParseFailed
-		}
-		detail, ok := mapGHotel(object(rows[0]), req)
-		if !ok {
-			return h, models.ErrParseFailed
-		}
-		merged := models.MergeHotelResults([]models.HotelResult{h, detail})
-		if len(merged) == 1 {
-			h = merged[0]
-		} else {
-			return h, fmt.Errorf("ghotels detail returned a different property identity")
-		}
 	}
 	retainDetailEnvelope(&h, source, m)
 	models.FinalizeHotelResultPriceTrust(&h, "", time.Now(), nil)

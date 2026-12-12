@@ -24,7 +24,7 @@ func TestAmenityValuesStayProviderScoped(t *testing.T) {
 	request := []string{"free Wi-Fi", "wifi", "A/C", "family", "kitchen", "kitchenette", "work desk", "swimming pool", "pool", "unknown"}
 	for provider, want := range map[string][]string{
 		"openbnb":        {"wifi", "air_conditioning", "kitchen", "dedicated_workspace", "pool"},
-		"ghotels":        {"WIFI", "AIR_CONDITIONED", "POOL"},
+		"google_hotels":  {"WIFI", "AIR_CONDITIONED", "POOL"},
 		"pricewin":       {"family", "kitchen", "pool"},
 		"hotelscombined": {"wifi", "ac", "kitchenette", "pool"},
 		"unknown":        nil,
@@ -39,7 +39,7 @@ func TestAmenityValuesStayProviderScoped(t *testing.T) {
 }
 
 func TestListAmenitiesMatchesSearchCodes(t *testing.T) {
-	for _, provider := range []string{"openbnb", "ghotels", "pricewin", "hotelscombined"} {
+	for _, provider := range []string{"openbnb", "google_hotels", "pricewin", "hotelscombined"} {
 		names := ListAmenities(provider)
 		if len(names) == 0 || !slices.IsSorted(names) {
 			t.Fatalf("%s: missing or unsorted amenities %q", provider, names)

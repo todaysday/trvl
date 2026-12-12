@@ -40,7 +40,7 @@ func TestCollectSearchSellersHotelInventory(t *testing.T) {
 		[]models.PriceSource{{Provider: "google_hotels", Seller: "  direct partner "}},
 	}
 	want := map[string][]string{
-		"booking": {"Booking.com"}, "ghotels": {"Agoda"},
+		"booking":        {"Booking.com"}, // The old Google alias shares native sellers.
 		"google_hotels":  {"Agoda", "Direct Partner", "Hotels.com"},
 		"hotelscombined": {"Agoda.com", "Booking.com"},
 		"openbnb":        {"Airbnb"}, "pricewin": {"Booking.com", "OpenTravel", "Traveloka"},

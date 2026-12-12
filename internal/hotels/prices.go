@@ -193,12 +193,14 @@ func tryPriceFallback(ctx context.Context, opts HotelPriceOpts) (*models.HotelPr
 
 	var google googleOutcome
 	if opts.Location != "" {
+		adults := opts.Guests
+		if adults <= 0 {
+			adults = 2
+		}
 		searchOpts := HotelSearchOptions{
-			CheckIn:  opts.CheckIn,
-			CheckOut: opts.CheckOut,
-			Guests:   2,
-			Currency: opts.Currency,
-			MaxPages: 1,
+			CheckIn: opts.CheckIn, CheckOut: opts.CheckOut, Currency: opts.Currency,
+			Guests: adults + len(opts.ChildrenAges), ChildrenAges: opts.ChildrenAges,
+			Rooms: 1, MaxPages: 1,
 		}
 
 		candidates := buildLocationCandidates(opts.Location)

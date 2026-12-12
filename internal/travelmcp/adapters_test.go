@@ -64,26 +64,6 @@ func TestOpenBNBPreservesPartialStayAndUnknownTaxes(t *testing.T) {
 	}
 }
 
-func TestGHotelsErrorAndSyntheticRoom(t *testing.T) {
-	req := hotelRequest()
-	row := map[string]any{"name": "Example Hotel", "entity_key": "opaque-token", "google_hotel_id": "42", "price": map[string]any{"amount": 50, "currency": "USD", "check_in": req.CheckIn, "check_out": req.CheckOut},
-		"rooms": []any{map[string]any{"name": "Standard Room", "rates": []any{map[string]any{"provider": "Agoda", "price": 50, "currency": "USD", "breakfast_included": false, "includes_taxes_and_fees": false, "cancellation": map[string]any{"kind": "unknown"}}}}}}
-	h, ok := mapGHotel(row, req)
-	if !ok || len(h.RoomTypes) != 1 {
-		t.Fatal("missing rates")
-	}
-	if h.RoomTypes[0].Name != "" || h.RoomTypes[0].TaxesFeesIncluded != nil || h.RoomTypes[0].Refundable != nil || h.RoomTypes[0].PriceConfidence == "verified" {
-		t.Fatalf("synthetic details promoted to facts: %#v", h.RoomTypes[0])
-	}
-	fixtureSource(t, "ghotels", map[string]func(map[string]any) any{"search_hotels": func(map[string]any) any {
-		return map[string]any{"ok": false, "error": map[string]any{"message": "blocked"}}
-	}})
-	_, status := SearchHotels(context.Background(), "ghotels", req)
-	if status.Status != models.StatusFailed {
-		t.Fatalf("error envelope misclassified: %#v", status)
-	}
-}
-
 func TestPriceWinPollingPaginationAndSellers(t *testing.T) {
 	var polls int
 	row := func(name string) map[string]any {
@@ -201,7 +181,7 @@ func TestNoConnectionWhenOccupancyUnsupported(t *testing.T) {
 	t.Setenv("TRVL_MCP_CONFIG", "")
 	r := hotelRequest()
 	r.Rooms = 2
-	_, s := SearchHotels(context.Background(), "ghotels", r)
+	_, s := SearchHotels(context.Background(), "openbnb", r)
 	if s.Status != models.StatusSkipped || !strings.Contains(s.Error, "multiple rooms") {
 		t.Fatalf("wrong occupancy accepted: %#v", s)
 	}

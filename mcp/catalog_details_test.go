@@ -14,13 +14,12 @@ func TestCatalogDetailsDistinguishDirectReadsFromSnapshots(t *testing.T) {
 		category, source, lookup, data string
 	}{
 		{"hotels", "openbnb", "property", "dated_quote"},
-		{"hotels", "ghotels", "property", "seller_rates"},
 		{"hotels", "wunderflats", "property", "property"},
 		{"hotels", "agoda", "property", "photos"},
 		{"hotels", "trivago", "snapshot_only", ""},
 		{"flights", "pricewin", "snapshot_only", ""},
 		{"ground", "transitous", "trip", "schedule"},
-		{"ground", "12go", "snapshot_only", ""},
+		{"ground", "12go", "fare_recheck", "class_fares"},
 		{"cars", "skyscanner", "snapshot_only", ""},
 	} {
 		rows := travelCatalog(t, s, "providers_list", map[string]any{"category": tc.category, "provider": tc.source}).Sources

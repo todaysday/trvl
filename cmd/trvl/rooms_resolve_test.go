@@ -92,3 +92,14 @@ func TestResolveRoomAvailability_ProviderColonIDIsNotGoogle(t *testing.T) {
 		t.Errorf("room fetch ran with HotelID %q, want no fetch", (*fetched).HotelID)
 	}
 }
+
+func TestResolveRoomAvailabilityCarriesWholeParty(t *testing.T) {
+	fetched := stubRoomsLookup(t, models.HotelResult{Name: "Test", HotelID: "/g/test"})
+	for _, q := range []string{"/g/test", "Test Hotel"} {
+		*fetched = nil
+		_, err := resolveRoomAvailabilityForParty(context.Background(), q, "2099-05-01", "2099-05-04", "EUR", "Vienna", 3, []int{0, 7}, 2)
+		if err != nil || *fetched == nil || (*fetched).Guests != 5 || (*fetched).Rooms != 2 || len((*fetched).ChildrenAges) != 2 || (*fetched).ChildrenAges[1] != 7 {
+			t.Fatalf("room party for %q = %+v, err %v", q, *fetched, err)
+		}
+	}
+}

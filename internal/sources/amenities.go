@@ -109,7 +109,7 @@ var amenityCodes = map[string]map[string]string{
 		"resident_lounge": "propertyAmenities:8", "gym": "propertyAmenities:2", "pool": "propertyAmenities:63",
 		"coworking_space": "propertyAmenities:28", "pet_friendly": "rules:12",
 	},
-	"ghotels": {
+	"google_hotels": {
 		"parking": "PARKING", "indoor_pool": "INDOOR_POOL", "outdoor_pool": "OUTDOOR_POOL", "pool": "POOL",
 		"gym": "GYM", "restaurant": "RESTAURANT", "breakfast": "BREAKFAST", "spa": "SPA", "beach_access": "BEACH_ACCESS",
 		"kid_friendly": "KID_FRIENDLY", "bar": "BAR", "pet_friendly": "PET_FRIENDLY", "room_service": "ROOM_SERVICE",

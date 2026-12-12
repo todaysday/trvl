@@ -96,9 +96,10 @@ func (s *PriceSource) completeHotelPrice(in, out string) {
 		in, out = "", ""
 	}
 	if s.NightlyPrice == 0 && s.TotalPrice == 0 {
-		// Google's search headline and Flatio's non-monthly listing quote
-		// a night. A generic lead-in from another adapter has no known unit.
-		if (s.PriceBasis == "" || s.PriceBasis == PriceBasisLeadIn) && (s.Provider == "google_hotels" || s.Provider == "flatio") {
+		// Google HTML headlines and non-monthly Flatio listings quote a
+		// night. The Google RPC explicitly flags an unknown display unit.
+		implicitNight := (s.Provider == "google_hotels" || s.Provider == "flatio") && !slices.Contains(s.Warnings, PriceWarningUnknownHotelUnit)
+		if (s.PriceBasis == "" || s.PriceBasis == PriceBasisLeadIn) && implicitNight {
 			s.NightlyPrice = s.Price
 		} else {
 			s.NightlyPrice, s.TotalPrice = NormalizeHotelPrice(s.Price, s.PriceBasis, "", "")

@@ -23,7 +23,7 @@ func selectedHotelAuxTasks(tasks []hotelAuxTask, selected []string) []hotelAuxTa
 
 func bridgeHotelTasks(location string, opts HotelSearchOptions) []hotelAuxTask {
 	var tasks []hotelAuxTask
-	for _, id := range []string{"openbnb", "pricewin", "ghotels", "hotelscombined"} {
+	for _, id := range []string{"openbnb", "pricewin", "hotelscombined"} {
 		if !sources.Allows(opts.Sources, id) || (len(opts.Sources) == 0 && (!travelmcp.Enabled(id))) {
 			continue
 		}
@@ -79,7 +79,7 @@ func NativeHotelID(h models.HotelResult) string {
 		return h.HotelID
 	}
 	for _, ref := range h.SourceRefs {
-		if ref.Source == "google_hotels" && ref.ID != "" {
+		if ref.Source == "google_hotels" && (ref.Namespace == "" || ref.Namespace == "google_hotel_id") && models.IsGoogleHotelID(ref.ID) {
 			return ref.ID
 		}
 	}
@@ -112,8 +112,7 @@ func bridgeHotelRequest(location string, opts HotelSearchOptions) travelmcp.Hote
 		DateFlexibilityDays: opts.DateFlexibilityDays, DiscoverPartialStays: opts.DiscoverPartialStays,
 		MinPartialNights: opts.MinPartialNights, MaxPartialSearches: opts.MaxPartialSearches,
 		Cursor: opts.Cursor, TargetResults: opts.TargetResults, SortOrder: opts.SortOrder,
-		RoomType: opts.RoomType, EcoCertified: opts.EcoCertified,
-		Brands: append([]string(nil), opts.Brands...), SpecialOffers: opts.SpecialOffers,
+		RoomType:  opts.RoomType,
 		Superhost: opts.Superhost, InstantBook: opts.InstantBook,
 		Location: location, CheckIn: opts.CheckIn, CheckOut: opts.CheckOut,
 		HotelName: opts.HotelName, Area: opts.Area,
@@ -150,7 +149,7 @@ func enrichBridgeHotelResults(ctx context.Context, rows []models.HotelResult, lo
 			seen := map[string]bool{}
 			for _, ref := range rows[i].SourceRefs {
 				id := ref.Source
-				if seen[id] || (id != "openbnb" && id != "ghotels" && id != "pricewin" && id != "hotelscombined") || !sources.Allows(opts.Sources, id) {
+				if seen[id] || (id != "openbnb" && id != "pricewin" && id != "hotelscombined") || !sources.Allows(opts.Sources, id) {
 					continue
 				}
 				seen[id] = true

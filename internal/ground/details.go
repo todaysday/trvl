@@ -12,6 +12,7 @@ import (
 
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/sources"
+	"github.com/MikkoParkkola/trvl/internal/travelmcp"
 )
 
 // DetailSupported describes a verified read-only endpoint, not an assumed
@@ -22,6 +23,8 @@ func DetailSupported(ref models.SourceRef) bool {
 		return false
 	}
 	switch ref.Source {
+	case "12go":
+		return travelmcp.TwelveGoDetailSupported(ref)
 	case "transitous":
 		return ref.Namespace == "motis_trip" && ref.Kind == "trip"
 	case "swiss_transport":
@@ -34,7 +37,8 @@ func DetailSupported(ref models.SourceRef) bool {
 	return false
 }
 
-// TripDetails follows one original reference without searching the route again.
+// TripDetails follows a direct reference or rechecks the original 12Go
+// query with exact trip, timestamps and fare identity. No substitute is used.
 // Verification flags describe only the data actually returned by that source;
 // timetable/occupancy information is never treated as a ticket or seat quote.
 func TripDetails(ctx context.Context, ref models.SourceRef) (map[string]any, error) {
@@ -47,6 +51,8 @@ func TripDetails(ctx context.Context, ref models.SourceRef) (map[string]any, err
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	switch ref.Source {
+	case "12go":
+		return travelmcp.TwelveGoDetails(ctx, ref)
 	case "swiss_transport":
 		return swissTransportTripDetails(ctx, ref)
 	case "regiojet":

@@ -10,6 +10,7 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/ground"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/sources"
+	"github.com/MikkoParkkola/trvl/internal/travelmcp"
 )
 
 var groundTripDetails = ground.TripDetails
@@ -47,6 +48,7 @@ func transportDetails(ctx context.Context, category sources.Category, refs []mod
 	scheduleChecked, fareChecked, availabilityChecked, conditionsChecked := 0, 0, 0, 0
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
+	ctx = travelmcp.WithTwelveGoRechecks(ctx)
 	for _, ref := range targets {
 		row := map[string]any{"source_ref": ref, "status": "error"}
 		lookupCtx, lookupCancel := context.WithTimeout(ctx, 15*time.Second)

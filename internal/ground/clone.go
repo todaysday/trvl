@@ -21,6 +21,12 @@ func cloneGroundSearchResult(shared *models.GroundSearchResult) *models.GroundSe
 		return nil
 	}
 	cp := *shared
+	if shared.BudgetUnverified != nil {
+		cp.BudgetUnverified = make([]models.GroundRoute, len(shared.BudgetUnverified))
+		for i, route := range shared.BudgetUnverified {
+			cp.BudgetUnverified[i] = route.Clone()
+		}
+	}
 	cp.AlternativeDates = slices.Clone(shared.AlternativeDates)
 	if shared.Routes != nil {
 		cp.Routes = make([]models.GroundRoute, len(shared.Routes))

@@ -20,6 +20,10 @@ func sourceDetailCapabilities(category sources.Category, id string) detailCapabi
 	c := detailCapabilities{Lookup: "snapshot_only"}
 	if category == sources.Ground {
 		switch id {
+		case "12go":
+			c.Lookup = "fare_recheck"
+			c.Data = []string{"class_fares", "schedule", "seat_availability"}
+			c.Limitations = []string{"Replays the original dated query once and requires an exact trip ID, option key and times. No substitute. A raw amount may have unverified units. Old ID-only references remain snapshots."}
 		case "transitous":
 			c.Lookup = "trip"
 			c.Data = []string{"realtime", "schedule", "stops"}
@@ -42,10 +46,7 @@ func sourceDetailCapabilities(category sources.Category, id string) detailCapabi
 	switch id {
 	case "google_hotels":
 		c.Data = []string{"property", "reviews", "seller_rates"}
-		c.Limitations = []string{"Partner rates support one room; a seller minimum may not identify a room category."}
-	case "ghotels":
-		c.Data = []string{"property", "seller_rates"}
-		c.Limitations = []string{"Provider minimum rates do not establish the room type or a final checkout total."}
+		c.Limitations = []string{"Google filters and partner rates support one room; a seller minimum may not identify a room category."}
 	case "openbnb":
 		c.Data = []string{"amenities", "dated_quote", "photos", "property", "reviews"}
 		c.Limitations = []string{"Children are sent as a count. Reviews are paginated; use hotel_reviews for further pages."}
@@ -98,7 +99,7 @@ func detailCapabilitiesSchema() map[string]any {
 	return map[string]any{
 		"type": "object", "required": []string{"lookup"},
 		"properties": map[string]any{
-			"lookup":      schemaStringDesc("property for a direct listing lookup, trip for a direct transport lookup, snapshot_only when only a cached search result can be opened."),
+			"lookup":      schemaStringDesc("property for a direct listing lookup, trip for a direct transport lookup, fare_recheck for an exact option in the original query, snapshot_only when only a cached search result can be opened."),
 			"data":        schemaStringArrayDesc("Kinds of data the implemented lookup can read when supplied by the source; not a promise that an individual quote was verified."),
 			"limitations": schemaStringArrayDesc("Source-specific restrictions on these reads."),
 		},

@@ -39,31 +39,25 @@ var ErrNoNameMatch = errors.New("no hotel matched the requested name")
 // The provider statuses come back with the matches and with a name miss, so a
 // caller can tell a complete "not found" from one where providers failed.
 func SearchHotelsByName(ctx context.Context, name, location, checkIn, checkOut, currency string) ([]models.HotelResult, []models.ProviderStatus, error) {
-	if name == "" {
+	return SearchHotelsByNameForStay(ctx, name, location, HotelSearchOptions{
+		CheckIn: checkIn, CheckOut: checkOut, Currency: currency, Guests: 2,
+	})
+}
+
+// SearchHotelsByNameForStay preserves party size and source scope on a
+// follow-up comparison. One page limits load for each candidate channel.
+func SearchHotelsByNameForStay(ctx context.Context, name, location string, opts HotelSearchOptions) ([]models.HotelResult, []models.ProviderStatus, error) {
+	if strings.TrimSpace(name) == "" {
 		return nil, nil, fmt.Errorf("hotel name is required")
 	}
-	if checkIn == "" || checkOut == "" {
+	if opts.CheckIn == "" || opts.CheckOut == "" {
 		return nil, nil, fmt.Errorf("check-in and check-out dates are required")
 	}
-	if currency == "" {
-		currency = "USD"
+	if opts.Currency == "" {
+		opts.Currency = "USD"
 	}
-
-	// Build the search query: use "name, location" so providers treat the name
-	// as a disambiguation hint while the location anchors geocoding. If the
-	// name already contains the location (case-insensitive), skip appending.
+	opts.MaxPages = 1
 	query := buildNameQuery(name, location)
-
-	opts := HotelSearchOptions{
-		CheckIn:  checkIn,
-		CheckOut: checkOut,
-		Guests:   2,
-		Currency: currency,
-		// Single page is enough — we only need enough results to find the named
-		// property, and using MaxPages=1 avoids unnecessary rate-limit pressure.
-		MaxPages: 1,
-	}
-
 	// One dispatch per provider. A city-scoped adapter should never be
 	// asked to geocode the name, then be called again with the same city.
 	area := strings.TrimSpace(location)

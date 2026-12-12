@@ -12,7 +12,6 @@ import (
 func TestHotelDetailsChildAgesOnWire(t *testing.T) {
 	for _, endpoint := range []struct{ source, tool, key string }{
 		{"pricewin", "get_ota_hotel_detail", "childAges"},
-		{"ghotels", "get_hotel_details", "child_ages"},
 	} {
 		for _, party := range []struct {
 			name string
@@ -35,9 +34,6 @@ func TestHotelDetailsChildAgesOnWire(t *testing.T) {
 						} else if !reflect.DeepEqual(got, party.want) {
 							t.Errorf("%s = %v, want %v", endpoint.key, got, party.want)
 						}
-						if endpoint.source == "ghotels" && args["children"] != float64(len(party.want)) {
-							t.Errorf("children = %v, want %d", args["children"], len(party.want))
-						}
 						return map[string]any{"ok": true}
 					},
 				})
@@ -45,8 +41,6 @@ func TestHotelDetailsChildAgesOnWire(t *testing.T) {
 				if endpoint.source == "pricewin" {
 					params["namespace"] = "booking"
 					params["url"] = "https://booking.com/hotel/ph/example.html"
-				} else {
-					params["id"] = "ghotels-entity"
 				}
 				if _, err := Details(context.Background(), endpoint.source, "rooms", params); err != nil {
 					t.Fatal(err)

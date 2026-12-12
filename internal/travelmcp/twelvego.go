@@ -139,19 +139,18 @@ func (c twelveGoClient) search(ctx context.Context, req GroundRequest) ([]models
 		return nil, err
 	}
 	values := url.Values{"fromId": {from.ID}, "toId": {to.ID}, "date": {req.Date}, "people": {fmt.Sprint(req.Adults)}}
-	var response struct {
-		Trips []twelveGoTrip `json:"trips"`
-	}
-	if err = c.get(ctx, "/api/nuxt/en/tripsV2/search", values, &response); err != nil {
+	trips, err := c.trips(ctx, values)
+	if err != nil {
 		return nil, err
 	}
-	if response.Trips == nil {
-		return nil, errors.New("12go response missing trips")
-	}
 	link := "https://12go.asia/en/travel/" + from.Slug + "/" + to.Slug + "?" + url.Values{"date": {req.Date}, "people": {fmt.Sprint(req.Adults)}}.Encode()
-	return mapTwelveGo(response.Trips, req, link), nil
+	return mapTwelveGoWithQuery(trips, req, link, values), nil
 }
 func mapTwelveGo(trips []twelveGoTrip, req GroundRequest, link string) []models.GroundRoute {
+	return mapTwelveGoWithQuery(trips, req, link, nil)
+}
+
+func mapTwelveGoWithQuery(trips []twelveGoTrip, req GroundRequest, link string, query url.Values) []models.GroundRoute {
 	var routes []models.GroundRoute
 	for _, t := range trips {
 		mode := groundMode(distinctModes(t.Modes))
@@ -190,18 +189,20 @@ func mapTwelveGo(trips []twelveGoTrip, req GroundRequest, link string) []models.
 			}
 			dep := twelveGoGroundStop(t.From, req.From, o.Departure)
 			arr := twelveGoGroundStop(t.To, req.To, o.Arrival)
-			ref := models.SourceRef{Source: "12go", ID: t.ID, URL: link}
+			ref := twelveGoFareRef(t.ID, o, link, query)
+			basis, cabin, warnings := twelveGoFareTerms(o)
 			price := models.PriceSource{
 				Provider: "12go", Seller: operator, Passengers: ptr(max(1, req.Adults)), RateID: o.Key,
 				GroundLegs: legs, Price: o.Price.Value, Currency: o.Price.Currency, Provenance: models.PriceLive,
-				PriceBasis: "unverified", PriceConfidence: "unverified", BookingURL: link,
+				PriceBasis: basis, Cabin: cabin, PriceConfidence: "unverified", BookingURL: link,
 				Class: o.Class.Name, SeatsLeft: o.Seats, SourceRefs: []models.SourceRef{ref},
 				RetrievedAt: time.Now().UTC(), Freshness: models.FreshnessLive,
-				Warnings: []string{"Price basis and final booking terms require confirmation on 12Go.", "provider_summary_without_segments"},
+				Warnings: append(warnings, "provider_summary_without_segments"),
 			}
 			key := [2]string{dep.Time, arr.Time}
 			if at, ok := times[key]; ok {
 				routes[at].Sources = append(routes[at].Sources, price)
+				routes[at].SourceRefs = models.MergeSourceRefs(routes[at].SourceRefs, price.SourceRefs)
 				// The seat count is specific to each fare.
 				routes[at].SeatsLeft = nil
 				continue

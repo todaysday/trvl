@@ -101,25 +101,6 @@ func TestOpenBNBPageBudgetSortAndPricing(t *testing.T) {
 	}
 }
 
-func TestGHotelsRanksBeforeLimitAndPreservesRateUnits(t *testing.T) {
-	req := hotelRequest()
-	req.Sort, req.Limit, req.MinPrice, req.MaxPrice = "rating", 1, 10.5, 50.5
-	fixtureSource(t, "ghotels", map[string]func(map[string]any) any{"search_hotels": func(args map[string]any) any {
-		if cap, ok := args["max_results"]; !ok || cap != nil || args["sort_by"] != "HIGHEST_RATING" || args["currency"] != "USD" || args["price_min"] != float64(10) || args["price_max"] != float64(51) {
-			t.Errorf("wire args: %+v", args)
-		}
-		return map[string]any{"results": []any{map[string]any{"name": "Hotel", "price": map[string]any{"amount": 45, "currency": "USD"}, "rooms": []any{map[string]any{"rates": []any{map[string]any{"provider": "Agoda", "price": 50, "currency": "USD"}}}}}}}
-	}})
-	rows, st := SearchHotels(context.Background(), "ghotels", req)
-	if len(rows) != 1 || st.Status != models.StatusOK || len(rows[0].Sources) != 2 {
-		t.Fatalf("bad search: %+v %v", st, rows)
-	}
-	lead, rate := rows[0].Sources[0], rows[0].Sources[1]
-	if lead.NightlyPrice != 0 || lead.TotalPrice != 0 || rate.PriceScope != "per_room" || rate.NightlyPrice != 50 || rate.TotalPrice != 200 || rate.PriceDerived != "total_price" {
-		t.Fatalf("rates: %+v %+v", lead, rate)
-	}
-}
-
 func TestGo2TripDoesNotInventUSDFares(t *testing.T) {
 	fixtureSource(t, "go2trip", map[string]func(map[string]any) any{"search_flights": func(args map[string]any) any {
 		if _, ok := args["currency"]; ok || args["market"] != "uk" {

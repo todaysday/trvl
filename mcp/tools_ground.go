@@ -34,8 +34,17 @@ func searchGroundTool() ToolDef {
 				"date":                    {Type: "string", Description: "Departure date (YYYY-MM-DD)"},
 				"currency":                {Type: "string", Description: "Price currency (default: EUR)"},
 				"type":                    {Type: "string", Description: "Transport mode, e.g. bus, train, ferry or mixed. Omit for all modes."},
-				"sort":                    {Type: "string", Description: "Order each direction before the display limit. price (cheapest) ranks comparable fares first, duration (fastest) ranks faster services first, departure and arrival use local times. Omit for live fares first with coverage across modes."},
-				"max_price":               {Type: "number", Description: "Maximum per-person price in the requested currency. Unknown units cannot satisfy a budget. Zero means no limit."},
+				"sort":                    {Type: "string", Description: "Order each direction before the display limit. price (cheapest) ranks comparable fares first, duration (fastest) ranks faster services first, departure and arrival sort known instants first, then unresolved local clocks. total_cost sorts party fares plus known transfer_costs, with incomplete totals last. Omit for live fares first with coverage across modes."},
+				"max_price":               {Type: "number", Description: "Maximum per-person fare excluding transfers. Unknown units or currency conversion appear in budget_unverified, outside the matches. Zero means no limit."},
+				"fare_class":              {Type: "string", Description: "Exact carrier fare class label, case insensitive, e.g. CABIN FOR 2. This alone does not establish exclusive use."},
+				"private_cabin_for_two":   {Type: "boolean", Description: "Require an explicitly private two-person cabin for adults=2. Generic cabin labels or two spare seats are insufficient."},
+				"depart_after":            {Type: "string", Description: "Inclusive departure station clock HH:MM. With depart_before, windows may wrap midnight."},
+				"depart_before":           {Type: "string", Description: "Inclusive latest local departure HH:MM."},
+				"arrive_after":            {Type: "string", Description: "Inclusive arrival station clock HH:MM. With arrive_before, windows may wrap midnight."},
+				"arrive_before":           {Type: "string", Description: "Inclusive latest local arrival HH:MM, including next-day arrivals."},
+				"from_timezone":           {Type: "string", Description: "Origin IANA zone, e.g. Asia/Manila. Applied to origin departure and return arrival."},
+				"to_timezone":             {Type: "string", Description: "Destination IANA zone. Applied to arrival and return departure."},
+				"transfer_costs":          {Type: "object", Description: "Known combined access and onward transfer costs for the whole group, per direction in the search currency, keyed by route provider. Example {\"12go\":12,\"inbound:12go\":15}. Explicit zero means no cost. Omitted costs remain unknown."},
 				"provider":                {Type: "string", Description: "Comma-separated acquisition sources. Each provider must be in the sources selection when supplied. Accepted names include " + strings.Join(ground.ValidProviderNames(), ", ")},
 				"allow_browser_fallbacks": {Type: "boolean", Description: "Allow browser/curl/cookie-assisted provider fallbacks (default: false)"},
 			},
@@ -55,11 +64,13 @@ func groundSearchOutputSchema() interface{} {
 	return map[string]interface{}{
 		"type": "object",
 		"properties": map[string]interface{}{
-			"success":        schemaBool(),
-			"count":          schemaIntDesc("Routes returned in this response (the tool shows up to 20 per direction, fewer when the result would pass 50 KB)."),
-			"total_count":    schemaIntDesc("Routes found before the cap; narrow with type, provider or max_price to see the rest."),
-			"routes":         groundRoutesOutputSchema(),
-			"hidden_by_type": schemaObject(),
+			"success":                 schemaBool(),
+			"count":                   schemaIntDesc("Routes returned in this response (the tool shows up to 20 per direction, fewer when the result would pass 50 KB)."),
+			"total_count":             schemaIntDesc("Routes found before the cap; narrow with type, provider or max_price to see the rest."),
+			"routes":                  groundRoutesOutputSchema(),
+			"budget_unverified":       groundRoutesOutputSchema(),
+			"budget_unverified_count": schemaIntDesc("Quoted routes with uncertain units or exchange rate. Outside matched route counts and ranked offers."),
+			"hidden_by_type":          schemaObject(),
 			"alternative_dates": schemaArrayDesc("Calendar minima on other dates. Excluded from routes and counts.", map[string]any{
 				"type": "object", "properties": map[string]any{
 					"provider": schemaString(), "date": schemaString(), "direction": schemaString(), "price": schemaNum(), "currency": schemaString(), "booking_url": schemaString(),
@@ -95,20 +106,26 @@ func groundRoutesOutputSchema() interface{} {
 	return schemaArray(map[string]interface{}{
 		"type": "object",
 		"properties": map[string]interface{}{
-			"provider":         schemaString(),
-			"type":             schemaString(),
-			"direction":        schemaString(),
-			"price":            schemaNum(),
-			"price_max":        schemaNum(),
-			"currency":         schemaString(),
-			"price_provenance": groundPriceProvenanceSchema(),
-			"fare_date":        schemaStringDesc("Calendar minimum for this day. A timetable does not confirm a fare for a specific departure."),
+			"provider":            schemaString(),
+			"type":                schemaString(),
+			"direction":           schemaString(),
+			"price":               schemaNum(),
+			"price_max":           schemaNum(),
+			"currency":            schemaString(),
+			"price_provenance":    groundPriceProvenanceSchema(),
+			"arrival_day_offset":  schemaIntDesc("Nonzero difference between local arrival and departure calendar dates."),
+			"timezone_unresolved": schemaBoolDesc("At least one local timestamp lacks a usable zone. Unresolved times sort separately."),
+			"route_cost": map[string]any{"type": "object", "properties": map[string]any{
+				"currency": schemaString(), "adults": schemaInt(), "party_fare": schemaNumDesc("Derived from the selected per-person fare. Check source units, inventory and price provenance."),
+				"transfer_cost": schemaNumDesc("Caller-supplied transfer costs for the group."), "total_with_transfers": schemaNumDesc("Party fare plus supplied transfer amounts. Absent if either is unknown."),
+			}},
+			"fare_date": schemaStringDesc("Calendar minimum for this day. A timetable does not confirm a fare for a specific departure."),
 			"sources": schemaArrayDesc("Original provider amounts, units and fare terms. A single source is omitted only when it repeats the route.", map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
 					"provider": schemaString(), "seller": schemaString(), "rate_id": schemaString(),
-					"price_basis": schemaStringDesc("group_total, per_person or unverified. Unverified amounts are excluded from ranking and budget checks."),
-					"passengers":  schemaInt(), "class": schemaString(), "seats_left": schemaInt(), "warnings": schemaStringArray(),
+					"price_basis": schemaStringDesc("group_total, per_person, per_cabin or unverified. Unverified amounts are excluded from ranking and budget checks."),
+					"passengers":  schemaInt(), "cabin": schemaStringDesc("private_for_two only on explicit private occupancy evidence."), "class": schemaString(), "seats_left": schemaInt(), "warnings": schemaStringArray(),
 					"ground_legs": schemaArray(schemaObject()), "segment_sources": schemaArray(schemaObject()),
 					"matches_request": schemaBool(), "comparable_price": schemaNum(), "comparable_currency": schemaString(),
 					"price":            schemaNum(),
@@ -247,11 +264,20 @@ func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitF
 
 	order := strings.ToLower(strings.TrimSpace(argString(args, "sort")))
 	switch order {
-	case "", "price", "cheapest", "duration", "fastest", "departure", "arrival":
+	case "", "price", "cheapest", "duration", "fastest", "departure", "arrival", "total_cost":
 	default:
 		return nil, nil, fmt.Errorf("unsupported ground sort %q", order)
 	}
+	display, err := parseGroundDisplayOptions(args)
+	if err != nil {
+		return nil, nil, err
+	}
+	if order == "total_cost" && len(display.transfers) == 0 {
+		return nil, nil, fmt.Errorf("sort=total_cost requires transfer_costs")
+	}
 	opts := ground.SearchOptions{
+		FareClass:             strings.TrimSpace(argString(args, "fare_class")),
+		PrivateCabinForTwo:    argBool(args, "private_cabin_for_two", false),
 		Sources:               selected,
 		Adults:                argInt(args, "adults", 1),
 		Currency:              argString(args, "currency"),
@@ -284,7 +310,15 @@ func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitF
 		}
 	}
 
-	if !result.Success {
+	result.Routes = display.filter(result.Routes)
+	result.BudgetUnverified = display.filter(result.BudgetUnverified)
+	if display.depart != (groundWindow{}) || display.arrive != (groundWindow{}) {
+		result.AlternativeDates = nil
+		result.HackSaving = nil
+		result.Count = len(result.Routes)
+		result.Success = result.Count > 0
+	}
+	if !result.Success && len(result.BudgetUnverified) == 0 {
 		result.Completeness = models.ComputeCompleteness(result.ProviderStatuses)
 		if result.Error != "" {
 			if len(result.ProviderStatuses) == 0 {
@@ -309,6 +343,9 @@ func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitF
 			msg = fmt.Sprintf("No ground routes returned from %s to %s on %s yet. %s",
 				from, to, date, result.Completeness.IncompleteNote())
 		}
+		if display.depart != (groundWindow{}) || display.arrive != (groundWindow{}) || opts.FareClass != "" || opts.PrivateCabinForTwo {
+			msg = fmt.Sprintf("No returned ground offers confirm all requested filters from %s to %s on %s. %s", from, to, date, result.Completeness.IncompleteNote())
+		}
 		result.Routes = arrayRoutes(result.Routes)
 		return []ContentBlock{{Type: "text", Text: msg}}, result, nil
 	}
@@ -317,7 +354,9 @@ func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitF
 	// search, and sorting a private slice cannot change another caller's view.
 	if order != "" {
 		result.Routes = slices.Clone(result.Routes)
-		sortGroundDisplay(result.Routes, order, opts.Currency)
+		display.sort(result.Routes, order)
+		result.BudgetUnverified = slices.Clone(result.BudgetUnverified)
+		display.sort(result.BudgetUnverified, order)
 	}
 	// Best-effort, free sea-state enrichment for ferry legs only. Never blocks
 	// the core result: failures and missing coordinates leave routes unchanged.
@@ -331,19 +370,30 @@ func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitF
 	// trvl sizes the result itself (no limit knob): the best-ranked rows per
 	// direction, then fewer while the reply would pass the shared budget.
 	total := len(result.Routes)
-	captureSellers(ctx, result.Routes)
+	captureSellers(ctx, result.Routes, result.BudgetUnverified)
 	found, dirs := groundDirectionCounts(result.Routes)
+	ranked := capGroundDisplay(result.Routes, groundRowsPerDirection, order == "")
+	combined := append(ranked, capGroundDisplay(result.BudgetUnverified, groundRowsPerDirection, order == "")...)
 	dropRoute := func(rows []models.GroundRoute) ([]models.GroundRoute, bool) {
 		if len(rows) <= 1 {
 			return rows, false
 		}
+		if len(rows) > len(ranked) {
+			return append(rows[:len(ranked)], dropGroundDisplayRow(rows[len(ranked):], order == "")...), true
+		}
 		return dropGroundDisplayRow(rows, order == ""), true
 	}
-	return fitSearchReply(capGroundDisplay(result.Routes, groundRowsPerDirection, order == ""), dropRoute, func(shown []models.GroundRoute, trimmed bool) (string, any) {
+	return fitSearchReply(combined, dropRoute, func(all []models.GroundRoute, trimmed bool) (string, any) {
+		n := min(len(all), len(ranked))
+		shown := all[:n]
 		// A copy per probe: fitReply builds several candidate replies.
 		view := *result
 		view.Count = len(shown)
 		resp := groundSearchResponse{GroundSearchResult: &view, TotalCount: total, Routes: make([]groundRouteOut, 0, len(shown))}
+		resp.UnverifiedCount = len(result.BudgetUnverified)
+		for _, r := range all[n:] {
+			resp.Unverified = append(resp.Unverified, display.compact(r))
+		}
 		if len(shown) < total {
 			resp.HiddenByType = map[string]int{}
 			for _, r := range result.Routes {
@@ -357,7 +407,7 @@ func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitF
 			}
 		}
 		for _, r := range shown {
-			resp.Routes = append(resp.Routes, compactGroundRoute(r))
+			resp.Routes = append(resp.Routes, display.compact(r))
 		}
 		summary := buildGroundRouteSummary(
 			fmt.Sprintf("Found %d ground routes from %s to %s on %s", total, from, to, date),
@@ -382,6 +432,12 @@ func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitF
 			if trimmed {
 				summary += " Fewer rows fit the 50 KB result budget."
 			}
+		}
+		if resp.UnverifiedCount > 0 {
+			if total == 0 {
+				summary = "No fare was confirmed within the budget."
+			}
+			summary += fmt.Sprintf("\n\nShowing %d of %d additional routes in budget_unverified. Their fare units or conversion could not be confirmed.", len(resp.Unverified), resp.UnverifiedCount)
 		}
 		// Partial-failure caveat: some providers returned routes but others timed
 		// out / failed, so this set is not exhaustive — say so rather than imply the
@@ -680,6 +736,9 @@ func buildGroundRouteSummary(header string, routes []models.GroundRoute, maxRows
 
 		depTime := safeTimeSlice(r.Departure.Time)
 		arrTime := safeTimeSlice(r.Arrival.Time)
+		if days := groundDayOffset(r); days != 0 {
+			arrTime += fmt.Sprintf(" (%+dd)", days)
+		}
 
 		_, _ = fmt.Fprintf(&sb, "%d. **%s** %s | %s | %s | %s %s→%s",
 			i+1, price, r.Type, dur, transfers, r.Provider, depTime, arrTime)
@@ -734,17 +793,22 @@ func safeTimeSlice(t string) string {
 // rest of GroundSearchResult keeps its JSON shape.
 type groundSearchResponse struct {
 	*models.GroundSearchResult
-	Routes       []groundRouteOut `json:"routes"`
-	TotalCount   int              `json:"total_count"`
-	HiddenByType map[string]int   `json:"hidden_by_type,omitempty"`
+	Routes          []groundRouteOut `json:"routes"`
+	TotalCount      int              `json:"total_count"`
+	HiddenByType    map[string]int   `json:"hidden_by_type,omitempty"`
+	Unverified      []groundRouteOut `json:"budget_unverified,omitempty"`
+	UnverifiedCount int              `json:"budget_unverified_count,omitempty"`
 }
 
 // groundRouteOut drops what repeats the route: legs that add nothing, leg
 // cities already known, and confidence fields the label already carries.
 type groundRouteOut struct {
 	models.GroundRoute
-	Legs       []groundLegOut       `json:"legs,omitempty"`
-	Confidence *groundConfidenceOut `json:"confidence,omitempty"`
+	ArrivalDayOffset   int                  `json:"arrival_day_offset,omitempty"`
+	TimezoneUnresolved bool                 `json:"timezone_unresolved,omitempty"`
+	RouteCost          *groundRouteCost     `json:"route_cost,omitempty"`
+	Legs               []groundLegOut       `json:"legs,omitempty"`
+	Confidence         *groundConfidenceOut `json:"confidence,omitempty"`
 }
 
 type groundLegOut struct {

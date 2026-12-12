@@ -5,6 +5,9 @@ type GroundSearchResult struct {
 	Success bool          `json:"success"`
 	Count   int           `json:"count"`
 	Routes  []GroundRoute `json:"routes"`
+	// BudgetUnverified preserves quoted routes whose fare basis or currency
+	// could not be checked against MaxPrice. Never count them as matches.
+	BudgetUnverified []GroundRoute `json:"budget_unverified,omitempty"`
 	// Daily fare suggestions never participate in requested-date counts or ranking.
 	AlternativeDates []GroundDateFare `json:"alternative_dates,omitempty"`
 	// HackSaving, when non-nil, is the single best money-saving option the

@@ -65,15 +65,16 @@ type RoomAvailability struct {
 
 // RoomSearchOptions configures a room availability search.
 type RoomSearchOptions struct {
-	HotelID      string // Google Hotels entity ID
-	CheckIn      string // YYYY-MM-DD
-	CheckOut     string // YYYY-MM-DD
-	Currency     string // e.g. "USD", "EUR"
-	Guests       int    // searched guest count; defaults to 2
-	ChildrenAges []int  // requested child ages
-	Rooms        int    // requested room count
-	BookingURL   string // optional Booking.com hotel URL for rich room data
-	Location     string // optional city/area hint for search-based fallback
+	GoogleEntityKey string // optional opaque Google Hotels reference from filtered discovery
+	HotelID         string // Google Hotels entity ID
+	CheckIn         string // YYYY-MM-DD
+	CheckOut        string // YYYY-MM-DD
+	Currency        string // e.g. "USD", "EUR"
+	Guests          int    // total party, including ChildrenAges, as in HotelSearchOptions
+	ChildrenAges    []int  // requested child ages
+	Rooms           int    // requested room count
+	BookingURL      string // optional Booking.com hotel URL for rich room data
+	Location        string // optional city/area hint for search-based fallback
 	// LocationKind says whether Location is a place (the default) or the
 	// caller's hotel query ("Hotel Sacher" or "Hotel Sacher, Vienna").
 	LocationKind LocationKind
@@ -106,7 +107,11 @@ func GetRoomAvailability(ctx context.Context, hotelID, checkIn, checkOut, curren
 // Google Hotels search page (which still embeds data inline) and constructs
 // room entries from the search result price data.
 func GetRoomAvailabilityWithOpts(ctx context.Context, opts RoomSearchOptions) (*RoomAvailability, error) {
-	if opts.HotelID == "" {
+	if opts.GoogleEntityKey != "" {
+		if !sources.Selected(ctx, "google_hotels") || opts.Rooms > 1 || !ValidGoogleEntityKey(opts.GoogleEntityKey) {
+			return nil, fmt.Errorf("invalid Google Hotels room reference or unsupported scope")
+		}
+	} else if opts.HotelID == "" {
 		return nil, fmt.Errorf("hotel ID is required")
 	}
 	if opts.CheckIn == "" || opts.CheckOut == "" {
@@ -114,6 +119,14 @@ func GetRoomAvailabilityWithOpts(ctx context.Context, opts RoomSearchOptions) (*
 	}
 	if opts.Currency == "" {
 		opts.Currency = "USD"
+	}
+	if opts.Rooms < 0 || opts.Guests < 0 || (opts.Guests == 0 && opts.Rooms > 1) || (opts.Guests > 0 && opts.Guests <= len(opts.ChildrenAges)) {
+		return nil, fmt.Errorf("room lookup requires a party with at least one adult")
+	}
+	for _, age := range opts.ChildrenAges {
+		if age < 0 || age > 17 {
+			return nil, fmt.Errorf("child ages must be 0-17")
+		}
 	}
 	if cache := hotelCache(ctx); cache != nil {
 		av, err := cachedHotelLookup(ctx, &cache.rooms, roomLookupKey(ctx, opts), func() (*RoomAvailability, error) {
@@ -137,7 +150,17 @@ func lookupRoomAvailability(ctx context.Context, opts RoomSearchOptions) (*RoomA
 		entityErr = googleListRefusal(ctx)
 		allowGoogle = entityErr == nil
 	}
-	if allowGoogle {
+	if allowGoogle && opts.GoogleEntityKey != "" {
+		// A filtered result carries its own room and policy endpoint. Do not
+		// query a second Google interface for the same property's prices.
+		var detail map[string]any
+		detail, entityErr = GoogleEntityDetails(ctx, opts.GoogleEntityKey, HotelPriceOpts{
+			CheckIn: opts.CheckIn, CheckOut: opts.CheckOut, Currency: opts.Currency, Guests: opts.adults(), ChildrenAges: opts.ChildrenAges,
+		})
+		hotelName, _ = detail["name"].(string)
+		rooms = GoogleEntityRooms(detail)
+		allowGoogle = false
+	} else if allowGoogle {
 		rooms, hotelName, entityLocation, entityErr = tryEntityPage(ctx, opts)
 	}
 	if opts.Location == "" && entityLocation != "" {
@@ -152,7 +175,16 @@ func lookupRoomAvailability(ctx context.Context, opts RoomSearchOptions) (*RoomA
 	var bookingRooms []RoomType
 	var bookingNotice string
 	if opts.BookingURL != "" && sources.Selected(ctx, "booking") {
-		br, brErr := FetchBookingRooms(ctx, opts.BookingURL, opts.CheckIn, opts.CheckOut, opts.Currency)
+		var br []RoomType
+		var brErr error
+		if opts.Guests == 0 && len(opts.ChildrenAges) == 0 && opts.Rooms == 0 {
+			br, brErr = FetchBookingRooms(ctx, opts.BookingURL, opts.CheckIn, opts.CheckOut, opts.Currency)
+		} else {
+			br, brErr = FetchBookingRoomsForStay(ctx, BookingRoomRequest{
+				URL: opts.BookingURL, CheckIn: opts.CheckIn, CheckOut: opts.CheckOut, Currency: opts.Currency,
+				Adults: opts.adults(), ChildrenAges: opts.ChildrenAges, Rooms: max(1, opts.Rooms),
+			})
+		}
 		if brErr != nil {
 			// The destination pin refused this URL: the caller asked for a
 			// host that is not an https booking.com page, so no request was
@@ -256,7 +288,7 @@ func lookupRoomAvailability(ctx context.Context, opts RoomSearchOptions) (*RoomA
 	// nightly-only "similar" price that downgrades to caution) into a
 	// booking-ready offer, without burning a search when Google already
 	// returned a verified room.
-	if len(sources.From(ctx)) == 0 && !bookingVerified && (len(rooms) == 0 || !hasVerifiedRoom(rooms)) {
+	if opts.HotelID != "" && len(sources.From(ctx)) == 0 && !bookingVerified && (len(rooms) == 0 || !hasVerifiedRoom(rooms)) {
 		serpRooms, serpName, serpNotice := trySerpAPIRoomFallback(ctx, opts)
 		if len(serpRooms) > 0 {
 			if len(rooms) == 0 {
@@ -283,7 +315,7 @@ func lookupRoomAvailability(ctx context.Context, opts RoomSearchOptions) (*RoomA
 	// path. Merge so any Google lead-ins stay; bookability sort below leads with
 	// whichever provider actually has a bookable price. The rooms check runs
 	// again here so a verified SerpAPI room merged above also spares Agoda.
-	if sources.Selected(ctx, "agoda") && !bookingVerified && (len(rooms) == 0 || !hasVerifiedRoom(rooms)) {
+	if opts.HotelID != "" && sources.Selected(ctx, "agoda") && !bookingVerified && (len(rooms) == 0 || !hasVerifiedRoom(rooms)) {
 		if agodaRooms, agodaNotice := agodaRoomLevelFn(ctx, opts); len(agodaRooms) > 0 {
 			if len(rooms) == 0 {
 				rooms = agodaRooms
@@ -337,6 +369,12 @@ func lookupRoomAvailability(ctx context.Context, opts RoomSearchOptions) (*RoomA
 		}
 	}
 
+	if opts.GoogleEntityKey != "" && len(rooms) == 0 && entityErr != nil {
+		return nil, entityErr
+	}
+	if opts.HotelID == "" {
+		opts.HotelID = opts.GoogleEntityKey
+	}
 	return &RoomAvailability{
 		Success:  true,
 		HotelID:  opts.HotelID,

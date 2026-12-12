@@ -30,7 +30,7 @@ channel that owns an original ID or URL.
 Examples:
   trvl prices "/g/11b6d4_v_4" --checkin 2026-06-15 --checkout 2026-06-18
   trvl prices "ChIJy7MSZP0LkkYRZw2dDekQP78" --checkin 2026-06-15 --checkout 2026-06-18 --format json
-  trvl prices --source-ref '{"source":"ghotels","id":"original-entity-key","namespace":"ghotels"}' --checkin 2027-01-21 --checkout 2027-01-25`,
+  trvl prices --source-ref '{"source":"google_hotels","id":"ORIGINAL_ENTITY_KEY","namespace":"google_entity_key"}' --checkin 2027-01-21 --checkout 2027-01-25`,
 		Args: sourceDetailArgs,
 		RunE: runPrices,
 	}

@@ -2,7 +2,7 @@
 
 ## Requirement: show fork sources with native providers
 
-`list_providers` SHALL return the fork's seven selectable sources and the reviewed native registry entries in one provider list. Each fork entry SHALL include its source ID, name, type, searchable categories, configuration status, and health status.
+`list_providers` SHALL return the fork's six selectable sources and the reviewed native registry entries in one provider list. Each fork entry SHALL include its source ID, name, type, searchable categories, configuration status, and health status.
 
 ### Scenario: configured and disabled sources
 

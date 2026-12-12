@@ -48,7 +48,7 @@ func (m searchSellerInventory) add(id, label string) {
 		id = "google_hotels"
 	}
 	// Keep external adapter IDs (e.g. serpapi) and do not collapse
-	// independent channels such as google_hotels and ghotels into a family.
+	// independent channels such as airbnb and openbnb into a family.
 	if m[id] == nil {
 		if ids, err := sources.Normalize([]string{id}, ""); err == nil && len(ids) == 1 {
 			id = ids[0]

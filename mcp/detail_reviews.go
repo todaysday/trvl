@@ -29,6 +29,10 @@ func enrichDetailReviews(ctx context.Context, ref models.SourceRef, details map[
 		details["reviews_status"] = "unsupported"
 		return
 	}
+	if source == "google_hotels" && ref.Namespace == googleEntityNS {
+		details["reviews_status"] = "unavailable"
+		return
+	}
 	if source == "google_hotels" && details["prices_status"] == "rate_limited" {
 		details["reviews_status"] = "rate_limited"
 		return

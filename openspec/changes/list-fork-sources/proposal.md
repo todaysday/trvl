@@ -2,11 +2,11 @@
 
 ## Problem and scope
 
-The `list_providers` tool reads only the reviewed native-provider registry. Search additionally uses seven fork sources configured independently in `TRVL_MCP_CONFIG`, so the existing list omits sources that can be selected for searches.
+The `list_providers` tool reads only the reviewed native-provider registry. Search additionally uses six fork sources configured independently in `TRVL_MCP_CONFIG`, so the existing list omits sources that can be selected for searches.
 
 ## Design
 
-Keep the existing `list_providers` operation and return one `providers` collection. Append the fork's openbnb, ghotels, pricewin, virail, go2trip, hotelscombined, and 12go entries alongside reviewed native providers. Mark source type as `mcp`, `adapter`, or `native`; derive each fork source's categories from the existing search source catalog. Read connection configuration and shared registry state without exposing commands, endpoints, credentials, or environment variables. Expose configuration status as configured, disabled, not_configured, or invalid_configuration; expose last observed health or not_checked without making a network request.
+Keep the existing `list_providers` operation and return one `providers` collection. Append the fork's openbnb, pricewin, virail, go2trip, hotelscombined, and 12go entries alongside reviewed native providers. Mark source type as `mcp`, `adapter`, or `native`; derive each fork source's categories from the existing search source catalog. Read connection configuration and shared registry state without exposing commands, endpoints, credentials, or environment variables. Expose configuration status as configured, disabled, not_configured, or invalid_configuration; expose last observed health or not_checked without making a network request.
 
 Pseudocode:
 
@@ -22,7 +22,7 @@ return providers
 
 ## Acceptance
 
-- All seven fork sources are listed even when absent or disabled in configuration.
+- All six fork sources are listed even when absent or disabled in configuration.
 - A missing configuration, explicitly disabled source and malformed configuration are distinguished without reporting a healthy network connection.
 - Native reviewed providers still appear and no configuration or secret values leak into output.
 - Listing has no network side effects. Unit tests cover mixed source configuration and categories.

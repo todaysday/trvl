@@ -70,25 +70,36 @@ func sortGroundDisplay(rows []models.GroundRoute, order, currency string) {
 	})
 }
 
-// Compare explicit offsets as instants. Zone-less schedules keep their
-// wall-clock key, independent of the server's location. A missing clock
-// (including a calendar fare without a departure time) sorts last.
+// Compare known instants first. Unknown zones form a separate wall-clock
+// group, followed by missing times. This preserves a transitive order.
 func groundLocalTime(raw string) string {
+	t, zoned, ok := parseGroundTime(raw)
+	if !ok {
+		return "~"
+	}
+	const format = "2006-01-02T15:04:05.000000000"
+	if !zoned {
+		return "1" + t.Format(format)
+	}
+	return "0" + t.UTC().Format(format)
+}
+
+func parseGroundTime(raw string) (time.Time, bool, bool) {
 	raw = strings.TrimSpace(raw)
 	if len(raw) < 16 {
-		return "~"
+		return time.Time{}, false, false
 	}
 	if raw[10] == ' ' {
 		raw = raw[:10] + "T" + raw[11:]
 	}
-	for _, layout := range []string{
+	for i, layout := range []string{
 		time.RFC3339, "2006-01-02T15:04:05-0700",
 		"2006-01-02T15:04Z07:00", "2006-01-02T15:04-0700",
 		"2006-01-02T15:04:05", "2006-01-02T15:04",
 	} {
 		if t, err := time.Parse(layout, raw); err == nil {
-			return t.UTC().Format("2006-01-02T15:04:05.000000000")
+			return t, i < 4, true
 		}
 	}
-	return "~"
+	return time.Time{}, false, false
 }

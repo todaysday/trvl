@@ -8,12 +8,13 @@ import (
 )
 
 type hotelOrderRequest struct {
-	sort, direction string
-	dated           bool
+	sort, direction             string
+	dated, defaulted, googleRPC bool
 }
 
 type hotelSearchOrdering struct {
 	sources.HotelOrdering
+	Defaulted      bool   `json:"defaulted,omitempty"`
 	ProviderStatus string `json:"provider_status"`
 }
 
@@ -39,8 +40,8 @@ func (c *searchCapture) addHotelOrdering(body map[string]any, budget int) {
 		}
 		id := ids[0]
 		bySource[id] = hotelSearchOrdering{
-			HotelOrdering:  sources.HotelOrderingFor(id, c.ordering.sort, c.ordering.direction, sources.HotelOrderingContext{Dated: c.ordering.dated}),
-			ProviderStatus: value,
+			HotelOrdering: sources.HotelOrderingFor(id, c.ordering.sort, c.ordering.direction, sources.HotelOrderingContext{Dated: c.ordering.dated, GoogleRPC: c.ordering.googleRPC}),
+			Defaulted:     c.ordering.defaulted, ProviderStatus: value,
 		}
 	}
 	if len(bySource) == 0 {

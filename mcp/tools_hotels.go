@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 )
 
 var searchHotelsFunc = hotels.SearchHotels
+var getHotelPricesWithOptsFunc = hotels.GetHotelPricesWithOpts
 
 // getHotelReviewsFunc is the review fetch seam, stubbed by offline tests.
 var getHotelReviewsFunc = hotels.GetHotelReviews
@@ -191,7 +193,7 @@ func buildHotelSearchRequest(args map[string]any) (hotelSearchRequest, error) {
 
 	// Provider-specific filters should neither reject searches scoped to
 	// other providers nor split their shared search keys.
-	if sources.Allows(selected, "ghotels") {
+	if sources.Allows(selected, "google_hotels") {
 		opts.Brands, err = parseGHotelsBrands(args)
 		if err != nil {
 			return hotelSearchRequest{}, err
@@ -272,12 +274,20 @@ func buildHotelSearchRequest(args map[string]any) (hotelSearchRequest, error) {
 	}, nil
 }
 
+func discoveryOrder(requested string) string {
+	if requested == "" {
+		return "price"
+	}
+	return requested
+}
+
 func runHotelSearch(ctx context.Context, req hotelSearchRequest) (*models.HotelSearchResult, error) {
 	// Use the documented default before providers apply their page limits.
 	// Keep the caller's original, empty sort for default verification scoring.
-	if req.Options.Sort == "" {
-		req.Options.Sort = "price"
+	if req.Options.Rooms > 1 && (len(req.Options.Brands) > 0 || req.Options.SpecialOffers) && sources.Selected(ctx, "google_hotels") {
+		return nil, fmt.Errorf("Google Hotels brands and special_offers support a single room")
 	}
+	req.Options.Sort = discoveryOrder(req.Options.Sort)
 	result, err := searchHotelsFunc(ctx, req.Location, req.Options)
 	if err != nil {
 		if result == nil || len(result.ProviderStatuses) == 0 {
@@ -396,6 +406,19 @@ func highestRatedHotel(list []models.HotelResult) *models.HotelResult {
 	return best
 }
 
+// Google place IDs and entity keys share the same quote inputs. Validate
+// before the generic numeric accessors can truncate ages or default counts.
+func googleQuoteArgs(args map[string]any, allowMultipleRooms bool) (map[string]any, error) {
+	params := maps.Clone(args)
+	if err := detailStay(params, nil); err != nil {
+		return nil, err
+	}
+	if !allowMultipleRooms && argInt(params, "rooms", 1) > 1 {
+		return nil, fmt.Errorf("Google partner prices require one room")
+	}
+	return params, nil
+}
+
 func handleHotelPrices(ctx context.Context, args map[string]any, elicit ElicitFunc, sampling SamplingFunc, progress ProgressFunc) ([]ContentBlock, interface{}, error) {
 	detailCtx, detailArgs, ref, detailErr := prepareHotelDetail(ctx, args)
 	if detailErr != nil {
@@ -417,13 +440,18 @@ func handleHotelPrices(ctx context.Context, args map[string]any, elicit ElicitFu
 	if hotelID == "" || checkIn == "" || checkOut == "" {
 		return nil, nil, fmt.Errorf("hotel_id, check_in, and check_out are required")
 	}
-
-	// Validate dates.
-	if err := models.ValidateDateRange(checkIn, checkOut); err != nil {
+	args, err := googleQuoteArgs(args, false)
+	if err != nil {
 		return nil, nil, err
 	}
+	if ref != nil && ref.Namespace == googleEntityNS {
+		return sourceHotelDetails(ctx, args, *ref, "prices")
+	}
 
-	result, err := hotels.GetHotelPrices(ctx, hotelID, checkIn, checkOut, currency)
+	result, err := getHotelPricesWithOptsFunc(ctx, hotels.HotelPriceOpts{
+		HotelID: hotelID, CheckIn: checkIn, CheckOut: checkOut, Currency: currency,
+		Guests: argInt(args, "adults", 2), ChildrenAges: argIntSlice(args, "children_ages"),
+	})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -606,7 +634,7 @@ func handleHotelReviews(ctx context.Context, args map[string]any, elicit ElicitF
 		return nil, nil, detailErr
 	}
 	ctx, args = detailCtx, detailArgs
-	if ref != nil && ref.Source != "google_hotels" {
+	if ref != nil && (ref.Source != "google_hotels" || ref.Namespace == googleEntityNS) {
 		return sourceHotelDetails(ctx, args, *ref, "reviews")
 	}
 
@@ -719,10 +747,14 @@ func handleHotelRooms(ctx context.Context, args map[string]any, elicit ElicitFun
 	if (hotelID == "" && hotelName == "") || checkIn == "" || checkOut == "" {
 		return nil, nil, fmt.Errorf("hotel_id or hotel_name, plus check_in and check_out, are required")
 	}
-
-	if err := models.ValidateDateRange(checkIn, checkOut); err != nil {
+	args, err := googleQuoteArgs(args, ref == nil || ref.Namespace != googleEntityNS)
+	if err != nil {
 		return nil, nil, err
 	}
+	if ref != nil && ref.Namespace == googleEntityNS {
+		return sourceHotelDetails(ctx, args, *ref, "rooms")
+	}
+
 	// Only a Google hotel ID resolves rooms; another provider's id would
 	// fetch nothing, or the wrong property.
 	if hotelID != "" && !models.IsGoogleHotelID(hotelID) {
@@ -761,6 +793,7 @@ func handleHotelRooms(ctx context.Context, args map[string]any, elicit ElicitFun
 	if hotelName != "" {
 		locationKind = hotels.LocationHotelQuery
 	}
+	children := argIntSlice(args, "children_ages")
 	availability, err := getRoomAvailabilityWithOptsFunc(ctx, hotels.RoomSearchOptions{
 		HotelID:      resolvedID,
 		CheckIn:      checkIn,
@@ -769,6 +802,9 @@ func handleHotelRooms(ctx context.Context, args map[string]any, elicit ElicitFun
 		BookingURL:   bookingURL,
 		Location:     hotelName,
 		LocationKind: locationKind,
+		Guests:       argInt(args, "adults", 2) + len(children),
+		ChildrenAges: children,
+		Rooms:        argInt(args, "rooms", 1),
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("room availability for %s: %w", resolvedName, err)

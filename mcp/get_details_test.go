@@ -34,16 +34,23 @@ func TestGetDetailsStateless(t *testing.T) {
 	old := sourceHotelDetailsFunc
 	t.Cleanup(func() { sourceHotelDetailsFunc = old })
 	in, out := futureDateAfter(30), futureDateAfter(33)
-	gh := models.SourceRef{Source: "ghotels", Namespace: "ghotels", ID: "entity-77"}
+	gh := models.SourceRef{Source: "google_hotels", Namespace: googleEntityNS, ID: "ChYInb3Dn7D48odRGgovbS8wODBteGw4EAE"}
 	pw := models.SourceRef{Source: "pricewin", Namespace: "booking", URL: directBookingURL}
 	var google, booking atomic.Int32
+	originalGoogle := googleEntityDetails
+	t.Cleanup(func() { googleEntityDetails = originalGoogle })
+	googleEntityDetails = func(ctx context.Context, key string, o hotels.HotelPriceOpts) (map[string]any, error) {
+		if sources.ContextKey(ctx) != "google_hotels" || key != gh.ID || o.CheckIn != in || o.CheckOut != out || o.Guests != 3 || o.Currency != "USD" || !reflect.DeepEqual(o.ChildrenAges, []int{7, 11}) {
+			t.Errorf("wrong RPC args %s %+v", key, o)
+		}
+		google.Add(1)
+		return map[string]any{"description": gh.Source, "refundable": false, "reviews_status": "sample"}, nil
+	}
 	sourceHotelDetailsFunc = func(ctx context.Context, source, kind string, p map[string]any) (any, error) {
 		if sources.ContextKey(ctx) != source || kind != "rooms" || p["check_in"] != in || p["check_out"] != out || p["currency"] != "USD" || p["adults"] != 3 || p["rooms"] != 1 || !reflect.DeepEqual(p["children_ages"], []int{7, 11}) {
 			t.Errorf("wrong request for %s, scope=%s kind=%s params=%+v", source, sources.ContextKey(ctx), kind, p)
 		}
 		switch {
-		case source == gh.Source && p["id"] == gh.ID && p["namespace"] == gh.Namespace:
-			google.Add(1)
 		case source == pw.Source && p["url"] == pw.URL && p["namespace"] == pw.Namespace:
 			booking.Add(1)
 		default:
@@ -203,15 +210,20 @@ func TestGetDetailsStatus(t *testing.T) {
 	sourceHotelDetailsFunc = func(_ context.Context, source, _ string, p map[string]any) (any, error) {
 		calls.Add(1)
 		switch source {
-		case "ghotels":
-			return nil, errors.New("provider unavailable")
+
 		case "openbnb":
 			return nil, travelmcp.ErrUnsupported
 		}
 		return map[string]any{"description": "Grand"}, nil
 	}
-	a := models.SourceRef{Source: "ghotels", Namespace: "ghotels", ID: "entity-77"}
-	b := models.SourceRef{Source: "ghotels", Namespace: "ghotels", ID: "entity-88"}
+	oldGoogle := googleEntityDetails
+	t.Cleanup(func() { googleEntityDetails = oldGoogle })
+	googleEntityDetails = func(context.Context, string, hotels.HotelPriceOpts) (map[string]any, error) {
+		calls.Add(1)
+		return nil, errors.New("provider unavailable")
+	}
+	a := models.SourceRef{Source: "google_hotels", Namespace: googleEntityNS, ID: "ChYInb3Dn7D48odRGgovbS8wODBteGw4EAE"}
+	b := models.SourceRef{Source: "google_hotels", Namespace: googleEntityNS, ID: "ChYImeqn5sP5xYFQGgovbS8wOXJ0bXZ2EAE"}
 	c := models.SourceRef{Source: "pricewin", Namespace: "booking", URL: directBookingURL}
 	d := models.SourceRef{Source: "openbnb", Namespace: "airbnb", ID: "123"}
 	for _, tc := range []struct {
@@ -474,7 +486,7 @@ func TestGetDetailsOpenBNBGuests(t *testing.T) {
 	for _, input := range []map[string]any{
 		{"check_in": in}, {"check_out": out}, {"infants": -1}, {"pets": 0.5}, {"pets": nil}, {"infants": "2"}, {"infants": 1 << 53},
 		{"source_ref": models.SourceRef{Source: "openbnb", URL: "https://www.airbnb.com/rooms/123?check_out=" + out}},
-		{"source_ref": models.SourceRef{Source: "ghotels", ID: "entity-1"}},
+		{"source_ref": models.SourceRef{Source: "ghotels", ID: "ChYInb3Dn7D48odRGgovbS8wODBteGw4EAE"}},
 	} {
 		if input["source_ref"] == nil {
 			input["source_ref"] = ref

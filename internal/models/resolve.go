@@ -466,19 +466,10 @@ func resolveGroundGroup(m []GroundRoute) GroundRoute {
 	for i, source := range dst.Sources {
 		dst.SourceRefs = MergeSourceRefs(dst.SourceRefs, source.SourceRefs)
 		price, maxPrice, comparable := source.Price, source.MaxPrice, source.ComparablePrice
-		switch source.PriceBasis {
-		case "group_total", "party_total":
-			if source.Passengers == nil || *source.Passengers <= 0 {
-				price, maxPrice, comparable = 0, 0, 0
-			} else {
-				party := float64(*source.Passengers)
-				price, maxPrice, comparable = price/party, maxPrice/party, comparable/party
-			}
-		case "", "per_person", "per_passenger", "person_total":
-		default:
-			price, maxPrice, comparable = 0, 0, 0
-		}
-		if !sourceAvailableForHeadline(source) {
+		if unit := source.GroundUnitSize(); unit > 0 && sourceAvailableForHeadline(source) {
+			party := float64(unit)
+			price, maxPrice, comparable = price/party, maxPrice/party, comparable/party
+		} else {
 			price, maxPrice, comparable = 0, 0, 0
 		}
 		currency := source.Currency

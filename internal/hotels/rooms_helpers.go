@@ -219,6 +219,11 @@ func tryEntityPage(ctx context.Context, opts RoomSearchOptions) ([]RoomType, str
 		return nil, "", "", err
 	}
 	rooms, hotelName := parseRoomsFromPage(page, opts.Currency)
+	// The entity page receives only dates and currency. Its default room
+	// rates cannot answer a different party, but the city hint still helps.
+	if opts.Rooms > 1 || len(opts.ChildrenAges) > 0 || opts.adults() != 2 {
+		rooms = nil
+	}
 
 	// Extract location from the entity page so the caller can pass it to the
 	// search-page fallback when opts.Location is empty.
@@ -261,13 +266,17 @@ func googleEntityPage(ctx context.Context, opts RoomSearchOptions) (string, erro
 // the remaining prices keep their basis-derived confidence and expose the
 // partner URLs (notably Booking.com) so the downstream exact-room fetch can run.
 func tryBatchExecutePrices(ctx context.Context, opts RoomSearchOptions) ([]RoomType, string, error) {
+	if opts.Rooms > 1 {
+		// yY52ce has one occupancy block and no room count.
+		return nil, "", nil
+	}
 	// The RPC alone: trySearchPageFallback runs the search fallback for rooms.
 	res, err := hotelPricesRPC(ctx, HotelPriceOpts{
 		HotelID:      opts.HotelID,
 		CheckIn:      opts.CheckIn,
 		CheckOut:     opts.CheckOut,
 		Currency:     opts.Currency,
-		Guests:       opts.Guests,
+		Guests:       opts.adults(),
 		ChildrenAges: opts.ChildrenAges,
 		Location:     opts.Location,
 	})
@@ -512,15 +521,18 @@ func googlePriced(h models.HotelResult) bool {
 	return false
 }
 
-func roomFallbackSearchOptions(opts RoomSearchOptions) HotelSearchOptions {
-	guests := opts.Guests
-	if guests <= 0 {
-		guests = 2
+func (opts RoomSearchOptions) adults() int {
+	if opts.Guests == 0 {
+		return 2
 	}
+	return opts.Guests - len(opts.ChildrenAges)
+}
+
+func roomFallbackSearchOptions(opts RoomSearchOptions) HotelSearchOptions {
 	return HotelSearchOptions{
 		CheckIn:      opts.CheckIn,
 		CheckOut:     opts.CheckOut,
-		Guests:       guests,
+		Guests:       opts.adults() + len(opts.ChildrenAges),
 		ChildrenAges: append([]int(nil), opts.ChildrenAges...),
 		Rooms:        opts.Rooms,
 		Currency:     opts.Currency,

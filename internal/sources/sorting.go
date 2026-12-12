@@ -44,7 +44,8 @@ type HotelOrdering struct {
 // HotelOrderingContext identifies the route when a provider has separate
 // dated and undated adapters. Omitting it is conservative for those providers.
 type HotelOrderingContext struct {
-	Dated bool
+	Dated     bool
+	GoogleRPC bool
 }
 
 // NormalizeHotelSort is shared by source requests and coverage reporting.
@@ -144,11 +145,6 @@ func HotelSortCapabilities(source string) HotelSortingCapabilities {
 		add("rating", "desc", "review_score_and_price", "")
 		add("distance", "asc", "distance", "")
 		cap.Limitations = []string{"no_native_descending_price", "no_native_ascending_rating", "rating_order_has_price_tiebreaker"}
-	case "ghotels":
-		add("price", "asc", "LOWEST_PRICE", "source_advertised_price")
-		add("rating", "desc", "HIGHEST_RATING", "")
-		add("review_count", "desc", "MOST_REVIEWED", "")
-		cap.Limitations = []string{"no_native_descending_price", "no_native_ascending_rating"}
 	case "hotelscombined":
 		add("price", "asc", "price_a", "displayed_nightly_price")
 		add("price", "desc", "price_b", "displayed_nightly_price")
@@ -167,7 +163,10 @@ func HotelSortCapabilities(source string) HotelSortingCapabilities {
 	case "google_hotels":
 		add("price", "asc", "8", "source_advertised_price")
 		add("rating", "desc", "3", "")
-		cap.Limitations = []string{"native_order_depends_on_area_search_scope", "property_search_uses_source_default_order"}
+		add("review_count", "desc", "rpc:13", "")
+		add("price", "asc", "rpc:3", "source_advertised_price")
+		add("rating", "desc", "rpc:8", "")
+		cap.Limitations = []string{"rpc_filters_use_one_batch_for_one_room", "native_order_depends_on_area_search_scope", "property_search_uses_source_default_order", "no_native_ascending_rating"}
 	default:
 		cap.Limitations = []string{"no_verified_native_sort_contract"}
 	}
@@ -189,20 +188,17 @@ func HotelOrderingFor(source, sort, order string, context ...HotelOrderingContex
 		result.Limitations = append(result.Limitations, "implicit_default_keeps_source_discovery_order")
 		return result
 	}
-	if source == "google_hotels" {
+	if source == "google_hotels" && (len(context) == 0 || !context[0].GoogleRPC) {
 		// Area and by-name fallback requests can share the same result status.
 		// Catalog controls are known, but source status alone cannot establish
 		// which route supplied the answer. Do not infer it from the sort key.
 		result.Limitations = append(result.Limitations, "source_search_scope_not_confirmed")
 		return hotelOrderingFallback(result)
 	}
-	// This bridge accepts a smaller vocabulary than the shared native
-	// normalizer. Do not advertise source ordering for an alias it ignores.
-	if source == "ghotels" && !hotelSortMember(rawSort, "", "price", "cheapest", "nightly_price", "total_price", "rating", "review_count") {
-		result.Limitations = append(result.Limitations, "sort_alias_not_supported_by_source_adapter")
-		return hotelOrderingFallback(result)
-	}
 	for _, upstream := range cap.UpstreamOrders {
+		if source == "google_hotels" && !strings.HasPrefix(upstream.SourceOrder, "rpc:") {
+			continue
+		}
 		if upstream.Sort != key || upstream.SortOrder != order {
 			continue
 		}

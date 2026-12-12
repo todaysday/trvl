@@ -1,0 +1,88 @@
+package mcp
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/MikkoParkkola/trvl/internal/ground"
+	"github.com/MikkoParkkola/trvl/internal/models"
+)
+
+func TestGroundStationWindowsAndOvernight(t *testing.T) {
+	stubDestination(t)
+	rows := groundContractFixture(4)
+	for i, stamp := range []string{"2027-03-12T23:20:00+08:00", "2027-03-12 22:30", "2027-03-12T11:00:00", "2027-03-12T14:15:00Z"} {
+		rows[i].Departure.Time = stamp
+		rows[i].Arrival.Time = "2027-03-13 06:00"
+		rows[i].Type = "bus"
+	}
+	stubGroundRoutes(t, rows)
+	got := callSearchGround(t, withArgs(map[string]any{"sort": "departure", "depart_after": "22:00", "depart_before": "02:00", "arrive_before": "06:00", "from_timezone": "Asia/Manila", "to_timezone": "Asia/Manila"}))
+	out := structuredRoutes(t, got)
+	if got.isError || len(out) != 3 || out[0]["booking_url"] != rows[3].BookingURL || out[1]["booking_url"] != rows[1].BookingURL || out[0]["arrival_day_offset"] != float64(1) || !strings.Contains(got.userText, "(+1d)") {
+		t.Fatalf("station order %s %+v", got.userText, out)
+	}
+	rows[1].Departure.Time = "2027-03-12 01:02"
+	sortGroundDisplay(rows, "departure", "USD")
+	if rows[0].Departure.Time != "2027-03-12T14:15:00Z" || rows[1].Departure.Time != "2027-03-12T23:20:00+08:00" {
+		t.Fatal("zone-less time incorrectly treated as UTC")
+	}
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{"2027-03-28T02:30", "2027-10-31T02:30"} {
+		if stationTime(raw, berlin) != raw {
+			t.Fatal("invented a DST offset")
+		}
+	}
+}
+
+func TestGroundTransferCostOrder(t *testing.T) {
+	stubDestination(t)
+	rows := groundContractFixture(3)
+	for i, id := range []string{"cheap", "better", "unknown"} {
+		rows[i].Provider = id
+		rows[i].Type = "bus"
+		rows[i].ComparablePrice = []float64{20, 23, 15}[i]
+		rows[i].Price = rows[i].ComparablePrice
+	}
+	stubGroundRoutes(t, rows)
+	got := callSearchGround(t, withArgs(map[string]any{"adults": 2, "sort": "total_cost", "transfer_costs": map[string]any{"cheap": 15, "better": 2}}))
+	out := structuredRoutes(t, got)
+	if got.isError || len(out) != 3 || out[0]["provider"] != "better" || out[2]["provider"] != "unknown" {
+		t.Fatalf("order %+v %s", out, got.errText)
+	}
+	cost := out[0]["route_cost"].(map[string]any)
+	if cost["total_with_transfers"] != float64(48) || cost["party_fare"] != float64(46) || out[2]["route_cost"].(map[string]any)["total_with_transfers"] != nil {
+		t.Fatalf("transfer accounting %+v", out)
+	}
+	for _, args := range []map[string]any{{"arrive_after": "24:00"}, {"from_timezone": "No/Zone"}, {"transfer_costs": map[string]any{"bad": -1}}, {"adults": 1, "private_cabin_for_two": true}} {
+		if _, err := parseGroundDisplayOptions(args); err == nil {
+			t.Fatalf("invalid options accepted %+v", args)
+		}
+	}
+}
+
+func TestGroundOnlyUnverifiedShowsFreshReferences(t *testing.T) {
+	stubDestination(t)
+	prev := searchGroundByNameFunc
+	t.Cleanup(func() { searchGroundByNameFunc = prev })
+	searchGroundByNameFunc = func(_ context.Context, _, _, _ string, opts ground.SearchOptions) (*models.GroundSearchResult, error) {
+		if opts.FareClass != "CABIN FOR 2" || opts.MaxPrice != 40 {
+			t.Errorf("lost args %+v", opts)
+		}
+		r := models.GroundRoute{Type: "ferry", Provider: "12go", PriceProvenance: models.PriceUnavailable, SourceRefs: []models.SourceRef{{Source: "12go", ID: "one"}}, Sources: []models.PriceSource{{Provider: "12go", Price: 45, Currency: "USD", PriceBasis: "unverified", Class: "CABIN FOR 2"}}}
+		return &models.GroundSearchResult{BudgetUnverified: []models.GroundRoute{r}}, nil
+	}
+	got := callSearchGround(t, withArgs(map[string]any{"adults": 2, "max_price": 40, "fare_class": "CABIN FOR 2"}))
+	if got.isError || len(structuredRoutes(t, got)) != 0 || got.structured["budget_unverified_count"] != float64(1) || !strings.Contains(got.userText, "budget_unverified") || strings.Contains(got.userText, "No ground routes") {
+		t.Fatalf("unverified section %+v", got)
+	}
+	r := got.structured["budget_unverified"].([]any)[0].(map[string]any)
+	if r["detail_id"] == nil || r["route_cost"] != nil || r["sources"].([]any)[0].(map[string]any)["price"] != float64(45) {
+		t.Fatalf("lost reference or invented group fare %+v", r)
+	}
+}

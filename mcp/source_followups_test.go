@@ -24,7 +24,7 @@ func TestSourceFollowupsCatalogDistinguishesEstimatesAndTripData(t *testing.T) {
 		{"hotels", "uniplaces", "property", "dated_quote", "dated_rent_estimate"},
 		{"ground", "swiss_transport", "trip", "occupancy_forecast", "seat_availability"},
 		{"ground", "regiojet", "trip", "class_fares", "final_party_total"},
-		{"ground", "12go", "snapshot_only", "", "class_fares"},
+		{"ground", "12go", "fare_recheck", "class_fares", "final_party_total"},
 	} {
 		t.Run(tc.source, func(t *testing.T) {
 			rows := travelCatalog(t, s, "providers_list", map[string]any{"category": tc.category, "provider": tc.source}).Sources

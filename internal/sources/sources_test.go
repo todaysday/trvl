@@ -14,7 +14,7 @@ func TestSourcesCanonicalScopeAndIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, hotels, err := Bind(ctx, nil, Hotels)
-	if err != nil || !reflect.DeepEqual(hotels, []string{"ghotels", "pricewin"}) {
+	if err != nil || !reflect.DeepEqual(hotels, []string{"google_hotels", "pricewin"}) {
 		t.Fatalf("hotel scope: %v %v", hotels, err)
 	}
 	_, flights, err := Bind(ctx, nil, Flights)
@@ -22,15 +22,15 @@ func TestSourcesCanonicalScopeAndIsolation(t *testing.T) {
 		t.Fatalf("flight scope: %v %v", flights, err)
 	}
 	copy := From(ctx)
-	copy[0] = "google_hotels"
-	if Selected(ctx, "google_hotels") {
+	copy[0] = "trivago"
+	if Selected(ctx, "trivago") {
 		t.Fatal("caller mutated scope")
 	}
-	if _, _, err := Bind(ctx, []string{"google_hotels"}, Hotels); err == nil {
+	if _, _, err := Bind(ctx, []string{"trivago"}, Hotels); err == nil {
 		t.Fatal("explicit options widened parent scope")
 	}
 	narrowed, selected, err := Bind(ctx, []string{"ghotels"}, Hotels)
-	if err != nil || !reflect.DeepEqual(selected, []string{"ghotels"}) || Selected(narrowed, "pricewin") {
+	if err != nil || !reflect.DeepEqual(selected, []string{"google_hotels"}) || Selected(narrowed, "pricewin") {
 		t.Fatal("narrowed options still allow another source")
 	}
 	_, all, err := Bind(ctx, []string{"all"}, Hotels)

@@ -74,7 +74,9 @@ func applyUniplacesQuote(facts, quote, offer map[string]any, opts RentalDetailOp
 		return fmt.Errorf("Uniplaces's rent, fees, deposit and complete payment schedule do not reconcile")
 	}
 	facts["dated_quote"] = quote
-	facts["security_deposit"] = map[string]any{"amount": float64(values["deposit"]) / 100, "currency": currency, "pay_to": rentalPath(quote, "deposit")["pay_to"], "refundable": nil}
+	deposit := rentalMinorDeposit(values["deposit"], currency, nil)
+	deposit["pay_to"] = rentalPath(quote, "deposit")["pay_to"]
+	facts["security_deposit"] = deposit
 	unresolved := uniplacesUnresolvedCosts(offer, opts)
 	if rentalPath(quote, "admin_fee")["exact_value"] != true {
 		unresolved = append(unresolved, "The source has not confirmed an exact admin fee.")

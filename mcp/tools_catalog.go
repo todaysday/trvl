@@ -155,8 +155,8 @@ func (s *Server) sourceCatalog(ctx context.Context, name string, args map[string
 					switch id {
 					case "hotelscombined":
 						entry.MaxRooms, entry.ChildrenInput = 1, "unsupported"
-					case "ghotels":
-						entry.MaxRooms, entry.ChildrenInput = 1, "ages"
+					case "google_hotels":
+						entry.ChildrenInput = "ages"
 					case "openbnb", "anyplace":
 						entry.MaxRooms, entry.ChildrenInput = 1, "count_only"
 					}
@@ -213,7 +213,7 @@ func (s *Server) sourceCatalog(ctx context.Context, name string, args map[string
 
 func channelKind(id string) string {
 	switch id {
-	case cars.ProviderSkyscanner, "google_hotels", "ghotels", "trivago", "hometogo", "hotelscombined", "pricewin", "google_flights", "kiwi", "skiplagged", "virail", "go2trip", "12go", "trainline", "distribusion", "ferryhopper":
+	case cars.ProviderSkyscanner, "google_hotels", "trivago", "hometogo", "hotelscombined", "pricewin", "google_flights", "kiwi", "skiplagged", "virail", "go2trip", "12go", "trainline", "distribusion", "ferryhopper":
 		return "aggregator"
 	case "transitous", "rome2rio", "swiss_transport", "vr":
 		return "planner"
@@ -295,13 +295,11 @@ func searchFilters(c sources.Category, id string) []string {
 		const dated = "location check_in check_out guests currency"
 		switch id {
 		case "google_hotels":
-			fields = dated + " children_ages rooms min_price max_price stars min_rating max_distance free_cancellation refundable_required property_type eco_certified max_pages sort"
+			fields = dated + " children_ages rooms brands special_offers min_price max_price stars min_rating max_distance free_cancellation refundable_required property_type eco_certified max_pages sort"
 		case "openbnb":
 			fields = dated + " children_ages infants pets min_price max_price max_total_price min_rating min_review_count min_bedrooms min_beds min_bathrooms property_type room_type" +
 				" sort sort_order max_pages target_results cursor superhost instant_book guest_favorite luxe private_bathroom host_languages" +
 				" place_id ne_lat ne_lng sw_lat sw_lng date_flexibility_days discover_partial_stays min_partial_nights max_partial_searches"
-		case "ghotels":
-			fields = dated + " brands special_offers children_ages min_price max_price min_rating property_type stars sort free_cancellation refundable_required eco_certified"
 		case "pricewin":
 			fields = dated + " hotel_name area rooms children_ages min_price max_price max_pages"
 		case "hotelscombined":

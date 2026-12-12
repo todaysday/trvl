@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/sources"
@@ -18,6 +19,7 @@ type BookingRoomRequest struct {
 	URL          string
 	CheckIn      string
 	CheckOut     string
+	Currency     string // defaults to USD
 	Adults       int
 	Rooms        int
 	ChildrenAges []int
@@ -36,7 +38,7 @@ func defaultFetchBookingRoomsForStay(ctx context.Context, req BookingRoomRequest
 	if err != nil {
 		return nil, err
 	}
-	// USD is requested, but a missing source currency stays unknown. The
+	// A missing source currency stays unknown. The
 	// returned currency may differ from the storefront request.
 	return fetchBookingRoomsAtURL(ctx, pageURL, "")
 }
@@ -58,9 +60,13 @@ func buildBookingStayURL(req BookingRoomRequest) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	currency := strings.ToUpper(strings.TrimSpace(req.Currency))
+	if currency == "" {
+		currency = sources.RequestUSD
+	}
 	q := url.Values{
 		"lang": {"en-us"}, "checkin": {req.CheckIn}, "checkout": {req.CheckOut},
-		"selected_currency": {sources.RequestUSD}, "group_adults": {strconv.Itoa(req.Adults)},
+		"selected_currency": {currency}, "group_adults": {strconv.Itoa(req.Adults)},
 		"no_rooms": {strconv.Itoa(req.Rooms)}, "group_children": {strconv.Itoa(len(req.ChildrenAges))},
 	}
 	for _, age := range req.ChildrenAges {

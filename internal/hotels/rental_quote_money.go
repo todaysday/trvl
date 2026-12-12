@@ -30,6 +30,13 @@ func rentalMinorAmount(value any) (int64, bool) {
 	return int64(amount), true
 }
 
+// Keep raw cents local to provider payloads. Public deposit amounts use the
+// same unit as rent whether a dated calculator was available or not.
+func rentalMinorDeposit(minor int64, currency string, refundable any) map[string]any {
+	return map[string]any{"amount": float64(minor) / 100, "amount_unit": "major_currency_unit",
+		"currency": currency, "refundable": refundable}
+}
+
 func rentalMoneyValue(value any, currency string) (int64, error) {
 	money := rentalMap(value)
 	amount, ok := rentalMinorAmount(money["amount"])

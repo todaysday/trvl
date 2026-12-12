@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// google-hotels-mcp's Brand enum describes families, including properties
+// The Google Hotels brand filter describes families, including properties
 // whose public name omits the parent chain. Keep brand's substring semantics.
 const gHotelsBrandFamilies = "IHG, BEST_WESTERN, CHOICE, HILTON, ACCOR, HYATT, MARRIOTT, WYNDHAM, FOUR_SEASONS"
 
@@ -34,7 +34,7 @@ func parseGHotelsBrands(args map[string]any) ([]string, error) {
 	for _, value := range raw {
 		key := strings.ToUpper(strings.Join(strings.Fields(strings.ReplaceAll(value, "-", " ")), "_"))
 		if !slices.Contains(valid, key) {
-			return nil, fmt.Errorf("unknown ghotels brand %q (choose %s)", value, gHotelsBrandFamilies)
+			return nil, fmt.Errorf("unknown Google Hotels brand %q (choose %s)", value, gHotelsBrandFamilies)
 		}
 		if !slices.Contains(brands, key) {
 			brands = append(brands, key)

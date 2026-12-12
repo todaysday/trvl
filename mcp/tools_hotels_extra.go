@@ -250,7 +250,7 @@ func handleSearchHotelByName(ctx context.Context, args map[string]any, elicit El
 	}
 
 	displayLoc := name
-	captureHotels(ctx, hotelSearchRequest{CheckIn: checkIn, CheckOut: checkOut}, results)
+	captureHotels(ctx, hotelSearchRequest{Location: location, CheckIn: checkIn, CheckOut: checkOut}, results)
 	if location != "" {
 		displayLoc = name + " in " + location
 	}

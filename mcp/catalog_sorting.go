@@ -25,7 +25,7 @@ func hotelOrderingBySourceSchema() map[string]any {
 		"additionalProperties": map[string]any{
 			"type": "object", "required": []string{"sort", "sort_order", "scope", "provider_status"},
 			"properties": map[string]any{
-				"sort": schemaString(), "sort_order": schemaString(), "provider_status": schemaString(),
+				"sort": schemaString(), "sort_order": schemaString(), "provider_status": schemaString(), "defaulted": schemaBoolDesc("The search used price because sort was omitted."),
 				"scope":              schemaStringDesc("upstream_before_pagination when the adapter sends the requested order before source page limits; fetched_results otherwise. If no comparable local field exists, original source order is retained with a limitation."),
 				"source_order":       schemaStringDesc("Actual native preselection, if implemented. It can remain present with fetched_results when its price basis differs from the requested total."),
 				"source_price_basis": schemaString(),

@@ -188,7 +188,8 @@ func rentalUniplacesTerms(facts map[string]any, ref models.SourceRef, body []byt
 		return fmt.Errorf("Uniplaces terms identify another offer")
 	}
 	rentalCopyTerms(facts, offer, "requisites", "restrictions", "contract", "costs")
-	facts["amount_unit"] = "minor_currency_unit"
+	rentalMap(facts["lease_terms"])["amount_unit"] = "minor_currency_unit"
+	facts["source_amount_unit"] = "minor_currency_unit"
 	conditions := rentalPath(offer, "requisites", "conditions")
 	rentalCapacity(facts, int(rentalNumber(conditions["max_guests"])), opts)
 	rentalLeaseLength(facts, opts, int(rentalNumber(conditions["minimum_nights"])), 0, 0, 0)
@@ -208,8 +209,11 @@ func rentalWunderflatsTerms(facts map[string]any, ref models.SourceRef, body []b
 		return fmt.Errorf("Wunderflats terms identify another listing")
 	}
 	rentalCopyTerms(facts, listing, "minBookingDuration", "maxBookingDuration", "rentalOption", "restrictions", "petRules", "smokingRules", "houseRulesText", "services", "pricing", "price", "currency", "deposit", "fee", "sftValue", "finalCleaningFee", "isUnlimited")
-	facts["amount_unit"] = "minor_currency_unit"
-	facts["security_deposit"] = map[string]any{"amount": listing["deposit"], "currency": listing["currency"], "amount_unit": "minor_currency_unit"}
+	rentalMap(facts["lease_terms"])["amount_unit"] = "minor_currency_unit"
+	facts["source_amount_unit"] = "minor_currency_unit"
+	if deposit, ok := rentalMinorAmount(listing["deposit"]); ok && facts["listing_scope"] != "group" && listing["partOfGroup"] != true && bluegroundCurrencyRe.MatchString(rentalText(listing["currency"])) {
+		facts["security_deposit"] = rentalMinorDeposit(deposit, rentalText(listing["currency"]), true)
+	}
 	// A group only proves membership. Its rates/capacity cannot establish the
 	// selected unit's availability, even when a stale availableFrom exists.
 	if facts["listing_scope"] != "group" {

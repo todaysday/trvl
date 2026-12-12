@@ -12,9 +12,9 @@ import (
 
 func TestMCPHotelPollingStartsBeforeGoogleCompletes(t *testing.T) {
 	started := make(chan struct{})
-	testutil.ConfigureMCPSource(t, "ghotels", map[string]func(map[string]any) any{"search_hotels": func(map[string]any) any {
+	testutil.ConfigureMCPSource(t, "openbnb", map[string]func(map[string]any) any{"airbnb_search": func(map[string]any) any {
 		close(started)
-		return map[string]any{"results": []any{}}
+		return map[string]any{"listings": []any{}}
 	}})
 	previous := fetchHotelPageFullFn
 	t.Cleanup(func() { fetchHotelPageFullFn = previous })
@@ -26,7 +26,7 @@ func TestMCPHotelPollingStartsBeforeGoogleCompletes(t *testing.T) {
 		}
 		return parseResult{}, nil
 	}
-	result, err := SearchHotelsWithClient(context.Background(), batchexec.NewClient(), "Manila", HotelSearchOptions{Sources: []string{"google_hotels", "ghotels"}, CheckIn: "2027-07-11", CheckOut: "2027-07-13", Currency: "USD", CenterLat: 14.6, CenterLon: 121, MaxPages: 1})
+	result, err := SearchHotelsWithClient(context.Background(), batchexec.NewClient(), "Manila", HotelSearchOptions{Sources: []string{"google_hotels", "openbnb"}, CheckIn: "2027-07-11", CheckOut: "2027-07-13", Currency: "USD", CenterLat: 14.6, CenterLon: 121, MaxPages: 1})
 	if err != nil || result == nil || !result.Success {
 		t.Fatalf("parallel polling: %#v %v", result, err)
 	}
@@ -39,24 +39,12 @@ func TestMCPHotelSelectionSkipsNativeAndKeepsOpaqueReference(t *testing.T) {
 		t.Error("unselected Google was called")
 		return parseResult{}, nil
 	}
-	testutil.ConfigureMCPSource(t, "ghotels", map[string]func(map[string]any) any{"search_hotels": func(args map[string]any) any {
-		if args["adults"] != float64(2) || args["children"] != float64(1) {
-			t.Errorf("occupancy changed: %#v", args)
-		}
-		return map[string]any{"results": []any{map[string]any{"name": "Hotel Fixture", "entity_key": "/g/opaque_not_native", "latitude": 14.6, "longitude": 121.0, "price": map[string]any{"amount": 100, "currency": "USD", "check_in": "2027-04-01", "check_out": "2027-04-03"}}}}
-	}})
-	opts := HotelSearchOptions{Sources: []string{"ghotels"}, CheckIn: "2027-04-01", CheckOut: "2027-04-03", Currency: "USD", Guests: 3, ChildrenAges: []int{7}, Rooms: 1, CenterLat: 14.6, CenterLon: 121.0}
-	result, err := SearchHotelsWithClient(context.Background(), batchexec.NewClient(), "Manila", opts)
-	if err != nil || result == nil || len(result.Hotels) != 1 {
-		t.Fatalf("search: %#v %v", result, err)
+	// An opaque entity key must never be passed to the native room page.
+	h := models.HotelResult{HotelID: "/g/opaque_not_native", SourceRefs: []models.SourceRef{{Source: "google_hotels", Namespace: GoogleEntityNamespace, ID: "/g/opaque_not_native"}}}
+	if NativeHotelID(h) != "" {
+		t.Fatal("entity key sent as a Google place ID")
 	}
-	hotel := result.Hotels[0]
-	if len(hotel.SourceRefs) != 1 || hotel.SourceRefs[0].ID != "/g/opaque_not_native" || NativeHotelID(hotel) != "" || hotel.BookingURL != "" {
-		t.Fatalf("source identity was reinterpreted: %#v", hotel)
-	}
-	if len(result.ProviderStatuses) != 1 || result.ProviderStatuses[0].ID != "ghotels" {
-		t.Fatalf("unselected provider statuses: %#v", result.ProviderStatuses)
-	}
+	opts := HotelSearchOptions{}
 	opts.Sources = []string{"misspelled"}
 	if _, err := SearchHotelsWithClient(context.Background(), batchexec.NewClient(), "Manila", opts); err == nil {
 		t.Fatal("unknown source accepted")
@@ -89,7 +77,7 @@ func TestMCPHotelTaskBudgetDoesNotShortenPollingOrExtendNative(t *testing.T) {
 
 func TestMCPHotelDisabledSelectionIsNotSuccessfulEmpty(t *testing.T) {
 	t.Setenv("TRVL_MCP_CONFIG", "")
-	opts := HotelSearchOptions{Sources: []string{"ghotels"}, CheckIn: "2027-04-01", CheckOut: "2027-04-03", Currency: "USD", Guests: 2, CenterLat: 14.6, CenterLon: 121.0}
+	opts := HotelSearchOptions{Sources: []string{"openbnb"}, CheckIn: "2027-04-01", CheckOut: "2027-04-03", Currency: "USD", Guests: 2, CenterLat: 14.6, CenterLon: 121.0}
 	r, err := SearchHotelsWithClient(context.Background(), batchexec.NewClient(), "Manila", opts)
 	if err != nil || r.Success || len(r.ProviderStatuses) != 1 || r.ProviderStatuses[0].Status != models.StatusNotConfigured {
 		t.Fatalf("disabled source: %#v %v", r, err)

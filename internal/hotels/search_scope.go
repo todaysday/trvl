@@ -67,7 +67,7 @@ func scopedAuxTasks(tasks []hotelAuxTask, scope HotelSearchScope) []hotelAuxTask
 		return tasks
 	}
 	return slices.DeleteFunc(tasks, func(task hotelAuxTask) bool {
-		return task.id != "booking" && task.id != "ghotels" && task.id != "openbnb" && task.id != "pricewin"
+		return task.id != "booking" && task.id != "openbnb" && task.id != "pricewin"
 	})
 }
 

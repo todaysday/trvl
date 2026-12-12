@@ -233,6 +233,11 @@ func extractOrganicHotels(data any, currency string) []models.HotelResult {
 			}
 
 			hotel := parseOrganicHotel(hotelEntry, currency)
+			// Only fall back to an opaque key on a card with no native ID.
+			// Existing HTML cards keep their price and review detail route.
+			if hotel.HotelID == "" && ValidGoogleEntityKey(googleRPCText(hotelEntry, 20)) {
+				_, hotel.SourceRefs = googleRPCRefs(hotelEntry)
+			}
 			if hotel.Name != "" {
 				hotels = append(hotels, hotel)
 			}

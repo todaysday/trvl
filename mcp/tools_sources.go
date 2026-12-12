@@ -171,7 +171,7 @@ func withSourcesSchema(tool ToolDef) ToolDef {
 		return tool
 	}
 	tool.InputSchema.Properties = maps.Clone(tool.InputSchema.Properties)
-	tool.InputSchema.Properties["sources"] = Property{Type: "array", Items: &Property{Type: "string"}, Description: "Restrict acquisition sources for this request and composed subsearches. Omit or use [all] for active defaults. New IDs: openbnb, ghotels, pricewin, hotelscombined, virail, go2trip, 12go; native IDs such as google_hotels, trivago, booking, google_flights, kiwi, db remain available. Unknown IDs are rejected before provider calls. Configured independent MCPs participate in all; missing ones are reported when explicitly selected."}
+	tool.InputSchema.Properties["sources"] = Property{Type: "array", Items: &Property{Type: "string"}, Description: "Restrict acquisition sources for this request and composed subsearches. Omit or use [all] for active defaults. New IDs: openbnb, pricewin, hotelscombined, virail, go2trip, 12go; native IDs such as google_hotels, trivago, booking, google_flights, kiwi, db remain available. Unknown IDs are rejected before provider calls. The single google_hotels source includes brand families, amenities and deals. Missing adapters are reported when explicitly selected."}
 	if tool.Name == "search_cars" {
 		tool.InputSchema.Properties["sources"] = Property{Type: "array", Items: &Property{Type: "string"}, Description: "Limit rental-car searches to source IDs from providers_list(category=cars), e.g. skyscanner. Omit or use [all] for defaults."}
 	}
@@ -265,6 +265,7 @@ func hotelSourceRef(args map[string]any) (*models.SourceRef, error) {
 	} else {
 		return nil, nil
 	}
+	normalizeGoogleRef(&ref)
 	names, err := sources.Normalize([]string{ref.Source}, sources.Hotels)
 	if err != nil || len(names) != 1 {
 		if err == nil {
@@ -296,8 +297,8 @@ func prepareHotelDetail(ctx context.Context, args map[string]any) (context.Conte
 		return ctx, args, nil, err
 	}
 	if ref.Source == "google_hotels" {
-		if ref.ID == "" {
-			return ctx, args, nil, fmt.Errorf("native Google detail requires source_ref.id")
+		if !hotelDetailSupported(*ref) {
+			return ctx, args, nil, fmt.Errorf("native Google detail requires a valid source_ref.id and matching namespace")
 		}
 		args = maps.Clone(args)
 		args["hotel_id"] = ref.ID
@@ -320,7 +321,16 @@ func sourceHotelDetails(ctx context.Context, args map[string]any, ref models.Sou
 	if children := argIntSlice(args, "children_ages"); children != nil {
 		params["children_ages"] = children
 	}
-	details, err := sourceHotelDetailsFunc(ctx, ref.Source, kind, params)
+	var details any
+	var err error
+	if ref.Source == "google_hotels" && ref.Namespace == googleEntityNS {
+		if kind == "reviews" {
+			return nil, nil, fmt.Errorf("use get_details with stay dates to read the Google entity review sample")
+		}
+		details, err = fetchHotelDetails(ctx, ref, params)
+	} else {
+		details, err = sourceHotelDetailsFunc(ctx, ref.Source, kind, params)
+	}
 	if err != nil {
 		return nil, nil, err
 	}

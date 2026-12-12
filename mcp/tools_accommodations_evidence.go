@@ -779,7 +779,7 @@ func accommodationEvidenceHasWarning(evidence []models.AccommodationEvidence, wa
 func accommodationSearchSummary(resp accommodationSearchResponse) string {
 	summary := accommodationSearchSummaryText(resp)
 	if len(resp.MonthlyAlternatives) > 0 {
-		summary += " See monthly_alternatives for monthly listings. Verify prices, availability and lease terms separately."
+		summary += " See monthly_alternatives for monthly listings. Prefer cost.known_total over advertised rent. Verify incomplete charges, availability and lease terms separately."
 		for _, alt := range resp.MonthlyAlternatives {
 			if o := alt.MonthlyOption; o != nil {
 				summary += fmt.Sprintf(" The comparison assumes a lease through %s and spreads the full rent across %d requested nights.", o.RentalCheckOut, o.RequestedNights)

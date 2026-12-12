@@ -9,6 +9,7 @@ import (
 
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/serpapi"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 const serpapiFallbackNotice = "verified via SerpAPI Google Hotels property details after Google returned no booking partner prices"
@@ -21,7 +22,7 @@ var (
 )
 
 func trySerpAPIPriceFallback(ctx context.Context, opts HotelPriceOpts) *models.HotelPriceResult {
-	if strings.TrimSpace(serpapiAPIKeyFunc()) == "" {
+	if len(sources.From(ctx)) != 0 || strings.TrimSpace(serpapiAPIKeyFunc()) == "" {
 		return nil
 	}
 
@@ -35,8 +36,8 @@ func trySerpAPIPriceFallback(ctx context.Context, opts HotelPriceOpts) *models.H
 		opts.CheckIn,
 		opts.CheckOut,
 		opts.Currency,
-		2,
-		nil,
+		opts.Guests,
+		opts.ChildrenAges,
 	)
 	result, err := serpapiSearchHotelsFunc(ctx, searchOpts)
 	if err != nil || result == nil {
@@ -69,7 +70,7 @@ func trySerpAPIPriceFallback(ctx context.Context, opts HotelPriceOpts) *models.H
 }
 
 func trySerpAPIRoomFallback(ctx context.Context, opts RoomSearchOptions) ([]RoomType, string, string) {
-	if strings.TrimSpace(serpapiAPIKeyFunc()) == "" {
+	if opts.Rooms > 1 || len(sources.From(ctx)) != 0 || strings.TrimSpace(serpapiAPIKeyFunc()) == "" {
 		return nil, "", ""
 	}
 
@@ -78,16 +79,12 @@ func trySerpAPIRoomFallback(ctx context.Context, opts RoomSearchOptions) ([]Room
 		return nil, "", ""
 	}
 
-	guests := opts.Guests
-	if guests <= 0 {
-		guests = 2
-	}
 	searchOpts := serpapiFallbackSearchOptions(
 		query,
 		opts.CheckIn,
 		opts.CheckOut,
 		opts.Currency,
-		guests,
+		opts.adults(),
 		opts.ChildrenAges,
 	)
 	// google_hotels returns ~20 properties per page. A specific requested

@@ -27,7 +27,7 @@ for each fork source:
 ## Acceptance
 
 - Successful, partial, failed and timed-out searches are classified distinctly; disabled, unconfigured and unsupported operations do not count as source failures.
-- Provider listing and health show the seven fork sources without network probes or secrets.
+- Provider listing and health show the six fork sources without network probes or secrets.
 - Search outputs remain unchanged and no release build or deployment is performed in this change.
 
 ## Limitations

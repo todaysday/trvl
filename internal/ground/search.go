@@ -60,6 +60,8 @@ type SearchOptions struct {
 	Providers             []string // Filter to specific providers; empty = all
 	ExcludeProviders      []string // Skip these providers even when otherwise enabled
 	MaxPrice              float64  // 0 = no limit
+	FareClass             string   // exact carrier class label, ignoring case and repeated spaces
+	PrivateCabinForTwo    bool     // requires explicit private occupancy for two
 	Type                  string   // "bus", "train", or empty for all
 	NoCache               bool     // bypass response cache
 	AllowBrowserFallbacks bool     // opt in to browser/curl/cookie-assisted providers
@@ -119,6 +121,9 @@ func SearchByName(ctx context.Context, from, to, date string, opts SearchOptions
 	ctx, opts.Sources, sourceErr = sources.Bind(ctx, opts.Sources, sources.Ground)
 	if sourceErr != nil {
 		return nil, sourceErr
+	}
+	if opts.PrivateCabinForTwo && opts.Adults != 2 {
+		return nil, fmt.Errorf("private_cabin_for_two requires adults=2")
 	}
 	if opts.Adults <= 0 {
 		opts.Adults = 1
@@ -222,7 +227,7 @@ func SearchByName(ctx context.Context, from, to, date string, opts SearchOptions
 // currency, provider filters, price and type filters, browser fallbacks. The
 // cache key appends savingsoff to it; the savings-pass memo uses it as is.
 func groundTripKey(from, to, date string, opts SearchOptions) string {
-	return fmt.Sprintf("sources=%s|mcp=%s|adults=%d|", sources.Key(opts.Sources), sources.ConfigurationKey(), max(1, opts.Adults)) + fmt.Sprintf("%s|%s|%s|%s|%s|%.2f|%s|%t|x=%s", from, to, date, opts.Currency, groundProviderKey(opts), opts.MaxPrice, opts.Type, browserFallbacksEnabled(opts), groundExcludeKey(opts))
+	return fmt.Sprintf("ground_v2|sources=%s|mcp=%s|adults=%d|class=%q|private=%t|", sources.Key(opts.Sources), sources.ConfigurationKey(), max(1, opts.Adults), opts.FareClass, opts.PrivateCabinForTwo) + fmt.Sprintf("%s|%s|%s|%s|%s|%g|%s|%t|x=%s", from, to, date, opts.Currency, groundProviderKey(opts), opts.MaxPrice, opts.Type, browserFallbacksEnabled(opts), groundExcludeKey(opts))
 }
 
 // groundPassKey is the savings-pass memo key for a ground trip.
@@ -270,6 +275,10 @@ func searchRoundTripByName(ctx context.Context, from, to, date, returnDate strin
 		for i := range res.Routes {
 			res.Routes[i].Direction = dir
 			combined.Routes = append(combined.Routes, res.Routes[i])
+		}
+		for _, route := range res.BudgetUnverified {
+			route.Direction = dir
+			combined.BudgetUnverified = append(combined.BudgetUnverified, route)
 		}
 		for _, fare := range res.AlternativeDates {
 			fare.Direction = dir
@@ -698,6 +707,15 @@ func searchByNameCore(ctx context.Context, from, to, date string, opts SearchOpt
 	// Classify native fares before normalization captures their raw source
 	// quotes, so the resolver preserves estimated/unavailable provenance.
 	classifyGroundProvenance(allRoutes)
+	for i := range allRoutes {
+		for j := range allRoutes[i].Sources {
+			q := &allRoutes[i].Sources[j]
+			if q.PriceBasis == "per_cabin" && q.Cabin == "private_for_two" && q.Passengers == nil && opts.Adults == 2 {
+				party := 2
+				q.Passengers = &party
+			}
+		}
+	}
 
 	// Normalize currencies for truthful cross-currency ranking BEFORE filter
 	// (so MaxPrice uses comparable numbers) and BEFORE resolve. Target mirrors
@@ -733,10 +751,13 @@ func searchByNameCore(ctx context.Context, from, to, date string, opts SearchOpt
 	beforeResolution := opts
 	beforeResolution.MaxPrice = 0
 	allRoutes = filterGroundRoutes(allRoutes, beforeResolution)
-	allRoutes = models.ResolveGroundSources(allRoutes)
-	if opts.MaxPrice > 0 {
-		allRoutes = slices.DeleteFunc(allRoutes, func(r models.GroundRoute) bool { return !groundWithinBudget(r, opts.MaxPrice) })
+	if opts.FareClass != "" || opts.PrivateCabinForTwo {
+		allRoutes = selectGroundFares(allRoutes, opts)
+		// Calendar minima carry no fare class.
+		alternatives = nil
 	}
+	allRoutes = models.ResolveGroundSources(allRoutes)
+	allRoutes, unverified := partitionGroundBudget(allRoutes, opts.MaxPrice)
 
 	// Sort by comparable price (cross-currency truthful). See sortGroundRoutes.
 	sortGroundRoutes(allRoutes)
@@ -748,6 +769,7 @@ func searchByNameCore(ctx context.Context, from, to, date string, opts SearchOpt
 		Count:            len(allRoutes),
 		Routes:           allRoutes,
 		AlternativeDates: alternatives,
+		BudgetUnverified: unverified,
 		ProviderStatuses: statuses,
 		Completeness:     models.ComputeCompleteness(statuses),
 	}

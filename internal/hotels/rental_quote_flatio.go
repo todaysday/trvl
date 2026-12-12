@@ -175,6 +175,22 @@ func rentalFlatioQuote(facts map[string]any, ref models.SourceRef, body []byte, 
 	}
 	stay := facts["stay_quote"].(map[string]any)
 	stay["price_components"] = components
+	// Only copy an explicitly identified full-stay rent. A standalone
+	// monthly or nightly price is not part of this dated breakdown.
+	var rent float64
+	for _, raw := range components {
+		item := rentalMap(raw)
+		if strings.EqualFold(rentalText(item["name"]), "Rent per stay") {
+			if rent != 0 || item["priceCurrency"] != nil && item["priceCurrency"] != currency {
+				rent = 0
+				break
+			}
+			rent = rentalNumber(item["price"])
+		}
+	}
+	if rent > 0 && rent <= total {
+		stay["source_rent_total"] = rent
+	}
 	stay["occupancy_verified"] = facts["room_occupancy_verified"]
 	stay["price_note"] = "The property's dated total includes the rent and service fee listed below. Capacity is checked separately; additional guest, pet or local tax charges are not independently verified."
 	// Return the refundable security deposit separately; it is not rent.

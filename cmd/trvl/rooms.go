@@ -140,7 +140,7 @@ func resolveRoomAvailabilityForParty(ctx context.Context, hotelQuery, checkIn, c
 			CheckOut:     checkOut,
 			Currency:     currency,
 			Location:     location,
-			Guests:       adults,
+			Guests:       adults + len(children),
 			ChildrenAges: children,
 			Rooms:        rooms,
 		}
@@ -187,7 +187,7 @@ func resolveRoomAvailabilityForParty(ctx context.Context, hotelQuery, checkIn, c
 		Location:     hint,
 		LocationKind: hotels.LocationHotelQuery,
 		BookingURL:   hotels.BookingSourceURL(*hotel),
-		Guests:       adults,
+		Guests:       adults + len(children),
 		ChildrenAges: children,
 		Rooms:        rooms,
 	}

@@ -20,6 +20,7 @@ import (
 // used by monthly comparisons. No quote is inferred from an advertised rent.
 type RentalDetailOptions struct {
 	CheckIn, CheckOut string
+	RequestedCheckOut string // optional original checkout of a full-month alternative
 	Adults, Rooms     int
 	ChildrenAges      []int
 	Infants, Pets     int
@@ -58,6 +59,10 @@ func (o RentalDetailOptions) normalized() (RentalDetailOptions, error) {
 			return o, fmt.Errorf("child ages must be 0-17")
 		}
 	}
+	if o.RequestedCheckOut != "" && o.RequestedCheckOut != o.CheckOut &&
+		(o.CheckOut == "" || MonthlyComparisonCheckOut(o.CheckIn, o.RequestedCheckOut) != o.CheckOut) {
+		return o, fmt.Errorf("requested_check_out does not match this monthly lease")
+	}
 	if o.CheckIn == "" && o.CheckOut == "" {
 		return o, nil
 	}
@@ -83,7 +88,10 @@ func RentalListingDetailsForStay(ctx context.Context, ref models.SourceRef, opti
 	if err != nil {
 		return nil, err
 	}
-	requestedOut := opts.CheckOut
+	requestedOut := opts.RequestedCheckOut
+	if requestedOut == "" {
+		requestedOut = opts.CheckOut
+	}
 	if MonthlyOnlyProvider(ref.Source) {
 		if end := MonthlyComparisonCheckOut(opts.CheckIn, opts.CheckOut); end != "" {
 			opts.CheckOut = end
@@ -155,7 +163,8 @@ func rentalRequestedStay(facts map[string]any, opts RentalDetailOptions, request
 		return
 	}
 	facts["checked_stay"] = map[string]any{
-		"check_in": opts.CheckIn, "check_out": opts.CheckOut, "requested_check_out": requestedOut,
+		"rental_check_out": opts.CheckOut,
+		"check_in":         opts.CheckIn, "check_out": opts.CheckOut, "requested_check_out": requestedOut,
 		"adults": opts.Adults, "children_ages": opts.ChildrenAges, "infants": opts.Infants, "pets": opts.Pets,
 		"rooms": opts.Rooms,
 	}

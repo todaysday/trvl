@@ -1,6 +1,7 @@
 package travelmcp
 
 import (
+	"cmp"
 	"context"
 	"os"
 
@@ -94,9 +95,34 @@ var (
 	combinedCardRating       = regexp.MustCompile(`review score of ([0-9.]+) based on ([0-9,]+) reviews?`)
 )
 
+func combinedFreeCancellation(terms string) bool {
+	terms = strings.Join(strings.Fields(strings.ToLower(terms)), " ")
+	if !strings.Contains(terms, "free cancellation") {
+		return false
+	}
+	for _, negative := range []string{"no free cancellation", "without free cancellation", "free cancellation not", "free cancellation is not", "non-refundable", "nonrefundable", "non refundable"} {
+		if strings.Contains(terms, negative) {
+			return false
+		}
+	}
+	return true
+}
+
 // combinedParseRendered only accepts rates from the dated search results page.
 func combinedParseRendered(data []combinedRendered, target string, req HotelRequest) []models.HotelResult {
 	out := make([]models.HotelResult, 0, len(data))
+	// Preserve the source's native filter parameter in the property reference.
+	// This works for both stateless detail reads and cached detail IDs.
+	scope, err := combinedFilters(req)
+	if err != nil {
+		return nil
+	}
+	if scope == "" {
+		// A dated single-property refresh carries its filters in the URL.
+		if u, err := url.Parse(target); err == nil {
+			scope = u.Query().Get("fs")
+		}
+	}
 	for _, row := range data {
 		if row.Name == "" || !strings.HasPrefix(row.Price, "$") {
 			continue
@@ -121,8 +147,13 @@ func combinedParseRendered(data []combinedRendered, target string, req HotelRequ
 			derived = "total_price"
 		}
 		bookingURL := target
-		detailURL := combinedDetailReference(row.DetailURL)
+		detailURL := combinedScopedReference(row.DetailURL, scope)
 		if detailURL != "" {
+			u, _ := url.Parse(detailURL)
+			path := combinedDetailPath.FindStringSubmatch(u.Path)
+			if req.CheckIn != "" && req.CheckIn != path[2] || req.CheckOut != "" && req.CheckOut != path[3] || req.Adults > 0 && strconv.Itoa(req.Adults) != path[4] {
+				continue
+			}
 			bookingURL = detailURL
 		}
 		source := models.PriceSource{
@@ -131,7 +162,7 @@ func combinedParseRendered(data []combinedRendered, target string, req HotelRequ
 		if strings.Contains(strings.ToLower(row.PriceTerms), "includes taxes") {
 			source.Warnings = []string{"hotelscombined_price_marked_tax_inclusive"}
 		}
-		if strings.Contains(strings.ToLower(row.PriceTerms), "free cancellation") {
+		if combinedFreeCancellation(row.PriceTerms) {
 			v := true
 			source.Refundable = &v
 			source.CancellationPolicy = "Free cancellation"
@@ -160,7 +191,7 @@ func combinedParseRendered(data []combinedRendered, target string, req HotelRequ
 			quote.NightlyPrice, quote.TotalPrice = 0, 0
 			quote.Warnings = []string{"hotelscombined_offer_price_basis_unverified"}
 			quote.Refundable, quote.CancellationPolicy = nil, ""
-			if strings.Contains(strings.ToLower(offer.Terms), "free cancellation") {
+			if combinedFreeCancellation(offer.Terms) {
 				v := true
 				quote.Refundable = &v
 				quote.CancellationPolicy = "Free cancellation"
@@ -291,7 +322,9 @@ func searchHotelsCombined(ctx context.Context, req HotelRequest) ([]models.Hotel
 	wg.Wait()
 	for page := 2; page <= pages; page++ {
 		if results[page-1].err != nil {
-			return combinedFilterRows(rows, req), fmt.Errorf("HotelsCombined page %d: %w", page, results[page-1].err)
+			filtered := combinedFilterRows(rows, req)
+			combinedCacheSearchRows(filtered, req)
+			return filtered, fmt.Errorf("HotelsCombined page %d: %w", page, results[page-1].err)
 		}
 		rows = append(rows, results[page-1].rows...)
 	}
@@ -330,9 +363,20 @@ func combinedFilterRows(rows []models.HotelResult, req HotelRequest) []models.Ho
 			}
 		}
 		filtered = append(filtered, row)
-		if req.Limit > 0 && len(filtered) >= req.Limit {
-			break
-		}
+	}
+	// Rank the entire fetched window before cutting to the requested count.
+	// Missing counts stay last in both directions. HC has no verified local
+	// recency/popularity field and its dated cards all cover the same nights.
+	if key, order := sources.NormalizeHotelSort(req.Sort, req.SortOrder); key == "review_count" {
+		slices.SortStableFunc(filtered, func(a, b models.HotelResult) int {
+			if a.ReviewCount == 0 || b.ReviewCount == 0 || order == "desc" {
+				return cmp.Compare(b.ReviewCount, a.ReviewCount)
+			}
+			return cmp.Compare(a.ReviewCount, b.ReviewCount)
+		})
+	}
+	if req.Limit > 0 && len(filtered) > req.Limit {
+		filtered = filtered[:req.Limit]
 	}
 	return filtered
 }
@@ -366,7 +410,7 @@ func combinedSearchOptions(target string, req HotelRequest) (string, error) {
 	q := u.Query()
 	order := sources.HotelOrderingFor("hotelscombined", req.Sort, req.SortOrder)
 	switch order.Sort {
-	case "recommended", "cheapest", "price", "nightly_price", "total_price", "rating", "stars", "distance":
+	case "recommended", "cheapest", "price", "nightly_price", "total_price", "rating", "stars", "distance", "newest", "popularity", "review_count", "nights_covered":
 		// Unsupported reverse directions keep discovery order; only fetched
 		// rows can then be ranked. Never reverse the first ascending page.
 		q.Del("sort")
@@ -376,6 +420,19 @@ func combinedSearchOptions(target string, req HotelRequest) (string, error) {
 	default:
 		return "", fmt.Errorf("HotelsCombined sort %q is not supported", req.Sort)
 	}
+	scope, err := combinedFilters(req)
+	if err != nil {
+		return "", err
+	}
+	q.Del("fs")
+	if scope != "" {
+		q.Set("fs", scope)
+	}
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}
+
+func combinedFilters(req HotelRequest) (string, error) {
 	var filters []string
 	if req.MinPrice < 0 || req.MaxPrice < 0 || req.MaxPrice > 0 && req.MinPrice > req.MaxPrice {
 		return "", errors.New("invalid HotelsCombined price range")
@@ -472,11 +529,7 @@ func combinedSearchOptions(target string, req HotelRequest) (string, error) {
 		}
 		filters = append(filters, "providers="+prefix+strings.Join(sites, ","))
 	}
-	if len(filters) > 0 {
-		q.Set("fs", strings.Join(filters, ";"))
-	}
-	u.RawQuery = q.Encode()
-	return u.String(), nil
+	return strings.Join(filters, ";"), nil
 }
 
 func combinedFetchRendered(ctx context.Context, target, marker string) (string, error) {

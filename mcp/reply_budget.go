@@ -62,7 +62,7 @@ func fitBudgetedReply[T any](rows []T, drop func([]T) ([]T, bool), build func([]
 			if acc, ok := data.(accommodationSearchResponse); ok {
 				count = len(acc.Candidates) + len(acc.Offers) + len(acc.RejectedOffers) + len(acc.MonthlyAlternatives)
 			}
-			reserve = 800 + count*detailIDBytes + openBNBReplySpace(data)
+			reserve = 800 + count*detailIDBytes + openBNBReplySpace(data) + monthlyReplySpace(data)
 		}
 		if len(raw)+reserve < replyBudget {
 			return content, data, nil

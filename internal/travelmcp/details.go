@@ -87,29 +87,6 @@ func Details(ctx context.Context, source, kind string, params map[string]any) (a
 				args["children"] = childCount(ages)
 			}
 		}
-	case "ghotels":
-		if number(params["rooms"]) > 1 {
-			return nil, fmt.Errorf("%w: ghotels cannot price multiple rooms", ErrUnsupported)
-		}
-		if kind == "reviews" {
-			return nil, fmt.Errorf("%w: ghotels has no review pagination tool; its detail response may include a sample", ErrUnsupported)
-		}
-		if id == "" {
-			return nil, fmt.Errorf("%w: pass the original ghotels entity_key", ErrUnsupported)
-		}
-		tool = "get_hotel_details"
-		args["entity_key"] = id
-		for _, key := range []string{"check_in", "check_out", "adults", "currency"} {
-			if v, ok := params[key]; ok {
-				args[key] = v
-			}
-		}
-		ages := params["children_ages"]
-		children := childCount(ages)
-		args["children"] = children
-		if children > 0 {
-			args["child_ages"] = ages
-		}
 	case "pricewin":
 		if kind == "reviews" {
 			return nil, fmt.Errorf("%w: PriceWin exposes no standalone reviews tool", ErrUnsupported)

@@ -12,7 +12,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-SOURCES = {"openbnb", "ghotels", "pricewin", "virail", "go2trip", "hotelscombined", "12go"}
+SOURCES = {"openbnb", "pricewin", "virail", "go2trip", "hotelscombined", "12go"}
 
 
 def write_atomic(path: Path, value: dict) -> None:

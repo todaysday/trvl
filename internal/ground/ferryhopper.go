@@ -528,6 +528,13 @@ func ferryhopperBuildRoutes(itineraries []ferryhopperItinerary) []models.GroundR
 				if option.Class == "" {
 					option.Class = fare.Type
 				}
+				cabin, unit := models.GroundFareTerms(option.Class)
+				option.Cabin = cabin
+				if unit != "" {
+					// No party is sent to Ferryhopper. Leave this quote out
+					// of the headline unless a search confirms its occupancy.
+					option.PriceBasis = unit
+				}
 				fares = append(fares, option)
 			}
 		}

@@ -50,8 +50,7 @@ func intentParameters(schema InputSchema) string {
 			optional = append(optional, name+":"+kind)
 		}
 	}
-	// The same list is returned in text and structuredContent. Keep every
-	// name and type, but avoid duplicating a space after each separator.
+	// Structured clients get the full type for every parameter.
 	return strings.Join(append(required, optional...), ",")
 }
 
@@ -79,7 +78,13 @@ func (s *Server) listTravelIntents(_ context.Context, _ map[string]any, _ Elicit
 			ReadOnly: def.Annotations != nil && def.Annotations.ReadOnlyHint,
 		}
 		intents = append(intents, entry)
-		fmt.Fprintf(&text, "\n%s(%s) — %s", name, entry.Parameters, entry.Description)
+		// Keep the text copy within the response limit as the registry grows.
+		// Preserve every key and required marker, with types in structuredContent.
+		keys := strings.Split(entry.Parameters, ",")
+		for i, key := range keys {
+			keys[i], _, _ = strings.Cut(key, ":")
+		}
+		fmt.Fprintf(&text, "\n%s(%s) — %s", name, strings.Join(keys, ","), entry.Description)
 	}
 	return []ContentBlock{{Type: "text", Text: text.String()}}, map[string]any{
 		"count": len(intents), "guide": guide, "intents": intents,

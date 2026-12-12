@@ -28,9 +28,6 @@ type HotelRequest struct {
 
 	Superhost, InstantBook                                                                                           bool
 	RoomType                                                                                                         string
-	Brands                                                                                                           []string
-	SpecialOffers                                                                                                    bool
-	EcoCertified                                                                                                     bool
 	HotelName, Area                                                                                                  string
 	HotelsCombinedStyles, HotelsCombinedDeals, HotelsCombinedTypes, HotelsCombinedSites, HotelsCombinedExcludedSites []string
 	Location, CheckIn, CheckOut, Currency, Sort, PropertyType                                                        string
@@ -60,6 +57,10 @@ var ErrDisabled = errors.New("MCP source is disabled")
 var ErrUnsupported = errors.New("source does not support the requested operation")
 
 func sourceConfig(source string) (mcpbridge.Config, error) {
+	// Never start a removed backend from an old mounted config.
+	if source == "ghotels" {
+		return mcpbridge.Config{}, ErrUnsupported
+	}
 	path := os.Getenv("TRVL_MCP_CONFIG")
 	if path == "" {
 		return mcpbridge.Config{}, ErrNotConfigured
@@ -178,7 +179,7 @@ func SearchHotelsWithMetadata(ctx context.Context, source string, req HotelReque
 		rows, err := searchHotelsCombined(ctx, req)
 		return rows, providerStatus(source, len(rows), err), nil
 	}
-	if req.Rooms != 1 && (source == "openbnb" || source == "ghotels") {
+	if req.Rooms != 1 && source == "openbnb" {
 		return nil, providerStatus(source, 0, fmt.Errorf("%w: source cannot price multiple rooms", ErrUnsupported)), nil
 	}
 	ctx, client, close, err := connect(ctx, source)
@@ -190,8 +191,6 @@ func SearchHotelsWithMetadata(ctx context.Context, source string, req HotelReque
 	switch source {
 	case "openbnb":
 		hotels, metadata, err = searchOpenBNB(ctx, client, req)
-	case "ghotels":
-		hotels, err = searchGHotels(ctx, client, req)
 	case "pricewin":
 		hotels, err = searchPriceWinHotels(ctx, client, req)
 	default:

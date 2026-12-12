@@ -43,7 +43,7 @@ func TestMCPSmartSourceScopeIsInheritedWithoutWidening(t *testing.T) {
 			t.Error("router global selection leaked as category-specific args")
 		}
 		_, selected, err := sources.Bind(ctx, nil, sources.Hotels)
-		if err != nil || !reflect.DeepEqual(selected, []string{"ghotels"}) || sources.Selected(ctx, "google_hotels") {
+		if err != nil || !reflect.DeepEqual(selected, []string{"google_hotels"}) || sources.Selected(ctx, "trivago") {
 			t.Errorf("lost inherited scope %v %v", selected, err)
 		}
 		return nil, map[string]any{"success": true}, nil
@@ -100,7 +100,7 @@ func TestMCPHotelDetailsNeverUseRemoteIDAsNative(t *testing.T) {
 		if sources.Selected(ctx, "google_hotels") {
 			t.Error("scope missing on discovery")
 		}
-		return &models.HotelSearchResult{Success: true, Count: 1, Hotels: []models.HotelResult{{Name: "Fixture", HotelID: "/g/not-google", SourceRefs: []models.SourceRef{{Source: "ghotels", ID: "/g/not-google"}}, Price: 100, Currency: "USD", Sources: []models.PriceSource{{Provider: "ghotels", Price: 100, Currency: "USD", PriceBasis: models.PriceBasisLeadIn, PriceConfidence: models.PriceConfidenceUnverified}}}}}, nil
+		return &models.HotelSearchResult{Success: true, Count: 1, Hotels: []models.HotelResult{{Name: "Fixture", HotelID: "/g/not-google", SourceRefs: []models.SourceRef{{Source: "openbnb", ID: "/g/not-google"}}, Price: 100, Currency: "USD", Sources: []models.PriceSource{{Provider: "openbnb", Price: 100, Currency: "USD", PriceBasis: models.PriceBasisLeadIn, PriceConfidence: models.PriceConfidenceUnverified}}}}}, nil
 	}
 	getRoomAvailabilityWithOptsFunc = func(context.Context, hotels.RoomSearchOptions) (*hotels.RoomAvailability, error) {
 		t.Error("remote ID sent to native rooms")
@@ -110,7 +110,7 @@ func TestMCPHotelDetailsNeverUseRemoteIDAsNative(t *testing.T) {
 		t.Error("remote ID sent to native amenities")
 		return nil, nil
 	}
-	_, structured, err := handleSearchHotelsWithDetails(context.Background(), map[string]any{"location": "Berlin", "check_in": "2027-04-01", "check_out": "2027-04-03", "sources": []any{"ghotels"}}, nil, nil, nil)
+	_, structured, err := handleSearchHotelsWithDetails(context.Background(), map[string]any{"location": "Berlin", "check_in": "2027-04-01", "check_out": "2027-04-03", "sources": []any{"openbnb"}}, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestMCPGroundCompactionKeepsIndependentQuoteAndStationIDs(t *testing.T) {
 }
 
 func TestMCPSourceValidationRejectsMalformedArrays(t *testing.T) {
-	for _, value := range []any{"ghotels", []any{"ghotels", 3}, nil, []any{"all", "virail"}} {
+	for _, value := range []any{"openbnb", []any{"openbnb", 3}, nil, []any{"all", "virail"}} {
 		if _, err := withRequestSources(context.Background(), map[string]any{"sources": value}); err == nil {
 			t.Fatalf("accepted sources %#v", value)
 		}

@@ -44,13 +44,13 @@ func TestHotelOrderingStatesNativeDirectionAndPriceBasis(t *testing.T) {
 		{"flatio", "price", "desc", OrderingFetchedResults, "", ""},
 		{"spotahome", "price", "desc", OrderingFetchedResults, "", ""},
 		{"booking", "rating", "asc", OrderingFetchedResults, "", ""},
-		{"ghotels", "review_count", "asc", OrderingFetchedResults, "", ""},
+		{"google_hotels", "review_count", "asc", OrderingFetchedResults, "", ""},
 		{"hotelscombined", "distance", "desc", OrderingFetchedResults, "", ""},
 		{"flatio", "newest", "asc", OrderingFetchedResults, "", ""},
 		{"anyplace", "unknown", "", OrderingFetchedResults, "", ""},
 		{"agoda", "unknown", "", OrderingFetchedResults, "", ""},
 		{"agoda", "expensive", "asc", OrderingUpstreamBeforePagination, "Price/Asc", "source_advertised_price"},
-		{"ghotels", "ratings", "desc", OrderingFetchedResults, "", ""},
+		{"google_hotels", "ratings", "desc", OrderingFetchedResults, "", ""},
 		{"uniplaces", "price", "sideways", OrderingFetchedResults, "", ""},
 	} {
 		got := HotelOrderingFor(tc.source, tc.sort, tc.order, HotelOrderingContext{Dated: true})
@@ -61,8 +61,8 @@ func TestHotelOrderingStatesNativeDirectionAndPriceBasis(t *testing.T) {
 }
 
 func TestHotelTotalPriceKeepsNativePreselectionQualified(t *testing.T) {
-	for _, source := range []string{"booking", "agoda", "ghotels", "hotelscombined", "uniplaces", "landing", "flatio", "spotahome"} {
-		got := HotelOrderingFor(source, "total_price", "asc", HotelOrderingContext{Dated: true})
+	for _, source := range []string{"booking", "agoda", "google_hotels", "hotelscombined", "uniplaces", "landing", "flatio", "spotahome"} {
+		got := HotelOrderingFor(source, "total_price", "asc", HotelOrderingContext{Dated: true, GoogleRPC: true})
 		if got.Sort != "total_price" || got.Scope != OrderingFetchedResults || got.SourceOrder == "" || got.SourcePriceBasis == "" ||
 			!slices.Contains(got.Limitations, "native_price_is_not_complete_stay_total") {
 			t.Errorf("%s overstated complete-stay price ranking: %+v", source, got)
@@ -104,7 +104,7 @@ func TestHotelOrderingDoesNotClaimUnsupportedSourceContracts(t *testing.T) {
 }
 
 func TestGoogleOrderingDoesNotInferActualSearchScope(t *testing.T) {
-	if cap := HotelSortCapabilities("google_hotels"); len(cap.UpstreamOrders) != 2 {
+	if cap := HotelSortCapabilities("google_hotels"); len(cap.UpstreamOrders) != 5 {
 		t.Fatalf("known conditional native controls missing: %+v", cap)
 	}
 	got := HotelOrderingFor("google_hotels", "price", "asc")

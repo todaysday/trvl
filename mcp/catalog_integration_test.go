@@ -177,13 +177,13 @@ func TestTravelCatalogMonthlyEligibility(t *testing.T) {
 
 func TestTravelCatalogOccupancy(t *testing.T) {
 	s := NewServer()
-	rows := travelCatalog(t, s, "providers_list", map[string]any{"category": "hotels"}, "hotelscombined", "ghotels", "openbnb").Sources
-	want := map[string]string{"hotelscombined": "unsupported", "ghotels": "ages", "openbnb": "count_only"}
+	rows := travelCatalog(t, s, "providers_list", map[string]any{"category": "hotels"}, "hotelscombined", "google_hotels", "openbnb").Sources
+	want := map[string]string{"hotelscombined": "unsupported", "google_hotels": "ages", "openbnb": "count_only"}
 	if len(rows) != len(want) {
 		t.Fatalf("missing occupancy details: %+v", rows)
 	}
 	for _, row := range rows {
-		if row.MaxRooms != 1 || row.ChildrenInput != want[row.ID] {
+		if row.ID != "google_hotels" && row.MaxRooms != 1 || row.ChildrenInput != want[row.ID] {
 			t.Errorf("wrong occupancy for %+v", row)
 		}
 	}
@@ -223,7 +223,7 @@ func TestTravelCatalogAmenityMappings(t *testing.T) {
 			}
 		}
 	}
-	narrowed := travelCatalog(t, s, "list_amenities", map[string]any{"sources": []any{"openbnb"}}, "openbnb", "ghotels")
+	narrowed := travelCatalog(t, s, "list_amenities", map[string]any{"sources": []any{"openbnb"}}, "openbnb", "google_hotels")
 	if len(narrowed.BySource) != 1 || !slices.Equal(narrowed.Amenities["washer"], []string{"openbnb"}) {
 		t.Fatalf("wrong narrowed amenities: %v", narrowed)
 	}

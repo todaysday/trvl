@@ -7,10 +7,12 @@ import (
 	"io"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/MikkoParkkola/trvl/internal/detailcache"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"golang.org/x/net/html"
 )
@@ -47,6 +49,10 @@ func combinedDetails(ctx context.Context, name, sourceURL string, params map[str
 	if !Enabled("hotelscombined") {
 		return nil, ErrNotConfigured
 	}
+	return combinedReadDetails(ctx, name, sourceURL, params, combinedFetchRendered)
+}
+
+func combinedReadDetails(ctx context.Context, name, sourceURL string, params map[string]any, fetch func(context.Context, string, string) (string, error)) (any, error) {
 	detailURL := combinedDetailReference(sourceURL)
 	if detailURL == "" {
 		return nil, errors.New("invalid HotelsCombined detail reference")
@@ -76,47 +82,183 @@ func combinedDetails(ctx context.Context, name, sourceURL string, params map[str
 	if !byID && strings.TrimSpace(name) == "" || len(name) > 200 {
 		return nil, errors.New("invalid HotelsCombined hotel name")
 	}
-	body, err := combinedFetchWithRoutes(ctx, detailURL, "overviewSection", "")
+	query, err := url.ParseQuery(u.RawQuery)
+	if err != nil || len(query["fs"]) > 1 {
+		return nil, errors.New("invalid HotelsCombined detail query")
+	}
+	filter, err := combinedParseOfferFilter(query.Get("fs"))
 	if err != nil {
+		return nil, err
+	}
+	key := combinedOfferKey{ID: match[1], CheckIn: checkIn, CheckOut: checkOut, Adults: adults, Filters: query.Get("fs")}
+	policy := detailcache.PricePolicyFrom(ctx)
+	// Stale prices are a last resort only on provider errors. Never revive a
+	// missing/expired card or replace a successful no-match or ID mismatch.
+	unavailable := func(details map[string]any) bool {
+		details["search_offers_status"] = "search_unavailable"
+		if !policy.StaleIfError {
+			return false
+		}
+		offers := filter.selectOffers(combinedGetOffers(key))
+		if combinedObservedAt(offers, time.Now()).IsZero() {
+			return false
+		}
+		combinedAttachOffers(details, offers, "stale_if_error")
+		return true
+	}
+	body, err := fetch(ctx, detailURL, "overviewSection")
+	if err != nil {
+		fallback := map[string]any{"source": "hotelscombined", "hotel_id": match[1], "url": detailURL, "offers_status": "unavailable"}
+		if unavailable(fallback) {
+			return fallback, nil
+		}
 		return nil, err
 	}
 	details, err := combinedParseDetails(strings.NewReader(body), match[1], name, detailURL)
 	if err != nil {
 		return nil, err
 	}
+	filter.applyToDetails(details)
 	name = text(details, "name")
-	cacheKey := combinedOfferKey{ID: match[1], CheckIn: checkIn, CheckOut: checkOut, Adults: adults}
-	if offers := combinedGetOffers(cacheKey); len(offers) > 0 {
-		details["search_offers"] = offers
-		details["search_offers_status"] = "cached"
-		details["search_offers_note"] = "Cached search prices expire after 10 minutes of inactivity. Room details and final booking terms are not confirmed."
-		return details, nil
+	if !policy.ForceRefresh && policy.MaxAge > 0 {
+		offers := filter.selectOffers(combinedGetOffers(key))
+		now := time.Now()
+		if policy.Fresh(combinedObservedAt(offers, now), now) {
+			combinedAttachOffers(details, offers, "cached")
+			return details, nil
+		}
 	}
 	searchURL := combinedPropertySearchReference(detailURL)
 	if searchURL == "" {
 		details["search_offers_status"] = "search_reference_unavailable"
 		return details, nil
 	}
-	searchBody, err := combinedFetchRendered(ctx, searchURL, "primary-price")
+	searchBody, err := fetch(ctx, searchURL, "primary-price")
 	if err != nil {
-		details["search_offers_status"] = "search_unavailable"
+		unavailable(details)
 		return details, nil
 	}
 	req := HotelRequest{CheckIn: checkIn, CheckOut: checkOut, Adults: adults, Rooms: 1}
 	rows, err := combinedParseHTML(strings.NewReader(searchBody), searchURL, req)
 	if err != nil {
-		details["search_offers_status"] = "search_unavailable"
+		unavailable(details)
 		return details, nil
 	}
-	if offers := combinedSearchOffersForID(rows, match[1], name); len(offers) > 0 {
-		combinedPutOffers(cacheKey, offers)
-		details["search_offers"] = offers
-		details["search_offers_status"] = "observed"
-		details["search_offers_note"] = "Search-result prices; room details and final booking terms are not confirmed."
-		return details, nil
+	offers := combinedSearchOffersForID(rows, match[1], name)
+	matched := filter.selectOffers(offers)
+	if len(matched) == 0 {
+		// A successful refresh supersedes any cached quote even when the
+		// property or all offers have disappeared.
+		detailcache.Put(combinedDetailCacheKey(key), []models.PriceSource{})
+		details["search_offers_status"] = "no_matching_offers"
+		if len(offers) == 0 {
+			details["search_offers_status"] = "property_not_found"
+		}
+	} else {
+		combinedPutOffers(key, matched)
+		combinedAttachOffers(details, matched, "observed")
 	}
-	details["search_offers_status"] = "property_not_found"
 	return details, nil
+}
+
+func combinedAttachOffers(details map[string]any, offers []models.PriceSource, status string) {
+	now := time.Now()
+	if at := combinedObservedAt(offers, now); !at.IsZero() {
+		details["price_verified_at"] = at.UTC().Format(time.RFC3339Nano)
+		details["cache_age_seconds"] = int64(now.Sub(at) / time.Second)
+	}
+	notice := "price_verified_at records when the search price was observed. Room availability and final booking terms are not confirmed."
+	for i := range offers {
+		offers[i].Freshness = models.ClassifyFreshness("hotelscombined", offers[i].RetrievedAt, now)
+	}
+	if status == "stale_if_error" {
+		notice = "Refresh failed. These stale historical prices must not be used as current rates. " + notice
+		for i := range offers {
+			offers[i].Freshness = models.FreshnessStale
+			offers[i].Warnings = append(offers[i].Warnings, "hotelscombined_stale_after_refresh_error")
+		}
+	}
+	details["search_offers"] = offers
+	details["search_offers_status"] = status
+	details["search_offers_note"] = notice
+}
+
+type combinedOfferFilter struct {
+	sites            []string
+	exclude          bool
+	freeCancellation bool
+}
+
+var combinedFilterPattern = regexp.MustCompile(`^(stars|extendedrating|freebies|amenities|property-type|ambiance|deals|providers)=[a-zA-Z0-9:.,_~-]+$`)
+
+// Accept only the fs controls sent by combinedSearchOptions. Recheck
+// observable rate terms locally even if HC relaxes the original filter.
+func combinedParseOfferFilter(scope string) (combinedOfferFilter, error) {
+	var f combinedOfferFilter
+	if scope == "" {
+		return f, nil
+	}
+	seen := map[string]bool{}
+	for part := range strings.SplitSeq(scope, ";") {
+		name, values, _ := strings.Cut(part, "=")
+		if !combinedFilterPattern.MatchString(part) || seen[name] {
+			return f, errors.New("invalid HotelsCombined offer filter")
+		}
+		seen[name] = true
+		switch name {
+		case "providers":
+			if values[0] != '~' && values[0] != '-' {
+				return f, errors.New("invalid HotelsCombined seller filter")
+			}
+			f.exclude = values[0] == '-'
+			for site := range strings.SplitSeq(values[1:], ",") {
+				if !combinedSiteCode.MatchString(site) {
+					return f, errors.New("invalid HotelsCombined seller code")
+				}
+				f.sites = append(f.sites, combinedSellerKey(site))
+			}
+		case "freebies":
+			f.freeCancellation = slices.Contains(strings.Split(values, ","), "freecancellation")
+		}
+	}
+	return f, nil
+}
+
+func combinedSellerKey(s string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s)), ".com")
+}
+
+func (f combinedOfferFilter) accepts(seller string, refundable bool) bool {
+	if f.freeCancellation && !refundable {
+		return false
+	}
+	if len(f.sites) == 0 {
+		return true
+	}
+	key := combinedSellerKey(seller)
+	return key != "" && slices.Contains(f.sites, key) != f.exclude
+}
+
+func (f combinedOfferFilter) selectOffers(offers []models.PriceSource) []models.PriceSource {
+	return slices.DeleteFunc(offers, func(q models.PriceSource) bool {
+		return !f.accepts(q.Seller, q.Refundable != nil && *q.Refundable)
+	})
+}
+
+func (f combinedOfferFilter) applyToDetails(details map[string]any) {
+	if len(f.sites) == 0 && !f.freeCancellation {
+		return
+	}
+	// Raw rates text mixes sellers and cannot be attributed to a single offer.
+	delete(details, "rates")
+	offers, _ := details["offers"].([]map[string]string)
+	filtered := slices.DeleteFunc(offers, func(offer map[string]string) bool {
+		return !f.accepts(offer["seller"], combinedFreeCancellation(offer["conditions"]))
+	})
+	details["offers"] = filtered
+	if len(offers) > 0 && len(filtered) == 0 {
+		details["offers_status"] = "no_matching_offers"
+	}
 }
 
 func firstCombinedID(params map[string]any) string {
@@ -161,7 +303,11 @@ func combinedPropertySearchReference(detailURL string) string {
 	parts := strings.Split(u.Path, "/")
 	parts[2] = strings.TrimSuffix(parts[2], "-details")
 	u.Path = strings.Join(parts, "/")
+	scope := u.Query().Get("fs")
 	u.RawPath, u.RawQuery = "", ""
+	if scope != "" {
+		u.RawQuery = url.Values{"fs": {scope}}.Encode()
+	}
 	return u.String()
 }
 

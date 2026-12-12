@@ -56,7 +56,19 @@ func detailReply(body map[string]any, status, message string, results []map[stri
 		return blocks, body, nil
 	}
 	if len(results) > 0 {
-		available := (replyBudget - encodedSize(body["source_refs"]) - encodedSize(blocks) - 1200) / len(results)
+		// Include provider comparisons, repeated reference URLs and other
+		// metadata before dividing the remaining budget among detail bodies.
+		envelopes := make([]map[string]any, len(results))
+		for i, row := range results {
+			envelopes[i] = maps.Clone(row)
+			if _, ok := row["details"]; ok {
+				envelopes[i]["details"] = map[string]any{}
+				envelopes[i]["truncated"] = true
+			}
+		}
+		body["results"] = envelopes
+		available := max(0, replyBudget-reply(blocks)-64) / len(results)
+		body["results"] = results
 		for _, r := range results {
 			raw, ok := r["details"]
 			if !ok || encodedSize(raw) < available {

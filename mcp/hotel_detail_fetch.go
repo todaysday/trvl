@@ -57,14 +57,14 @@ func hotelDetailSupported(ref models.SourceRef) bool {
 	hasID := strings.TrimSpace(ref.ID) != ""
 	switch strings.ToLower(ref.Source) {
 	case "google_hotels":
+		if ref.Namespace == googleEntityNS {
+			return hotels.ValidGoogleEntityKey(ref.ID)
+		}
 		return (ref.Namespace == "" || ref.Namespace == "google_hotel_id") && models.IsGoogleHotelID(ref.ID) && !strings.ContainsAny(strings.TrimPrefix(ref.ID, "/g/"), "/?#% \t\r\n")
 	case "booking", "booking.com":
 		return (ref.Namespace == "" || ref.Namespace == "booking" || ref.Namespace == "booking.com") && bookingPropertyURL(ref.URL)
 	case "agoda":
 		return hotels.AgodaDetailSupported(ref)
-	case "ghotels":
-		// google_hotel_id, kgmid and fid are not the connector's entity_key.
-		return hasID && (ref.Namespace == "ghotels" || ref.Namespace == "" && !models.IsGoogleHotelID(ref.ID))
 	case "openbnb":
 		if ref.Namespace != "" && ref.Namespace != "airbnb" && ref.Namespace != "airbnb_listing" {
 			return false
@@ -96,6 +96,23 @@ func hotelDetailSupported(ref models.SourceRef) bool {
 	return false
 }
 
+const googleEntityNS = hotels.GoogleEntityNamespace
+
+var googleEntityDetails = hotels.GoogleEntityDetails
+
+// Keep recent cards and stateless links usable through the built-in adapter.
+func normalizeGoogleRef(ref *models.SourceRef) {
+	if strings.EqualFold(strings.TrimSpace(ref.Source), "ghotels") {
+		ref.Source = "google_hotels"
+		if ref.Namespace == "ghotels" || ref.Namespace == "" {
+			ref.Namespace = googleEntityNS
+		}
+	}
+	if ref.Source == "google_hotels" && ref.Namespace == "" && hotels.ValidGoogleEntityKey(ref.ID) {
+		ref.Namespace = googleEntityNS
+	}
+}
+
 var agodaPropertyDetails = hotels.AgodaPropertyDetails
 
 // fetchHotelDetails scopes all work to the selected acquisition channel.
@@ -117,13 +134,20 @@ func fetchHotelDetails(ctx context.Context, ref models.SourceRef, args map[strin
 		return nil, err
 	}
 	if hotels.RentalListingKey(ref) != "" {
+		if end := argString(args, "rental_check_out"); end != "" && end != argString(args, "check_out") {
+			return nil, fmt.Errorf("rental_check_out must match check_out")
+		}
 		facts, err := rentalListingDetails(ctx, ref, hotels.RentalDetailOptions{
-			CheckIn: argString(args, "check_in"), CheckOut: argString(args, "check_out"),
+			RequestedCheckOut: argString(args, "requested_check_out"),
+			CheckIn:           argString(args, "check_in"), CheckOut: argString(args, "check_out"),
 			Adults: argInt(args, "adults", 2), Rooms: argInt(args, "rooms", 1),
 			ChildrenAges: argIntSlice(args, "children_ages"), Infants: argInt(args, "infants", 0), Pets: argInt(args, "pets", 0),
 		})
 		if errors.Is(err, hotels.ErrNoRentalFacts) {
 			return nil, fmt.Errorf("%w: %v", travelmcp.ErrUnsupported, err)
+		}
+		if cost := projectRentalCost(facts); cost != nil {
+			facts["cost"] = cost
 		}
 		return facts, err
 	}
@@ -157,6 +181,9 @@ func fetchHotelDetails(ctx context.Context, ref models.SourceRef, args map[strin
 	case "google_hotels":
 		if rooms > 1 {
 			return nil, fmt.Errorf("%w: Google partner prices require one room", travelmcp.ErrUnsupported)
+		}
+		if ref.Namespace == googleEntityNS {
+			return googleEntityDetails(ctx, ref.ID, hotels.HotelPriceOpts{CheckIn: in, CheckOut: out, Currency: sources.RequestUSD, Guests: adults, ChildrenAges: ages})
 		}
 		return hotels.GooglePropertyDetails(ctx, hotels.HotelPriceOpts{
 			HotelID: ref.ID, CheckIn: in, CheckOut: out, Currency: sources.RequestUSD, Guests: adults, ChildrenAges: ages,
@@ -239,14 +266,7 @@ func checkHotelDetailIdentity(ref models.SourceRef, details map[string]any) erro
 				id = details["propertyId"]
 			}
 		}
-	case "ghotels":
-		if rows, ok := details["results"].([]any); ok {
-			if len(rows) != 1 {
-				return fmt.Errorf("expected one ghotels property")
-			}
-			row, _ := rows[0].(map[string]any)
-			id = row["entity_key"]
-		}
+
 	}
 	if id != nil && want != "" && fmt.Sprint(id) != want {
 		return fmt.Errorf("%s detail returned a different property ID", ref.Source)

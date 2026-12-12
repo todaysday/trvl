@@ -119,3 +119,30 @@ func TestRentalWunderflatsRejectsIncompleteOrInconsistentSchedules(t *testing.T)
 		t.Fatalf("unknown tenant fee became zero or monthly multiplication replaced schedule: %+v err=%v", facts, err)
 	}
 }
+
+func TestRentalWunderflatsDepositRetainsPublicUnitWithOrWithoutQuote(t *testing.T) {
+	ref := models.SourceRef{Source: "wunderflats", ID: "65cc89b38649b460f6427ec2", URL: "https://wunderflats.com/en/furnished-apartment/x/65cc89b38649b460f6427ec2"}
+	listing := wunderflatsEstimateFixture(t)
+	facts := map[string]any{}
+	opts := RentalDetailOptions{CheckIn: "2027-03-01", CheckOut: "2027-04-01", Adults: 2, Rooms: 1}
+	if err := rentalWunderflatsTerms(facts, ref, wunderflatsEstimateHTML(t, listing), opts); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		dep := rentalMap(facts["security_deposit"])
+		if dep["amount"] != 2800.0 || dep["amount_unit"] != "major_currency_unit" || dep["currency"] != "EUR" || facts["amount_unit"] != nil || rentalMap(facts["lease_terms"])["amount_unit"] != "minor_currency_unit" || rentalMap(facts["lease_terms"])["deposit"] != 280000.0 {
+			t.Fatalf("ambiguous security deposit units: %+v", facts)
+		}
+	}
+	check()
+	if err := applyWunderflatsEstimate(facts, rentalTestJSON(t, `{"rent":175000,"deposit":280000,"months":[{"month":"2027-03","price":175000}]}`), listing, opts); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	listing["deposit"] = -1.0
+	invalid := map[string]any{}
+	if err := rentalWunderflatsTerms(invalid, ref, wunderflatsEstimateHTML(t, listing), opts); err != nil || invalid["security_deposit"] != nil {
+		t.Fatalf("invalid deposit promoted to valid amount: %+v, %v", invalid, err)
+	}
+}

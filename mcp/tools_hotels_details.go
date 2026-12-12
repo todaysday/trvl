@@ -405,7 +405,8 @@ func handleSearchHotelsWithDetails(ctx context.Context, args map[string]any, eli
 		detailed := hotelWithDetails{HotelResult: hotel, checkedAt: checkedAt}
 		searchInventoryRooms := roomTypesFromHotelSearchInventory(hotel, need, checkedAt)
 		nativeID := hotels.NativeHotelID(hotel)
-		if nativeID == "" || !nativeHotelDetailsSelected(ctx) {
+		entityKey := hotels.GoogleRoomKey(ctx, hotel, req.Options.Rooms)
+		if (nativeID == "" && entityKey == "") || !nativeHotelDetailsSelected(ctx) {
 			if includeRooms && len(searchInventoryRooms) > 0 {
 				detailed.RoomTypes = searchInventoryRooms
 				detailed.AccommodationOffers = accommodationOffersFromRooms(hotel, searchInventoryRooms, need, checkedAt)
@@ -420,7 +421,7 @@ func handleSearchHotelsWithDetails(ctx context.Context, args map[string]any, eli
 			hotelsWithDetails = append(hotelsWithDetails, detailed)
 			continue
 		}
-		if includeAmenities && sources.Selected(ctx, "google_hotels") {
+		if includeAmenities && nativeID != "" && sources.Selected(ctx, "google_hotels") {
 			amenities, err := fetchHotelAmenitiesFunc(ctx, nativeID)
 			if err != nil {
 				detailed.DetailErrors = append(detailed.DetailErrors, newHotelDetailError("amenities", "amenities_fetch_failed", err))
@@ -430,15 +431,16 @@ func handleSearchHotelsWithDetails(ctx context.Context, args map[string]any, eli
 		}
 		if includeRooms {
 			availability, err := getRoomAvailabilityWithOptsFunc(ctx, hotels.RoomSearchOptions{
-				HotelID:      nativeID,
-				CheckIn:      req.CheckIn,
-				CheckOut:     req.CheckOut,
-				Currency:     req.Options.Currency,
-				Guests:       req.Options.Guests,
-				ChildrenAges: req.Options.ChildrenAges,
-				Rooms:        req.Options.Rooms,
-				BookingURL:   nativeRoomBookingURL(hotel),
-				Location:     req.Location,
+				HotelID:         nativeID,
+				GoogleEntityKey: entityKey,
+				CheckIn:         req.CheckIn,
+				CheckOut:        req.CheckOut,
+				Currency:        req.Options.Currency,
+				Guests:          req.Options.Guests,
+				ChildrenAges:    req.Options.ChildrenAges,
+				Rooms:           req.Options.Rooms,
+				BookingURL:      nativeRoomBookingURL(hotel),
+				Location:        req.Location,
 			})
 			if err != nil {
 				detailed.DetailErrors = append(detailed.DetailErrors, newHotelDetailError("rooms", "rooms_fetch_failed", err))

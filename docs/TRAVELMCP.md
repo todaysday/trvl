@@ -36,7 +36,12 @@ It makes no provider calls. Each entry in `intents` includes a name, short
 description, typed `parameters` (`destination*:string` marks a required
 string), a `read_only` hint and
 `advertised`, which indicates direct visibility in the active MCP profile.
-Use `list_skills` separately for gateway guides.
+
+The gateway adds two guides to the trvl profile. Call `list_skills({})`, then
+`get_skill({"name":"trvl-accommodations"})` for lodging or
+`get_skill({"name":"trvl-transport"})` for flights, ground routes and cars.
+The guides describe the development engine. Check the connected engine's
+tool schemas for available inputs.
 
 Call a visible tool directly. For the other operations, pass the exact name
 and arguments to `travel`, for example
@@ -49,9 +54,9 @@ the full input schema without running a weather query.
 | Source ID | Search | Details | Transport |
 | --- | --- | --- | --- |
 | `openbnb` | Airbnb accommodation | Listing, dated quote, paginated reviews | Local stdio; existing TravelMCP Airbnb build |
-| `ghotels` | Google Hotels, independent RPC implementation | Property details and provider minimum rates | Local stdio; isolated Python environment |
+| `google_hotels` | Native Google Hotels, paginated or filtered | Property facts, review samples and partner rates | Go, direct HTTPS |
 | `hotelscombined` | Dated hotel search and property details | Rendered nightly prices when available; property offers depend on the renderer | Bounded Gottem free-only rendering routes |
-| `12go` | Date-specific ground routes using public 12Go place and trip APIs | No confirmed individual booking details | Direct HTTPS; source returns native currency |
+| `12go` | Date-specific ground routes using public 12Go place and trip APIs | Exact fare recheck using the original option and times | Direct HTTPS; source returns native currency |
 | `pricewin` | Hotels and flights | Original Booking URL or OpenTravel property ID | Streamable HTTP, session polling and pagination |
 | `virail` | Flights, trains, buses, ferries and mixed transport | No verified standalone detail tool | Streamable HTTP; one logical search shared between matching modes |
 | `go2trip` | One-way and native round-trip flights | No verified standalone detail tool | Streamable HTTP |
@@ -80,11 +85,6 @@ Set `TRVL_MCP_CONFIG` to an absolute path containing a JSON object:
       "command": "/usr/local/bin/mcp-server-airbnb",
       "timeout_seconds": 90
     },
-    "ghotels": {
-      "command": "/opt/ghotels/bin/ghotels",
-      "args": ["mcp"],
-      "timeout_seconds": 90
-    },
     "pricewin": {
       "url": "https://mcp.price.win/mcp?src=agent-plugin",
       "transport": "http",
@@ -104,9 +104,13 @@ Set `TRVL_MCP_CONFIG` to an absolute path containing a JSON object:
 }
 ```
 
-The two built-in connectors `12go` and `hotelscombined` use empty objects.
-They accept neither `command` nor `url`. Other entries specify exactly one
-of these two fields. A configured source starts enabled. Activation is
+The native `google_hotels` provider needs no MCP entry, Python environment
+or Google API key. Remove obsolete `ghotels` entries. The gateway ignores
+their environment requests and the engine never launches that adapter.
+
+The two configurable connectors `12go` and `hotelscombined` use empty objects.
+They accept neither `command` nor `url`. Other entries shown above specify
+exactly one of these two fields. A configured source starts enabled. Activation is
 managed by the provider registry in `~/.trvl/provider-state.json`. The
 connection file rejects `enabled` even when its value is true.
 
@@ -122,9 +126,9 @@ The default adapter timeout is 90 seconds; explicit values are bounded to
 `TRVL_MCP_TOOL_TIMEOUT=180s` for composed calls. Native providers keep their own
 shorter budgets. External MCP work does not require a local browser.
 
-An absent configuration file leaves these integrations unconfigured. Explicitly
-requesting an absent source reports `not_configured`; an explicitly disabled
-entry reports `disabled`. Neither outcome means the travel market was searched.
+Without this file, the six listed integrations report `not_configured`
+when explicitly requested. A disabled entry reports `disabled`.
+Neither outcome means the travel market was searched.
 
 ## Selecting actual acquisition sources
 
@@ -198,7 +202,8 @@ channel with `provider`. Its ID must belong to any supplied `sources`.
 
 Each source includes `detail_capabilities`. `lookup: "property"` means a
 single accommodation can be read through its original reference;
-`lookup: "trip"` means a transport trip can be read. `snapshot_only` means
+`lookup: "trip"` means a transport trip can be read. With `fare_recheck`,
+12Go can check an exact option in the original dated query. `snapshot_only` means
 that `get_details` can reopen a cached search result, but cannot refresh that
 source through a standalone reference. The `data` list describes implemented
 reads, such as `dated_quote`, `dated_rent_estimate`, `photos`, `schedule` or
@@ -216,7 +221,7 @@ field.
 ```json
 {
   "observed_sellers": {
-    "ghotels": ["Agoda"],
+    "google_hotels": ["Agoda"],
     "pricewin": ["Agoda", "Booking.com"]
   }
 }
@@ -244,7 +249,7 @@ to `list_amenities` to compare four channels.
 ```json
 {
   "category": "hotels",
-  "sources": ["openbnb", "ghotels", "pricewin", "hotelscombined"]
+  "sources": ["openbnb", "google_hotels", "pricewin", "hotelscombined"]
 }
 ```
 
@@ -256,7 +261,7 @@ that it supports.
 
 ```json
 {
-  "sources": ["openbnb", "ghotels", "pricewin", "hotelscombined"],
+  "sources": ["openbnb", "google_hotels", "pricewin", "hotelscombined"],
   "location": "Manila",
   "check_in": "2027-01-21",
   "check_out": "2027-01-25",
@@ -274,7 +279,7 @@ seller confirms it. Check `unverified_amenities`, room-level evidence and
 each rate's own terms. Generic breakfast availability and breakfast included
 in the price are separate criteria.
 
-### PriceWin and Google Hotels filters
+### Provider-specific filters
 
 Use `list_filters` with a provider ID to inspect its supported inputs.
 With `sources: ["pricewin"]`, keep the city in `location` and pass the
@@ -283,19 +288,33 @@ For example, use `Berlin`, `Park Inn by Radisson` and `Alexanderplatz`.
 When the caller supplies a city, `search_hotel_by_name` forwards its
 existing `name` to PriceWin automatically.
 
-With `sources: ["ghotels"]`, use `special_offers: true` to request deals.
-The `brands` array accepts `IHG`, `BEST_WESTERN`, `CHOICE`, `HILTON`,
-`ACCOR`, `HYATT`, `MARRIOTT`, `WYNDHAM` and `FOUR_SEASONS`. The separate
-`brand` input filters property names by substring. In a mixed search,
-source-specific filters apply only to the channel that supports them.
+Native Booking and Agoda forward supported amenity codes before collecting
+results. Agoda also requests price or guest-score order. Trivago accepts
+its advertised amenities, cancellation, star, review-score and nightly
+budget filters. Its public MCP schema has no sort control.
 
-Native Booking and Agoda forward their verified amenity codes before collecting
-results. Agoda also requests the supported price or guest-score order. Trivago
-accepts its advertised amenities, cancellation, star, review-score and nightly
-budget filters, but its public MCP schema has no sort control. The native
-Google HTML adapter has no confirmed amenity input; the independent `ghotels`
-RPC adapter keeps its own mappings. `list_filters` and `list_amenities` expose
-these differences instead of treating one channel's inputs as universal.
+### One Google Hotels source
+
+Use `sources: ["google_hotels"]`. Legacy `ghotels` selections resolve to
+the same source. Older `ghotels` entity references remain readable.
+There is one provider status and one seller inventory for Google Hotels.
+
+| Request | Google search behavior |
+| --- | --- |
+| Ordinary discovery | Paginated HTML search, up to three pages per sort order. |
+| One room with supported amenities, `brands`, `special_offers: true`, vacation rentals or `sort: "review_count"` | One filtered RPC batch even with a higher `max_pages`. Results carry `partial` with reason `google_filtered_batch`. |
+| Multiple rooms | Ordinary search. Google brand families and special offers require one room. |
+
+The filtered route accepts 1–12 adults and up to eight children. Google
+groups ages into 0–1, 2–12 and 13–17. The route can request ascending price
+or descending rating or review count, with nightly budget, star, cancellation,
+eco-certification and rating filters. The upstream rating thresholds on
+the 0–10 scale are 7, 8 and 9. Check `ordering_by_source` for actual coverage.
+
+`brands` accepts `IHG`, `BEST_WESTERN`, `CHOICE`, `HILTON`, `ACCOR`, `HYATT`,
+`MARRIOTT`, `WYNDHAM` and `FOUR_SEASONS`. Use `brand` to match a substring
+of a property name. Source-specific filters affect only supporting channels.
+Use `list_amenities` to see which amenities Google accepts.
 
 ## OpenBNB dates and search controls
 
@@ -340,6 +359,27 @@ The following request explores up to two additional windows if moving is possibl
   Check `relaxed_amenities` and `amenity_match_status` on candidate rows,
   date alternatives and the OpenBNB entry in a hotel's `source_details`.
   A relaxed amenity requires a listing check.
+
+## Cover the trip with two stays
+
+Set `max_moves: 1` on `search_accommodations` during discovery. The default
+is zero. The search reuses eligible OpenBNB date alternatives and can run
+two one-page searches around one allowed move date. It favors a date that
+fills a missing segment, then dates near the midpoint. Check
+`split_stay_search` for the date and the number of extra or incomplete
+searches. Up to three `split_stays` cover the original dates without gaps or
+overlap. These are two separate bookings. Recheck each segment using its
+own `source_refs` and `detail_params`.
+
+- Set `min_segment_nights` (default 1) and `exclude_move_dates` (YYYY-MM-DD).
+  A positive `max_move_distance_km` requires both properties' coordinates
+  and uses straight-line distance.
+- Supply `move_cost` for the whole party in the search currency. Use zero
+  only when the move is free. `known_total` includes the supplied amount
+  and can still omit costs. Check `warnings` and any deposits separately.
+- `total_price` requires confirmed segment costs and an explicit moving
+  cost. `savings` also requires a complete single-stay comparison. A positive
+  `min_savings` excludes pairs missing that evidence.
 
 ## Dates, prices and result limits
 
@@ -397,30 +437,48 @@ add mandatory charges. In particular, Anyplace's search rent is a monthly
 amount before fees; `monthly_option.comparison_total` remains an unverified
 estimate until `get_details` returns the actual contract total. Do not derive
 the final bill from that search rent.
-Each rental row's `detail_params` contains the actual rental checkout, including
-an extension to a full calendar month. Prefer these row parameters over the
-top-level trip parameters when calling `get_details` without a cached ID.
 
-`search_accommodations` reports monthly listings in `monthly_alternatives`.
-Read `property_type` and `address` when supplied to distinguish a private
-room from a whole home and check the actual locality. The advertised
-monthly rent appears as `price` and `currency`. A missing rent
-sets `price_unavailable`. Priced leases extending past the requested checkout
-also include `monthly_option`. A reliable conversion of the full rent can
-satisfy `max_total_price`. Its amount and currency appear in `comparable_price`
-and `comparable_currency`. A missing rent or a single monthly rate for a
-longer stay cannot establish that the total fits a budget, so such listings
-are excluded when a total budget is set.
+For an extended rental, copy the row's `detail_params` into `get_details`.
+Both `check_out` and `rental_check_out` cover the proposed lease.
+`requested_check_out` preserves the original trip. The cached `detail_id`
+uses the same dates. For a different stay, use the property references with
+the new dates.
 
-The list uses its own cap equal to `max_candidates`. Additional alternatives
-omitted by this cap or the response budget count towards
-`monthly_alternatives_omitted`. These estimates
-do not consume room verification slots or count towards matched, booking-ready
-or final-trip-cost-ready offers. For stays of a full calendar month or longer,
-the requested checkout stays unchanged and the monthly price remains labelled
-`monthly`. In `search_hotels_with_details`, up to `max_hotels` monthly listings
-can accompany the same number of properties checked for room details. The
-shared reply budget prioritizes room details.
+### Check the monthly shortlist
+
+`search_accommodations` separates `monthly_alternatives` from room offers.
+For one room and at least 22 nights it checks up to three listings by default
+against their original providers. Set `monthly_verification_limit` to an
+integer from 0 to 5. Zero disables these checks. They run alongside room
+checks with a separate 20-second deadline. The list has its own
+`max_candidates` cap. Inspect `monthly_alternatives_omitted` for display
+limits and `monthly_verification` for checked, unavailable, failed and
+budget-filtered counts. Monthly alternatives never count as room matches.
+
+The listing's `price` and `currency` preserve advertised rent.
+`price_unavailable` flags missing rent. Read `monthly_alternatives[].cost`
+and `get_details` → `results[].details.cost` for dated costs in major
+currency units. Check `quote_status` and `unverified` for gaps.
+
+| Field | Interpretation |
+| --- | --- |
+| `tier` | `confirmed` requires a verified party price, occupancy, taxes and fees. `estimate` uses known published charges. `incomplete` flags missing evidence, unresolved mandatory charges or an unchecked listing. |
+| `known_total` | Known expense for the period, excluding separate deposits. Where itemized, `rent` plus `known_charges`. |
+| `known_cash_required` | Known expense plus known deposits over the contract. Inspect `deposit`, `deposit_estimated` and `deposit_refundable`. An absent refundability flag leaves it unknown. |
+| `paid_nightly_price` | Known total divided by `paid_nights`, including any extra billed contract days. |
+| `effective_nightly_price` | Known total divided by `requested_nights`. |
+| `comparable_total` | Search comparison amount in `comparable_currency` when conversion succeeds. |
+
+Price sorting places comparable confirmed totals first, then estimates and
+incomplete costs. Amounts without a reliable conversion come last.
+`max_total_price` uses the dated amount when available. A full month's
+advertised rent can support a provisional budget match for that month.
+A longer lease requires a period total. Check `budget_status` for
+`provisional` or `confirmed`. A confirmed cost still requires separate
+availability and tenant eligibility checks.
+
+In `search_hotels_with_details`, up to `max_hotels` monthly listings can
+accompany the same number of properties checked for rooms.
 
 Direct MCP searches and searches through `travel` request USD from providers that
 accept a currency. Their schemas omit `currency` and the router ignores a
@@ -448,7 +506,7 @@ a confirmed final total. A price with an unknown unit stays unconverted.
 | Hotels | Use `sort` with `price`, `expensive`, `rating`, `stars`, `distance`, `recommended`, `newest` (alias `recent`) or `popularity`, plus the documented OpenBNB fields. Supported upstream sorts apply before provider page limits. Other sorts can rank only collected results with comparable fields. |
 | Accommodation | Discovery and room verification are separate steps. `max_candidates` limits properties checked for rooms, by default 5 and at most 8. `max_offers` limits matching offers, by default 12 and at most 40. |
 | Flights | Use `sort_by` with `cheapest`, `duration`, `departure` or `arrival`. A single return ticket and a pair of one-way tickets remain distinct products. |
-| Ground | Use `sort` with `price`, `duration`, `departure` or `arrival` for strict ordering within each direction. The default favors live prices and keeps different modes represented. At most 20 routes per direction are displayed, subject to the reply budget. `total_count` and `hidden_by_type` describe the collected routes. |
+| Ground | Use `sort` with `price`, `duration`, `departure`, `arrival` or `total_cost` within each direction. The default favors live prices and keeps different modes represented. At most 20 routes per direction are displayed, subject to the reply budget. `total_count` and `hidden_by_type` describe the collected routes. |
 
 Hotel search responses expose `ordering_by_source` for providers that returned
 a successful or partial search outcome. `scope: "upstream_before_pagination"`
@@ -470,6 +528,29 @@ from midnight and a full Swiss Transport page covers eight connections from
 08:00. These return `partial` with `reason: "page_limit"`. Eurostar calendar
 suggestions for other dates appear in `alternative_dates` and stay outside
 the requested-day ranking.
+
+### Ground fares, local times and transfers
+
+`search_ground` accepts an exact, case-insensitive `fare_class`. For an
+exclusive two-person cabin, set `adults: 2` and `private_cabin_for_two: true`.
+The carrier must explicitly indicate private occupancy. Two free seats or
+a generic cabin label cannot establish it.
+
+- Use inclusive station-local `depart_after`, `depart_before`,
+  `arrive_after` and `arrive_before` in HH:MM. A window can cross midnight.
+  Set `from_timezone` and `to_timezone` to IANA zones such as `Asia/Manila`.
+  The zones reverse on the return. Check `arrival_day_offset` and
+  `timezone_unresolved`. Time sorts place known instants first.
+- Inspect source `price_basis` for `per_person`, `group_total`, `per_cabin`
+  or `unverified`. `max_price` limits the per-person fare before transfers.
+  Check `budget_unverified` separately for uncertain units or conversion.
+- To rank whole-party costs, set `sort: "total_cost"` and supply
+  `transfer_costs`, for example `{"12go":12,"inbound:12go":15}`.
+  These amounts cover access and onward transfers per direction in the
+  search currency. Direction-specific keys override the provider default.
+  Use zero only for free transfers. `route_cost.total_with_transfers`
+  requires both a party fare and an explicit transfer amount.
+  Incomplete totals sort last.
 
 ## Original identities and complete offers
 
@@ -507,16 +588,15 @@ When a row has a `detail_id`, send that field alone to `get_details`.
 Copy the exact ID from the selected result. A missing or expired entry
 returns `status: "expired"`. For flights, ground transport and cars, the
 ID opens the `search_snapshot` with the captured offers. Transitous, Swiss
-Transport and RegioJet also support the direct lookups described below. Other transport channels
+Transport, RegioJet and 12Go also support the checks below. Other channels
 without a verified single-result endpoint report live follow-up as
 `unsupported`; they do not repeat a broad route search.
 
 ### Check a property through its original references
 
-The caller can supply everything
-needed for the lookup without a saved search. Take `detail_params` from the
-selected row when present, otherwise from the top-level search response;
-take `source_refs` from the selected property.
+For a stateless lookup, take `detail_params` from the selected row when
+present, otherwise from the top-level search response. Use `source_refs`
+from the selected property.
 Copy the original IDs, URLs, namespaces and kinds unchanged.
 
 The following JavaScript builds two equivalent argument objects for
@@ -541,6 +621,30 @@ and any `children_ages`. A single property reference can be passed as
 `["openbnb"]` when the selected property has an OpenBNB reference.
 Use a property reference for a lookup. Room and rate IDs identify other
 parts of the offer.
+
+### Compare the same hotel across channels
+
+Pass `{"detail_id":"RETURNED_ID","compare_providers":true}` to
+`get_details` for a dated hotel. Without a cached ID, provide the original
+`source_refs`, `detail_params` and a `comparison_property` containing the
+original `name`, `location` (city), `address`, `lat`, `lon` and `property_type`
+where available. Restrict channels with `sources`. Use PriceWin's
+`compare_url` and `rate_plan_id` in separate requests.
+
+Default comparison channels are Google Hotels, Agoda, Booking, Trivago and
+Expedia, plus enabled HotelsCombined, PriceWin and OpenBNB integrations.
+The comparison searches one page per channel within 45 seconds, then
+uses original and uniquely matched references for supported detail reads.
+A shared property ID or a matching name with address or location evidence
+can establish identity. Read `provider_comparison.status` and `matched_by`
+before comparing rates. A search can return `no_identity_match`,
+`ambiguous` or `search_unavailable`.
+
+Check `coverage`, `truncated` and `rates[].origin` for scope. Keep the
+seller, URL and terms together. Only rates with the same nonempty
+`equivalent_terms_group` have matching verified room, party, currency,
+board, cancellation and tax terms across sellers. Discovery prices can
+appear without a comparable room.
 
 ### Open an Airbnb listing directly
 
@@ -601,11 +705,14 @@ payment total; known refundable deposits are removed from comparable
 An unexplained total is not silently adjusted. Read `party_pricing_verified`
 before treating the amount as a quote for every requested guest.
 
-For the three sources above, the adapter converts trvl's exclusive `check_out`
-to the source's inclusive final rental date. It retains the requested stay,
+For HousingAnywhere, Uniplaces and Wunderflats, the adapter converts
+trvl's exclusive `check_out` to the source's inclusive final rental date.
+It retains the requested stay,
 the sent source dates and, when supplied, the actual billed contract period.
 A source contract can bill beyond the requested nights. Amounts supplied as
 integer hundredths are converted once, preserving the original currency.
+Check `amount_unit` before using an individual deposit or source amount.
+Wunderflats and Uniplaces deposit amounts in major units need no further scaling.
 `source_rent_total` is the complete source rent schedule;
 `known_cost_total` adds only resolved charges. Neither field promises that
 unknown taxes, utility charges or tenant-specific fees are zero.
@@ -623,6 +730,23 @@ static facts and reports its status. No second city search is needed.
 
 ### Native hotel details
 
+For Google partner prices, pass dates and one room. Copy the complete
+`source_ref` including the namespace.
+
+- `google_hotel_id` selects the ordinary lookup for a `/g/…` ID, a
+  `ChIJ…` place ID or a `0x…:0x…` feature ID.
+- `google_entity_key` carries the filtered route's opaque key. If the same
+  card includes both kinds of reference, `get_details` uses the entity key.
+- `google_kgmid` and `google_numeric_id` provide supporting identity data.
+  Keep every ID in its original namespace.
+
+A Google entity lookup requires exactly one matching key. It can include property
+facts, a review sample, `prices` with each seller's lowest displayed nightly
+rate and `provider_terms` with individual rate conditions. Check
+`prices_status`, `price_dates_echoed` and `price_currency_origin`.
+A date mismatch suppresses prices. Seller minima leave occupancy, taxes,
+fees and availability unverified.
+
 Booking detail requests now carry the requested adults, repeated child ages,
 room count, dates and USD preference to the selected property. Sending the
 party is not proof that every returned room fits it; room occupancy still
@@ -637,14 +761,16 @@ Trivago and other channels without a verified direct lookup retain
 
 ### Check a transport trip
 
-Pass the selected row's complete original `source_refs` or its `detail_id`
-to `get_details` with `category: "ground"`. Preserve the reference URL: it
-contains required service-day or station-segment context. At most eight
-distinct references are read, with a 45-second total deadline and at most
-15 seconds per lookup. No broad route re-search substitutes for a detail read.
+Pass the selected row's `detail_id` to `get_details`, or send its complete
+original `source_refs` with `category: "ground"`. Preserve URLs and fragments
+for service-day, station-segment and fare context. At most eight distinct
+references are read, with a 45-second total deadline and at most 15 seconds
+per lookup. Old 12Go references containing only a trip ID can reopen the
+search snapshot but cannot refresh the fare.
 
 | Source | Original reference | Fresh data and limits |
 | --- | --- | --- |
+| 12Go | `namespace: "12go_trip"`, `kind: "rate"`, original ID and full URL | Repeats the dated query for the same party. Requires the same trip, option key, departure, arrival and class. Reports fare, bookability and seat information where supplied. A missing or ambiguous fare fails the check. Terms and final price remain unverified. |
 | Transitous | `namespace: "motis_trip"`, `kind: "trip"`, original trip ID | Complete vehicle schedule, stops and source realtime/cancellation fields. The trip can extend beyond the selected leg. No fare or seat availability check. |
 | Swiss Transport | `namespace: "swiss_transport_trip"`, `kind: "trip"`, original trip ID plus its source service date in the URL | Exact original service's stops, schedule, delays, platforms and cancellation state when supplied. A service date is not inferred from a departure after midnight. `capacity1st`/`capacity2nd` are occupancy forecasts, not free-seat inventory. No fare check. |
 | RegioJet | `namespace: "regiojet_route"`, `kind: "route"`, original route ID plus departure/arrival station IDs, REGULAR tariff and EUR/CZK context in the URL | Original segment's class fares, free-seat counts, schedule and fare conditions. Prices cover one REGULAR adult. Credit-account fares and mandatory surcharges are separate. `quote_total_verified` stays false; no seat is reserved. Unsupported display currency requests use the source's EUR response without relabelling it as USD. |
@@ -705,12 +831,12 @@ All three operations are read-only.
 
 ### Review samples
 
-Read each provider's `results[].details` separately. Native Google Hotels
-uses guest comments embedded on the property page when available. If
-necessary, it requests a sample from the reviews endpoint. OpenBNB can
-include the first page of public reviews. Check `reviews_status` before
-interpreting `reviews`. A failed or rate-limited request preserves other
-property details and leaves the review sample unavailable.
+Read each provider's `results[].details` separately. The ordinary Google
+lookup uses embedded comments or a reviews endpoint. An entity lookup can
+return up to five sampled reviews. Use dated `get_details` for those samples.
+OpenBNB can include the first page of public reviews. Check `reviews_status`
+before interpreting `reviews`. Other property details can survive a failed
+review lookup.
 
 For more OpenBNB reviews, pass the same `source_ref` to `hotel_reviews`.
 Copy `review_page.nextOffset`, when present, into `offset` and keep
@@ -721,23 +847,22 @@ review coverage.
 The CLI accepts a single reference for details or reviews.
 
 ```bash
-trvl details --source-ref '{"source":"ghotels","id":"ORIGINAL_ENTITY_KEY","namespace":"ghotels"}' \
-  --kind rooms --checkin 2027-01-21 --checkout 2027-01-25 --adults 2
+trvl details --source-ref '{"source":"google_hotels","id":"ORIGINAL_ENTITY_KEY","namespace":"google_entity_key"}' \
+  --kind prices --checkin 2027-01-21 --checkout 2027-01-25 --adults 2
 
 trvl reviews --source-ref '{"source":"openbnb","id":"ORIGINAL_LISTING_ID","namespace":"airbnb"}' \
   --limit 10 --offset 20 --sorting-preference MOST_RECENT
 ```
 
-The IDs above are placeholders for actual returned values. The existing MCP
-`hotel_rooms`, `hotel_prices` and `hotel_reviews` tools accept the same
-`source_ref` object. PriceWin's `booking` reference routes by its original
+The IDs above are placeholders. MCP tools `hotel_rooms`, `hotel_prices`
+and `hotel_reviews` accept `source_ref` for supported lookups. For an
+opaque Google entity key, read reviews via dated `get_details`. PriceWin's `booking` reference routes by its original
 property URL; `opentravel` routes by its original property ID. Neither is a
 Google hotel ID. Airbnb reviews use `nextOffset`/`offset` and do not receive
 booking dates or guest counts.
 
 OpenBNB dated quotes require matching listing, dates and guest counts before
-becoming room-level prices. ghotels' synthesized Standard Room label does not
-establish a real room category: its seller minimum offers remain unverified.
+becoming room-level prices. Google seller minima remain provisional.
 PriceWin Booking envelopes without a published normalized room schema are
 retained in `source_details` without manufacturing room-level fields.
 
@@ -755,11 +880,25 @@ on disk, by default `/data/trvl/detail-cache`. Result cards and
 HotelsCombined search offers use separate files with a combined limit
 of 512 entries, each at most 64,000 bytes.
 
-Each entry has a **10-minute sliding expiration**. A successful read
-restarts its own timer. For example, reading a card after eight minutes
-gives it another ten minutes, subject to eviction. The timer describes
-how long the record remains available. Opening a snapshot does not
-revalidate the fare or room price.
+Each file has a **10-minute sliding expiration**. Reading a card restarts
+its idle timer. The original `captured_at` and top-level `cache_age_seconds`
+describe the search snapshot. A read never refreshes the observed price.
+
+HotelsCombined search offers have a separate observation time. Reuse
+requires the same property, dates, adult count and offer filters. Preserve
+the original detail URL and inspect `results[].details.price_verified_at`,
+`cache_age_seconds` and `search_offers_status` there. The timestamp records
+when the search price was seen. Confirm room terms separately.
+
+| Top-level `get_details` option | Effect on HotelsCombined search offers |
+| --- | --- |
+| `max_price_age` | Maximum age in whole seconds from observation, default 600. Zero requests a fresh lookup. |
+| `force_refresh: true` | Bypasses cached offers while keeping the card's original references. |
+| `stale_if_error: true` | Allows a still-stored historical offer on refresh failure. The row is marked `stale`, the response `partial` and `search_offers_status` is `stale_if_error`. Default is off. |
+
+A successful refresh with no matching property or offers clears the old
+offers. Check `observed` or `cached` for the origin of usable search prices.
+An expired card still requires original references.
 
 ## Completeness and deployment
 
@@ -794,7 +933,7 @@ credential isolation, polling, partial results, original references, source
 selection, caches, composed searches, merge/clone invariants and CLI/MCP routing:
 
 ```bash
-go test ./internal/mcpbridge ./internal/travelmcp ./internal/sources ./internal/scraper
+go test ./internal/detailcache ./internal/mcpbridge ./internal/travelmcp ./internal/sources ./internal/scraper
 go test ./internal/models ./internal/testutil ./cmd/trvl
 go test -short ./internal/hotels ./internal/flights ./internal/ground ./mcp
 ```
@@ -826,13 +965,42 @@ which must be configured by the operator with verified account quotas. A
 provider returning an unrendered search page or an unauthorized redirect produces
 an error, not fabricated prices. Property details mark offers as `not_observed`
 when the rendered page does not contain them; this does not mean rooms are sold
-out. Property details can reuse dated offers from the shared detail directory.
-The key includes the property, stay dates and adult count. A missing entry
-triggers a fresh property search. Check room availability and terms separately.
-Search supports up to three pages
-and reports when more pages are available.
+out. Search supports up to three pages and reports when more pages are
+available.
 Provider-specific booking-site, style, deal and property-type filters only apply
 to HotelsCombined. The booking-site inclusion and exclusion filters cannot be
 combined.
 
-`12go` uses the source's public typeahead to resolve exact, unambiguous place names and the date-specific public trips feed. It returns only bookable options matching the requested day, preserves source currency and original source identity, and warns that final price basis and booking terms require confirmation. Dates from the provider do not carry a timezone, so none is invented. A failed or malformed source response is an error, not an empty market.
+`12go` resolves unambiguous place names and returns bookable options for
+the requested day in the source currency. The feed supplies local times
+without a zone. Supply station zones when needed. Recheck the original
+fare and confirm the price basis and terms before booking.
+
+## Appendix — Google Hotels RPC attribution
+
+```text
+Google Hotels RPC port and request examples
+Adapted from https://github.com/alexechoi/google-hotels-mcp/tree/a8b14c0637b5600479ff56325d59bbe1827b95d8
+
+MIT License
+
+Copyright (c) 2026 Alex Choi
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

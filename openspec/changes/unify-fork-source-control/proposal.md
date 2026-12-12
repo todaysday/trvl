@@ -2,7 +2,7 @@
 
 ## Goal
 
-Use trvl's existing provider tools and shared provider-state journal to enable, disable, list, and test the seven reviewed fork sources. Their connection details remain operator-managed; keys remain in CapRover. This change does not allow runtime editing of addresses or commands.
+Use trvl's existing provider tools and shared provider-state journal to enable, disable, list, and test the six reviewed fork sources. Their connection details remain operator-managed; keys remain in CapRover. This change does not allow runtime editing of addresses or commands.
 
 ## Design
 
@@ -27,7 +27,7 @@ Before deploying the new binary, run the one-time `scripts/migrate-fork-source-s
 
 ## Acceptance
 
-- All seven sources share registry-managed enable/disable state and retain their original connection settings and credentials.
+- All six sources share registry-managed enable/disable state and retain their original connection settings and credentials.
 - A disabled 12Go or HotelsCombined source cannot be searched directly or through the unified route; enabling it works without changing another source.
 - Native-provider state survives concurrent registry updates; unknown, missing or malformed source configuration cannot be silently enabled.
 - The migration preserves prior enabled/disabled values and existing state, does not print secrets and can safely be rerun.

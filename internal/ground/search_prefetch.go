@@ -60,7 +60,7 @@ func groundEnvBool(name string, def bool) bool {
 // browser-fallback mode. Ground "no service" is per exact date, because a ferry
 // that does not sail on the 15th may sail on the 16th.
 func groundNegKey(from, to, date string, opts SearchOptions, providerKey string) (string, bool) {
-	if opts.MaxPrice > 0 || opts.Type != "" {
+	if opts.MaxPrice > 0 || opts.Type != "" || opts.FareClass != "" || opts.PrivateCabinForTwo {
 		return "", false
 	}
 	scope := "ground|sources=" + sources.Key(opts.Sources) + "|mcp=" + sources.ConfigurationKey() + "|adults=" + strconv.Itoa(max(1, opts.Adults)) + "|currency=" + strings.ToUpper(opts.Currency) + "|" + providerKey + "|x=" + groundExcludeKey(opts) + "|b=" + strconv.FormatBool(browserFallbacksEnabled(opts))

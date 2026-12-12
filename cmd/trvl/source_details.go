@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/MikkoParkkola/trvl/internal/hotels"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/sources"
 	"github.com/MikkoParkkola/trvl/internal/travelmcp"
@@ -99,6 +100,9 @@ func detailSourceRef(cmd *cobra.Command, ctx context.Context, id string) (models
 			ref.Source = "google_hotels"
 		}
 	}
+	if strings.EqualFold(strings.TrimSpace(ref.Source), "ghotels") && (ref.Namespace == "ghotels" || ref.Namespace == "") {
+		ref.Namespace = hotels.GoogleEntityNamespace
+	}
 	names, err := sources.Normalize([]string{ref.Source}, "")
 	if err != nil {
 		return ref, explicit, err
@@ -107,6 +111,10 @@ func detailSourceRef(cmd *cobra.Command, ctx context.Context, id string) (models
 		return ref, explicit, fmt.Errorf("details require one concrete source, not all")
 	}
 	ref.Source = names[0]
+	// --sources normalizes the old alias before the positional ID is read.
+	if ref.Source == "google_hotels" && ref.Namespace == "" && hotels.ValidGoogleEntityKey(ref.ID) {
+		ref.Namespace = hotels.GoogleEntityNamespace
+	}
 	if err := sources.Require(ctx, ref.Source); err != nil {
 		return ref, explicit, err
 	}
@@ -145,6 +153,25 @@ func routeSourceDetail(cmd *cobra.Command, ctx context.Context, kind, id string,
 		params["adults"], params["rooms"], params["children_ages"] = adults, rooms, ages
 	}
 	if ref.Source == "google_hotels" {
+		if ref.Namespace == hotels.GoogleEntityNamespace {
+			if kind == "reviews" {
+				return ctx, "", true, fmt.Errorf("use details --kind prices with dates for a Google review sample")
+			}
+			if params["rooms"] != 1 || !hotels.ValidGoogleEntityKey(ref.ID) {
+				return ctx, "", true, fmt.Errorf("a Google entity key and one room are required")
+			}
+			in, _ := params["check_in"].(string)
+			out, _ := params["check_out"].(string)
+			if err := models.ValidateDateRange(in, out); err != nil {
+				return ctx, "", true, err
+			}
+			currency, _ := params["currency"].(string)
+			detail, err := hotels.GoogleEntityDetails(ctx, ref.ID, hotels.HotelPriceOpts{CheckIn: in, CheckOut: out, Currency: currency, Guests: params["adults"].(int), ChildrenAges: params["children_ages"].([]int)})
+			if err != nil {
+				return ctx, "", true, err
+			}
+			return ctx, "", true, models.FormatJSON(cmd.OutOrStdout(), map[string]any{"source_ref": ref, "details": detail})
+		}
 		rawRef, _ := cmd.Flags().GetString("source-ref")
 		flagID, _ := cmd.Flags().GetString("source-id")
 		requireID := kind != "rooms" || rawRef != "" || flagID != "" || cmd.Name() == "details"
@@ -178,7 +205,7 @@ detail tool report that limitation instead of sending the ID to another provider
 
 Examples:
   trvl details 12345 --source openbnb --kind reviews --limit 20
-  trvl details --source-ref '{"source":"ghotels","id":"original-entity-key","namespace":"ghotels"}' --checkin 2027-01-21 --checkout 2027-01-25
+  trvl details --source-ref '{"source":"google_hotels","id":"ORIGINAL_ENTITY_KEY","namespace":hotels.GoogleEntityNamespace}' --checkin 2027-01-21 --checkout 2027-01-25
   trvl details opaque-offer-id --source go2trip`,
 		Args: sourceDetailArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {

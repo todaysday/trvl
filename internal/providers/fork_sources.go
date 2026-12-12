@@ -11,7 +11,7 @@ import (
 type ForkSource struct{ ID, Name, Type string }
 
 var forkSources = []ForkSource{
-	{"openbnb", "Airbnb", "mcp"}, {"ghotels", "Google Hotels MCP", "mcp"},
+	{"openbnb", "Airbnb", "mcp"},
 	{"pricewin", "PriceWin", "mcp"}, {"virail", "Virail", "mcp"},
 	{"go2trip", "Go2Trip", "mcp"}, {"hotelscombined", "HotelsCombined", "adapter"},
 	{"12go", "12Go", "adapter"},

@@ -36,10 +36,6 @@ func catalogSellers(category sources.Category, id string) ([]string, string) {
 	case "trivago":
 		// Advertiser and deal names from the adapter and observed responses.
 		return []string{"Agoda", "Booking.com", "Hotels.com"}, "partial"
-	case "ghotels":
-		// Only detailed rates carry a provider. Do not copy the native
-		// Google parser's label set across this separate acquisition path.
-		return []string{"Agoda"}, "partial"
 	case "go2trip":
 		return []string{"Go2Trip"}, "partial"
 	case "trainline":

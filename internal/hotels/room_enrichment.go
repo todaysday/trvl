@@ -54,6 +54,12 @@ func roomTypeToModelRoom(rt RoomType) models.Room {
 		priceBasis = models.PriceBasisTaxInclusiveTotal
 	}
 
+	if rt.PriceConfidence == models.PriceConfidenceUnverified {
+		priceConfidence = rt.PriceConfidence
+		if rt.PriceBasis != "" {
+			priceBasis = rt.PriceBasis
+		}
+	}
 	return (models.Room{
 		SourceRefs: append([]models.SourceRef(nil), rt.SourceRefs...), Name: rt.Name,
 		Price:      rt.Price,
@@ -112,7 +118,7 @@ func enrichHotelRoomsAt(ctx context.Context, hotels []models.HotelResult, opts H
 
 	var indices []int
 	for i := range hotels {
-		if NativeHotelID(hotels[i]) != "" && !hotelHasVerifiedRoom(hotels[i]) && len(indices) < limit {
+		if (NativeHotelID(hotels[i]) != "" || GoogleRoomKey(ctx, hotels[i], opts.Rooms) != "") && !hotelHasVerifiedRoom(hotels[i]) && len(indices) < limit {
 			indices = append(indices, i)
 		}
 	}
@@ -151,15 +157,16 @@ func enrichHotelRoomsAt(ctx context.Context, hotels []models.HotelResult, opts H
 			HotelRateManager.RecordRequest("google")
 
 			av, err := fetch(ctx, RoomSearchOptions{
-				Location:     location,
-				HotelID:      NativeHotelID(hotels[i]),
-				CheckIn:      opts.CheckIn,
-				CheckOut:     opts.CheckOut,
-				Currency:     opts.Currency,
-				Guests:       opts.Guests,
-				ChildrenAges: opts.ChildrenAges,
-				Rooms:        opts.Rooms,
-				BookingURL:   BookingSourceURL(hotels[i]),
+				Location:        location,
+				HotelID:         NativeHotelID(hotels[i]),
+				GoogleEntityKey: GoogleRoomKey(ctx, hotels[i], opts.Rooms),
+				CheckIn:         opts.CheckIn,
+				CheckOut:        opts.CheckOut,
+				Currency:        opts.Currency,
+				Guests:          opts.Guests,
+				ChildrenAges:    opts.ChildrenAges,
+				Rooms:           opts.Rooms,
+				BookingURL:      BookingSourceURL(hotels[i]),
 			})
 			if err != nil || av == nil || len(av.Rooms) == 0 {
 				return

@@ -466,3 +466,29 @@ func haversineMeters(lat1, lon1, lat2, lon2 float64) float64 {
 	c := 2 * math.Atan2(math.Sqrt(a), math.Sqrt(1-a))
 	return earthRadiusMeters * c
 }
+
+// HotelIdentityMatch applies the same identity rules used for hotel merging
+// to a follow-up search. Conflicting coordinates disqualify a name/address
+// match, and an individual apartment always needs a shared stable ID.
+func HotelIdentityMatch(a, b HotelResult) string {
+	same, conflict := sourceRefMatch(a.SourceRefs, b.SourceRefs)
+	if conflict {
+		return ""
+	}
+	if same {
+		return "property_id"
+	}
+	if normalizeName(a.Name) == "" || normalizeName(a.Name) != normalizeName(b.Name) {
+		return ""
+	}
+	if a.Lat != 0 && b.Lat != 0 && haversineMeters(a.Lat, a.Lon, b.Lat, b.Lon) > 100 {
+		return ""
+	}
+	if !sameHotelCandidate(a, b, 100) {
+		return ""
+	}
+	if streetAddress(a.Address) != "" && streetAddress(b.Address) != "" {
+		return "name_and_address"
+	}
+	return "name_and_coordinates"
+}

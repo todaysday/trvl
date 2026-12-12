@@ -39,7 +39,7 @@ func GoogleRadiusApplied(capKm float64, statuses []models.ProviderStatus) bool {
 		return false
 	}
 	for _, st := range statuses {
-		if st.ID == "google_hotels" && (st.Status == models.StatusCheckedHit || st.Status == models.StatusCheckedNoHit || partialRefusal(st) || st.Status == models.StatusPartial && st.Results > 0) {
+		if st.ID == "google_hotels" && st.Reason != "google_filtered_batch" && (st.Status == models.StatusCheckedHit || st.Status == models.StatusCheckedNoHit || partialRefusal(st) || st.Status == models.StatusPartial && st.Results > 0) {
 			return true
 		}
 	}

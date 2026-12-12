@@ -94,7 +94,7 @@ func applyWunderflatsEstimate(facts, quote, listing map[string]any, opts RentalD
 		return fmt.Errorf("Wunderflats rent schedule does not cover the complete requested period")
 	}
 	facts["dated_quote"] = quote
-	facts["security_deposit"] = map[string]any{"amount": float64(deposit) / 100, "currency": currency, "refundable": true}
+	facts["security_deposit"] = rentalMinorDeposit(deposit, currency, true)
 	components := map[string]any{"rent": float64(total) / 100}
 	unknown, known := []string{}, total
 	// fee is the landlord's percentage; sftValue is the tenant service fee.

@@ -132,7 +132,8 @@ type googleRoomDetailResponse struct {
 // lookup merges into its one Google outcome, so a withheld room price is never
 // mistaken for absent inventory.
 func tryGoogleRoomDetail(ctx context.Context, opts RoomSearchOptions) (rooms []RoomType, hotelName string, call googleCall) {
-	if !googleRoomDetailEnabled {
+	// This relay accepts only an adult count for a single room.
+	if !googleRoomDetailEnabled || opts.Rooms > 1 || len(opts.ChildrenAges) > 0 {
 		return nil, "", call
 	}
 	base := googleRoomDetailAPIBase()
@@ -155,7 +156,7 @@ func tryGoogleRoomDetail(ctx context.Context, opts RoomSearchOptions) (rooms []R
 	q.Set("checkIn", opts.CheckIn)
 	q.Set("checkOut", opts.CheckOut)
 	q.Set("currency", currency)
-	q.Set("adults", fmt.Sprintf("%d", max(opts.Guests, 1)))
+	q.Set("adults", fmt.Sprintf("%d", opts.adults()))
 	reqURL := strings.TrimRight(base, "/") + "/rooms/query?" + q.Encode()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)

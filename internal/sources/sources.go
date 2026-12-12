@@ -26,7 +26,7 @@ const (
 
 var catalog = map[Category][]string{
 	Cars:    {"skyscanner"},
-	Hotels:  {"google_hotels", "trivago", "hometogo", "anyplace", "uniplaces", "wunderflats", "housinganywhere", "landing", "spotahome", "flatio", "blueground", "agoda", "booking", "expedia", "airbnb", "hostelworld", "vrbo", "openstreetmap-hotels", "external", "openbnb", "ghotels", "pricewin", "hotelscombined"},
+	Hotels:  {"google_hotels", "trivago", "hometogo", "anyplace", "uniplaces", "wunderflats", "housinganywhere", "landing", "spotahome", "flatio", "blueground", "agoda", "booking", "expedia", "airbnb", "hostelworld", "vrbo", "openstreetmap-hotels", "external", "openbnb", "pricewin", "hotelscombined"},
 	Flights: {"google_flights", "kiwi", "skiplagged", "ryanair", "wizzair", "transavia", "easyjet", "vueling", "norwegian", "afklm", "pricewin", "virail", "go2trip"},
 	Ground:  {"distribusion", "rome2rio", "flixbus", "regiojet", "eurostar", "eurostar snap", "ns", "db", "trainline", "oebb", "swiss_transport", "vr", "renfe", "trenitalia", "italo", "tallink", "stenaline", "dfds", "vikingline", "eckeroline", "finnlines", "ferryhopper", "european_sleeper", "snalltaget", "transitous", "sncf", "virail", "12go"},
 }
@@ -57,7 +57,7 @@ func canonical(name string) string {
 	name = strings.ToLower(strings.TrimSpace(name))
 	name = strings.TrimPrefix(name, "trvl.")
 	switch name {
-	case "google":
+	case "google", "ghotels": // old adapter ID maps to the single built-in source
 		return "google_hotels"
 	case "googleflights":
 		return "google_flights"
@@ -218,7 +218,7 @@ func Family(name string) string {
 	switch id := canonical(name); id {
 	case "openbnb":
 		return "airbnb"
-	case "ghotels", "google hotels":
+	case "google hotels":
 		return "google_hotels"
 	case "eurostar snap":
 		return "eurostar"

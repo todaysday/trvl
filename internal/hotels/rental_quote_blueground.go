@@ -81,7 +81,7 @@ func rentalBluegroundQuote(ctx context.Context, facts map[string]any, ref models
 	}
 	facts["rent_breakdown"] = data
 	items, _ := data["lineItems"].([]any)
-	var total float64
+	var total, rent float64
 	if len(items) == 0 {
 		return fmt.Errorf("Blueground supplied no full-stay rent components")
 	}
@@ -93,12 +93,18 @@ func rentalBluegroundQuote(ctx context.Context, facts map[string]any, ref models
 			return fmt.Errorf("Blueground supplied an incomplete full-stay breakdown")
 		}
 		total += value
+		if rentalText(item["itemName"]) == "RENT" {
+			rent += value
+		}
 	}
 	if !rentalSetTotal(facts, opts, total, rentalText(data["currency"])) {
 		return fmt.Errorf("Blueground supplied no finite full-stay amount")
 	}
 	stay := facts["stay_quote"].(map[string]any)
 	stay["price_components"] = items
+	if rent > 0 {
+		stay["source_rent_total"] = rent
+	}
 	stay["taxes_included"], stay["fees_included"] = false, false
 	stay["occupancy_verified"] = facts["room_occupancy_verified"]
 	stay["pets_verified"] = opts.Pets == 0

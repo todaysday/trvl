@@ -11,6 +11,9 @@ import (
 // A catalogue entry alone never confirms availability. Only priced leases
 // requiring a later checkout also carry a full-month comparison.
 type monthlyAlternative struct {
+	Cost                *rentalCost               `json:"cost,omitempty"`
+	BudgetStatus        string                    `json:"budget_status,omitempty"`
+	fullRent            float64                   // budget currency, only when one month's rent covers the period
 	Name                string                    `json:"name"`
 	HotelID             string                    `json:"hotel_id,omitempty"`
 	HeadlineProvider    string                    `json:"headline_provider,omitempty"`
@@ -74,32 +77,32 @@ func separateMonthlyAlternatives(rows []models.HotelResult, need models.Accommod
 			continue
 		}
 		converted := comparableMonthlyRent(h, targetCurrency)
-		if need.MaxTotalPrice > 0 {
-			// A single rent cannot establish the total of a longer stay.
-			if h.MonthlyOption == nil && (monthEnd == "" || need.CheckOut != monthEnd) {
-				continue
+		var rent float64
+		// A single rent cannot establish the total of a longer stay.
+		if h.MonthlyOption != nil || monthEnd != "" && need.CheckOut == monthEnd {
+			if need.Currency != "" && strings.EqualFold(need.Currency, targetCurrency) {
+				rent = converted
+			} else if need.Currency == "" || strings.EqualFold(need.Currency, h.Currency) {
+				rent = comparableMonthlyRent(h, h.Currency)
 			}
-			amount := converted
-			if need.Currency == "" || !strings.EqualFold(need.Currency, targetCurrency) {
-				if need.Currency != "" && !strings.EqualFold(need.Currency, h.Currency) {
-					continue
-				}
-				amount = comparableMonthlyRent(h, h.Currency)
-			}
-			if amount <= 0 || amount > need.MaxTotalPrice {
-				continue
-			}
+		}
+		if need.MaxTotalPrice > 0 && (rent <= 0 || rent > need.MaxTotalPrice) {
+			continue
 		}
 		if len(alternatives) >= limit {
 			omitted++
 			continue
 		}
 		alt := monthlyAlternative{
-			Name: h.Name, HotelID: h.HotelID, HeadlineProvider: h.HeadlineProvider, BookingURL: h.BookingURL,
+			fullRent: rent,
+			Name:     h.Name, HotelID: h.HotelID, HeadlineProvider: h.HeadlineProvider, BookingURL: h.BookingURL,
 			SourceRefs: h.SourceRefs, PriceBasis: h.PriceBasis, MonthlyOption: h.MonthlyOption, PropertyType: h.PropertyType, Address: h.Address,
 			Price: h.Price, Currency: h.Currency, PriceUnavailable: h.Price <= 0,
 			PriceScope: h.PriceScope, MonthlyBilling: h.MonthlyBilling, MinStayNights: h.MinStayNights, MinStayMonths: h.MinStayMonths,
 			UnverifiedAmenities: h.UnverifiedAmenities, PriceWarnings: h.PriceWarnings,
+		}
+		if need.MaxTotalPrice > 0 {
+			alt.BudgetStatus = "provisional"
 		}
 		if converted > 0 && !strings.EqualFold(h.Currency, targetCurrency) {
 			alt.ComparablePrice, alt.ComparableCurrency = converted, targetCurrency
@@ -132,6 +135,8 @@ func monthlyAlternativeSchema() map[string]any {
 		"price_basis": schemaString(), "monthly_option": monthlyOptionSchema(),
 		"price": schemaNumDesc("Advertised rent for one month, excluding unconfirmed fees."), "currency": schemaString(),
 		"price_unavailable":   schemaBoolDesc("No monthly price was published."),
+		"cost":                rentalCostSchema(),
+		"budget_status":       schemaStringDesc("confirmed for a full verified amount within budget, provisional when only known costs or the advertised rent fit."),
 		"comparable_price":    schemaNumDesc("Equivalent of the full monthly rent in the search currency, when converted."),
 		"comparable_currency": schemaString(),
 		"price_scope":         schemaString(), "monthly_billing": schemaString(),

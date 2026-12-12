@@ -109,7 +109,7 @@ func TestRentalBluegroundCalendarGatesFullRentBreakdown(t *testing.T) {
 	if err := rentalBluegroundQuote(context.Background(), facts, ref, body, opts); err != nil {
 		t.Fatal(err)
 	}
-	if total := rentalNumber(rentalMap(facts["stay_quote"])["total_price"]); math.Abs(total-1136.66) > .00001 || requests != 1 || facts["availability_checked"] != true {
+	if total := rentalNumber(rentalMap(facts["stay_quote"])["total_price"]); math.Abs(total-1136.66) > .00001 || rentalMap(facts["stay_quote"])["source_rent_total"] != 1033.33 || requests != 1 || facts["availability_checked"] != true {
 		t.Fatalf("monthly/child values counted incorrectly: %+v, requests=%d", facts, requests)
 	}
 	for _, bad := range []RentalDetailOptions{
@@ -135,7 +135,7 @@ func TestRentalFlatioUsesExactOfferTotalAndSeparateDeposit(t *testing.T) {
 	body := []byte(`<input id="dateFromInput" value="2027-03-01"><input id="dateToInput" value="2027-04-01"><script type="application/ld+json">{"@type":["Room","Product"],"url":"https://www.flatio.com/rent/room/103880-lisbon","occupancy":{"maxValue":1},"offers":{"url":"https://www.flatio.com/rent/room/103880-lisbon?from=2027-03-01&to=2027-04-01","availability":"https://schema.org/InStock","priceCurrency":"EUR","priceSpecification":[{"@type":"UnitPriceSpecification","price":630,"priceCurrency":"EUR"},{"@type":"CompoundPriceSpecification","name":"In total","price":772,"priceCurrency":"EUR","priceComponent":[{"name":"Rent per stay","price":671},{"name":"Service fee","price":101}]}],"additionalProperty":[{"propertyID":"securityDeposit","value":250,"unitText":"EUR"}]}}</script><script id="offerAvailabilityData">` + string(availability) + `</script>`)
 	facts := map[string]any{}
 	rentalRequestedStay(facts, opts, opts.CheckOut)
-	if err := rentalFlatioQuote(facts, ref, body, opts); err != nil || rentalMap(facts["stay_quote"])["total_price"] != float64(772) || rentalMap(facts["security_deposit"])["amount"] != float64(250) || facts["available"] != true {
+	if err := rentalFlatioQuote(facts, ref, body, opts); err != nil || rentalMap(facts["stay_quote"])["total_price"] != float64(772) || rentalMap(facts["stay_quote"])["source_rent_total"] != 671.0 || rentalMap(facts["security_deposit"])["amount"] != float64(250) || facts["available"] != true {
 		t.Fatalf("Flatio monthly teaser used as total: %+v %v", facts, err)
 	}
 	opts.Adults = 2
@@ -232,5 +232,32 @@ func TestRentalPublishedTermsDoNotInventFullPrices(t *testing.T) {
 	rentalRequestedStay(facts, opts, opts.CheckOut)
 	if err := rentalPublishedTerms(facts, ref, body, opts); err != nil || facts["available"] != false || facts["lease_length_matches_request"] != false || facts["occupancy_matches_request"] != false || facts["stay_quote"] != nil {
 		t.Fatalf("Uniplaces ignored lease/capacity: %+v %v", facts, err)
+	}
+}
+
+func TestRentalOriginalDateValidatedBeforeLookup(t *testing.T) {
+	ref := models.SourceRef{Source: "landing", URL: "https://www.hellolanding.com/homes/a-home"}
+	var reads int
+	rentalMockHTTP(t, func(r *http.Request) string {
+		reads++
+		if r.URL.Path == "/api/public/homes/a-home" {
+			return `{"slug":"a-home"}`
+		}
+		if r.URL.Query().Get("check_out") != "2027-03-01" {
+			t.Fatalf("wrong paid dates %s", r.URL)
+		}
+		return `{"home_slug":"a-home","start_date":"2027-02-01","end_date":"2027-03-01","available":true,"currency":"USD","charge_schedule":{"total_cost":660}}`
+	})
+	opts := RentalDetailOptions{CheckIn: "2027-02-01", CheckOut: "2027-03-01", RequestedCheckOut: "2027-02-23"}
+	facts, err := RentalListingDetailsForStay(context.Background(), ref, opts)
+	period := rentalMap(facts["checked_stay"])
+	if err != nil || reads != 2 || period["requested_check_out"] != "2027-02-23" || period["rental_check_out"] != "2027-03-01" {
+		t.Fatalf("lost paid or requested dates: %v %+v", err, facts)
+	}
+	for _, bad := range []string{"2027-03-02", "2027-02-22", "bad-date"} {
+		opts.RequestedCheckOut = bad
+		if _, err := RentalListingDetailsForStay(context.Background(), ref, opts); err == nil || reads != 2 {
+			t.Fatalf("accepted invalid comparison %s, %v (%d reads)", bad, err, reads)
+		}
 	}
 }

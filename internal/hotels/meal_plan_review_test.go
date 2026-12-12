@@ -11,7 +11,7 @@ func TestBridgeHotelRequestBreakfastScope(t *testing.T) {
 	for _, included := range []bool{false, true} {
 		opts := HotelSearchOptions{Amenities: []string{"breakfast"}, MealPlan: included}
 		req := bridgeHotelRequest("Manila", opts)
-		if !slices.Equal(sources.AmenityValues("ghotels", req.Amenities), []string{"BREAKFAST"}) {
+		if !slices.Equal(sources.AmenityValues("google_hotels", req.Amenities), []string{"BREAKFAST"}) {
 			t.Fatalf("lost or duplicated generic breakfast filter, meal_plan=%v", included)
 		}
 		free := slices.ContainsFunc(req.Amenities, func(name string) bool {

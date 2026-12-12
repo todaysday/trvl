@@ -15,7 +15,7 @@ func TestRentalAndBridgeFilterCatalog(t *testing.T) {
 		"blueground":      {"location", "check_in", "check_out", "max_pages"},
 		"housinganywhere": {"location", "check_in", "check_out", "max_pages", "sort"},
 		"flatio":          {"check_in", "check_out", "guests", "max_pages", "sort", "room_type", "property_type", "instant_book", "pets", "min_bedrooms"},
-		"ghotels":         {"brands", "special_offers"},
+		"google_hotels":   {"brands", "special_offers"},
 		"pricewin":        {"hotel_name", "area"},
 	} {
 		got := travelCatalog(t, s, "list_filters", map[string]any{"provider": source}).BySource[source]

@@ -20,12 +20,8 @@ func TestHotelAmenityFilterRequests(t *testing.T) {
 		ratingValue                  float64
 	}{
 		{"airbnb", "openbnb", "airbnb_search", "searchResults", 8.5, []any{"wifi", "air_conditioning", "washer", "dedicated_workspace", "gym", "pool"}, "minRating", 4.25},
-		{"google", "ghotels", "search_hotels", "results", 8.5, []any{"WIFI", "AIR_CONDITIONED", "GYM", "PET_FRIENDLY", "POOL"}, "min_guest_rating", 4},
-		{"googleLow", "ghotels", "search_hotels", "results", 7, []any{"WIFI", "AIR_CONDITIONED", "GYM", "PET_FRIENDLY", "POOL"}, "min_guest_rating", 3.5},
-		{"googleHigh", "ghotels", "search_hotels", "results", 10, []any{"WIFI", "AIR_CONDITIONED", "GYM", "PET_FRIENDLY", "POOL"}, "min_guest_rating", 4.5},
 		{"pricewin", "pricewin", "search_hotels_live", "hotels", 8.5, []any{"gym", "family", "pool"}, "", 0},
 		{"airbnbUnsupported", "openbnb", "airbnb_search", "searchResults", 0, nil, "", 0},
-		{"googleUnsupported", "ghotels", "search_hotels", "results", 6.9, nil, "", 0},
 		{"pricewinUnsupported", "pricewin", "search_hotels_live", "hotels", 0, nil, "", 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
