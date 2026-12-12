@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -27,7 +28,7 @@ func TestGoogleMigrationOneSearchAndDefaultOrder(t *testing.T) {
 		return result, err
 	}
 	for _, via := range []string{"search_hotels", "travel"} {
-		args := mergeArgs(budgetHotelArgs, map[string]any{"sources": []string{"ghotels", "google_hotels"}, "brands": []string{"hilton"}, "enrich_rooms": false})
+		args := mergeArgs(budgetHotelArgs, map[string]any{"sources": []string{"google_hotels", "google_hotels"}, "brands": []string{"hilton"}, "enrich_rooms": false})
 		if via == "travel" {
 			args = map[string]any{"intent": "search_hotels", "params": args}
 		}
@@ -50,24 +51,24 @@ func TestGoogleMigrationOneSearchAndDefaultOrder(t *testing.T) {
 	}
 }
 
-func TestGoogleMigrationOldReferencesAndNativeIDs(t *testing.T) {
+func TestGoogleMigrationNativeReferencesAndIDs(t *testing.T) {
 	t.Setenv("TRVL_DETAIL_CACHE_DIR", t.TempDir())
 	old := googleEntityDetails
 	t.Cleanup(func() { googleEntityDetails = old })
-	legacy := models.SourceRef{Source: "ghotels", Namespace: "ghotels", ID: "ChYInb3Dn7D48odRGgovbS8wODBteGw4EAE"}
-	entity := models.SourceRef{Source: "google_hotels", Namespace: googleEntityNS, ID: legacy.ID}
+	inferred := models.SourceRef{Source: "google_hotels", ID: "ChYInb3Dn7D48odRGgovbS8wODBteGw4EAE"}
+	entity := models.SourceRef{Source: "google_hotels", Namespace: googleEntityNS, ID: inferred.ID}
 	fid := models.SourceRef{Source: "google_hotels", Namespace: "google_hotel_id", ID: "0x12:0xabc"}
 	var calls atomic.Int32
 	googleEntityDetails = func(ctx context.Context, key string, o hotels.HotelPriceOpts) (map[string]any, error) {
 		calls.Add(1)
-		if key != legacy.ID || sources.ContextKey(ctx) != "google_hotels" {
+		if key != inferred.ID || sources.ContextKey(ctx) != "google_hotels" {
 			t.Errorf("wrong key or scope %s %s", key, sources.ContextKey(ctx))
 		}
 		return map[string]any{"name": "Bay Hotel", "reviews_status": "sample"}, nil
 	}
 	s := NewServer()
-	args := map[string]any{"check_in": futureDateAfter(10), "check_out": futureDateAfter(11), "sources": []string{"google_hotels", "ghotels"}}
-	for _, refs := range [][]models.SourceRef{{legacy}, {fid, entity, legacy}, {legacy, fid}} {
+	args := map[string]any{"check_in": futureDateAfter(10), "check_out": futureDateAfter(11), "sources": []string{"google_hotels"}}
+	for _, refs := range [][]models.SourceRef{{inferred}, {fid, entity, inferred}, {inferred, fid}} {
 		calls.Store(0)
 		args["source_refs"] = refs
 		body := getDetailsRequest(t, s, args, "ok")
@@ -77,7 +78,7 @@ func TestGoogleMigrationOldReferencesAndNativeIDs(t *testing.T) {
 		}
 	}
 	calls.Store(0)
-	args["source_refs"] = []models.SourceRef{legacy, fid, {Source: "google_hotels", Namespace: googleEntityNS, ID: "ChYImeqn5sP5xYFQGgovbS8wOXJ0bXZ2EAE"}}
+	args["source_refs"] = []models.SourceRef{inferred, fid, {Source: "google_hotels", Namespace: googleEntityNS, ID: "ChYImeqn5sP5xYFQGgovbS8wOXJ0bXZ2EAE"}}
 	getDetailsRequest(t, s, args, "ambiguous")
 	if calls.Load() != 0 {
 		t.Fatal("resolved conflicting Google identities")
@@ -110,5 +111,63 @@ func TestGoogleMigrationEntityOnlyShortlist(t *testing.T) {
 			t.Errorf("%s ignored or repeated the Google key lookup", name)
 		}
 		assertUnderPromise(t, got)
+	}
+}
+
+func TestRetiredGoogleAdapterBlockedBeforeLookup(t *testing.T) {
+	t.Setenv(smartToolModeEnv, "core")
+	t.Setenv("TRVL_DETAIL_CACHE_DIR", t.TempDir())
+	s := NewServer()
+	originalSearch, originalEntity, originalCompare := searchHotelsFunc, googleEntityDetails, compareNamedStay
+	t.Cleanup(func() {
+		searchHotelsFunc, googleEntityDetails, compareNamedStay = originalSearch, originalEntity, originalCompare
+	})
+	var calls atomic.Int32
+	searchHotelsFunc = func(context.Context, string, hotels.HotelSearchOptions) (*models.HotelSearchResult, error) {
+		calls.Add(1)
+		return &models.HotelSearchResult{}, nil
+	}
+	googleEntityDetails = func(context.Context, string, hotels.HotelPriceOpts) (map[string]any, error) {
+		calls.Add(1)
+		return nil, nil
+	}
+	compareNamedStay = func(context.Context, string, string, hotels.HotelSearchOptions) ([]models.HotelResult, []models.ProviderStatus, error) {
+		calls.Add(1)
+		return nil, nil, nil
+	}
+	const key = "ChYInb3Dn7D48odRGgovbS8wODBteGw4EAE"
+	legacy := models.SourceRef{Source: "ghotels", Namespace: "ghotels", ID: key}
+	live := models.SourceRef{Source: "google_hotels", Namespace: googleEntityNS, ID: key}
+	params := map[string]any{"check_in": futureDateAfter(24), "check_out": futureDateAfter(27)}
+	id := s.saveDetail(map[string]any{"source_refs": []models.SourceRef{legacy}, "detail_params": params, "search_snapshot": map[string]any{"name": "Beach Hotel", "location": "Manila"}})
+	if id == "" {
+		t.Fatal("missing test card")
+	}
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"search_hotels", mergeArgs(budgetHotelArgs, map[string]any{"sources": []string{"ghotels", "google_hotels"}})},
+		{"search_accommodations", mergeArgs(budgetHotelArgs, map[string]any{"sources": []string{"ghotels"}})},
+		{"search_accommodations", mergeArgs(budgetHotelArgs, map[string]any{"source": "ghotels", "source_id": key})},
+		{"search_accommodations", mergeArgs(budgetHotelArgs, map[string]any{"source_ref": legacy})},
+		{"travel", map[string]any{"intent": "search_hotels", "sources": []string{"trvl.ghotels"}, "params": budgetHotelArgs}},
+		{"providers_list", map[string]any{"provider": "ghotels", "category": "hotels"}},
+		{"list_filters", map[string]any{"provider": "ghotels"}},
+		{"list_amenities", map[string]any{"sources": []string{"ghotels"}}},
+		{"hotel_prices", mergeArgs(params, map[string]any{"source_ref": legacy})},
+		{"hotel_rooms", mergeArgs(params, map[string]any{"source": "ghotels", "source_id": key})},
+		{"get_details", map[string]any{"source_ref": legacy, "detail_params": params}},
+		{"get_details", map[string]any{"source_refs": []models.SourceRef{live, legacy}, "detail_params": params}},
+		{"get_details", map[string]any{"source_ref": models.SourceRef{Source: "google_hotels", Namespace: "ghotels", ID: key}, "detail_params": params}},
+		{"get_details", map[string]any{"detail_id": id, "compare_providers": true}},
+	} {
+		text, _, failed := callTool(t, s, tc.tool, tc.args)
+		if !failed || !strings.Contains(text, "ghotels") {
+			t.Errorf("%s did not reject removed selector: %s", tc.tool, text)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Errorf("triggered %d searches or lookups", calls.Load())
 	}
 }

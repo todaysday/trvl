@@ -74,6 +74,16 @@ func readDetailRefs(raw any) ([]models.SourceRef, error) {
 	if err != nil || json.Unmarshal(encoded, &refs) != nil {
 		return nil, fmt.Errorf("source_refs must be an array of original references with string IDs")
 	}
+	// Reject an obsolete selector before merging, narrowing or comparing.
+	// A stale card must never trigger a new search through a different source.
+	for _, ref := range refs {
+		if sources.Retired(ref.Source) {
+			return nil, fmt.Errorf("unknown source %q. Repeat the search with google_hotels", ref.Source)
+		}
+		if strings.EqualFold(strings.TrimSpace(ref.Source), "google_hotels") && sources.Retired(ref.Namespace) {
+			return nil, fmt.Errorf("unknown Google Hotels namespace %q. Use an original google_hotels reference", ref.Namespace)
+		}
+	}
 	// A merged record may include a seller that supplied no booking URL
 	// or ID. Such an offer cannot be followed but must not block valid IDs.
 	refs = models.MergeSourceRefs(refs)

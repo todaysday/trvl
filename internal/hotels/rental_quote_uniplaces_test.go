@@ -52,6 +52,9 @@ func TestRentalUniplacesUsesAnonymousDatedSSRFor28And31Nights(t *testing.T) {
 			})
 			facts, err := RentalListingDetailsForStay(context.Background(), models.SourceRef{Source: "uniplaces", ID: "157172", URL: "https://www.uniplaces.com/accommodation/lisbon/157172"}, RentalDetailOptions{CheckIn: tc.in, CheckOut: tc.out, Adults: 1, Rooms: 1})
 			stay := rentalMap(facts["stay_quote"])
+			if stay["upfront_payment"] != 711.0 || stay["move_in_payment"] != 512.0 || stay["during_stay_payment"] != 0.0 {
+				t.Fatalf("payment stages are not in major currency units: %+v", stay)
+			}
 			if err != nil || requests != 1 || facts["stay_price_verified"] != true || facts["quote_error"] != nil || facts["calendar_matches_request"] != true || stay["total_price"] != float64(723) || stay["nights"] != tc.nights {
 				t.Fatalf("dated full-price SSR failed: %+v err=%v requests=%d", facts, err, requests)
 			}

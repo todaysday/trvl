@@ -48,7 +48,7 @@ func TestMCPSmartSourceScopeIsInheritedWithoutWidening(t *testing.T) {
 		}
 		return nil, map[string]any{"success": true}, nil
 	}
-	args := map[string]any{"intent": "search_hotels", "sources": []any{"ghotels", "go2trip"}, "params": map[string]any{"location": "Berlin", "check_in": "2027-04-01", "check_out": "2027-04-03"}}
+	args := map[string]any{"intent": "search_hotels", "sources": []any{"google_hotels", "go2trip"}, "params": map[string]any{"location": "Berlin", "check_in": "2027-04-01", "check_out": "2027-04-03"}}
 	_, _, err := s.handlers["travel"](context.Background(), args, nil, nil, nil)
 	if err != nil || !called {
 		t.Fatalf("router: %v", err)
@@ -83,7 +83,7 @@ func TestMCPSourceDetailsRouteOriginalIDAndNamespace(t *testing.T) {
 	if response["source_ref"].(models.SourceRef).ID != "opaque:123" || response["details"].(map[string]any)["refundable"] != false {
 		t.Fatal("source result was reinterpreted")
 	}
-	args["sources"] = []any{"ghotels"}
+	args["sources"] = []any{"google_hotels"}
 	if _, _, err := handleHotelRooms(context.Background(), args, nil, nil, nil); err == nil || calls != 1 {
 		t.Fatal("outside-scope detail source was called")
 	}

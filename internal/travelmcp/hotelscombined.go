@@ -341,10 +341,38 @@ func searchHotelsCombined(ctx context.Context, req HotelRequest) ([]models.Hotel
 }
 
 func combinedFilterRows(rows []models.HotelResult, req HotelRequest) []models.HotelResult {
+	scope, err := combinedFilters(req)
+	if err != nil {
+		return nil
+	}
+	filter, err := combinedParseOfferFilter(scope)
+	if err != nil {
+		return nil
+	}
 	filtered := make([]models.HotelResult, 0, len(rows))
 	for _, row := range rows {
 		if req.MinRating > 0 && (row.Rating == 0 || row.Rating < req.MinRating) {
 			continue
+		}
+		// HC sometimes returns its usual headline alongside the requested
+		// seller. Apply the same restrictions to discovery and cached quotes.
+		if len(row.Sources) > 0 && (len(filter.sites) > 0 || filter.freeCancellation) {
+			lead := row.Sources[0]
+			row.Sources = filter.selectOffers(slices.Clone(row.Sources))
+			if len(row.Sources) == 0 {
+				continue
+			}
+			if !filter.accepts(lead.Seller, lead.Refundable != nil && *lead.Refundable) {
+				// Alternative offer buttons do not establish a nightly unit.
+				// Never inherit the rejected headline's price, taxes or basis.
+				q := row.Sources[0]
+				row.Price, row.Currency, row.PriceConfidence = q.Price, q.Currency, q.PriceConfidence
+				row.NightlyPrice, row.TotalPrice, row.PriceDerived = q.NightlyPrice, q.TotalPrice, q.PriceDerived
+				row.PriceBasis, row.PriceScope, row.PriceWarnings = q.PriceBasis, q.PriceScope, slices.Clone(q.Warnings)
+				if row.PriceBasis == "" {
+					row.PriceBasis = models.PriceBasisLeadIn
+				}
+			}
 		}
 		if req.Currency == "" || strings.EqualFold(req.Currency, "USD") {
 			if row.NightlyPrice == 0 {

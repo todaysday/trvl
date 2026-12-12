@@ -20,6 +20,7 @@ func (w groundWindow) matches(value string) bool {
 	if w == (groundWindow{}) {
 		return true
 	}
+	value = strings.TrimSpace(value)
 	if len(value) < 16 || groundLocalTime(value) == "~" {
 		return false
 	}
@@ -43,11 +44,19 @@ func parseGroundDisplayOptions(args map[string]any) (groundDisplayOptions, error
 	if o.currency == "" {
 		o.currency = "EUR"
 	}
-	if argFloat(args, "max_price", 0) < 0 {
+	if _, set := args["max_price"]; set && argFloat(args, "max_price", -1) < 0 {
 		return o, fmt.Errorf("max_price must be nonnegative")
 	}
-	if o.adults <= 0 || argFloat(args, "adults", 1) != float64(o.adults) {
+	if _, set := args["adults"]; set && (o.adults <= 0 || argFloat(args, "adults", -1) != float64(o.adults)) {
 		return o, fmt.Errorf("adults must be a positive integer")
+	}
+	if _, set := args["fare_class"]; set && strings.TrimSpace(argString(args, "fare_class")) == "" {
+		return o, fmt.Errorf("fare_class requires a carrier class name")
+	}
+	if raw, set := args["private_cabin_for_two"]; set {
+		if _, ok := raw.(bool); !ok {
+			return o, fmt.Errorf("private_cabin_for_two must be a boolean")
+		}
 	}
 	if argBool(args, "private_cabin_for_two", false) && o.adults != 2 {
 		return o, fmt.Errorf("private_cabin_for_two requires adults=2")
@@ -160,7 +169,11 @@ type groundRouteCost struct {
 
 func (o groundDisplayOptions) cost(r models.GroundRoute) *groundRouteCost {
 	provider := strings.ToLower(r.Provider)
-	transfer, hasTransfer := o.transfers[r.Direction+":"+provider]
+	direction := r.Direction
+	if direction == "" {
+		direction = "outbound"
+	}
+	transfer, hasTransfer := o.transfers[direction+":"+provider]
 	if !hasTransfer {
 		transfer, hasTransfer = o.transfers[provider]
 	}

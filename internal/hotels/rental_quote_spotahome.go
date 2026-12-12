@@ -84,6 +84,9 @@ func applySpotahomeQuote(facts, quote map[string]any, opts RentalDetailOptions) 
 	}
 	facts["security_deposit"] = deposit
 	stay := rentalMap(facts["stay_quote"])
+	// The reservation price is the only confirmed payment stage. The
+	// deposit and admin fee have no explicit due dates in this quotation.
+	stay["upfront_payment"] = values["reservationPrice"]
 	stay["contract_check_in"], stay["contract_check_out"] = quote["startContractDate"], quote["endContractDate"]
 	stay["price_components"] = map[string]any{"rent": values["totalContractValue"], "booking_fee": values["tenantFeeGross"], "admin_fee": values["adminFee"]}
 	stay["deposits_included"] = false

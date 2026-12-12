@@ -49,14 +49,14 @@ func TestHotelVariantCompareEquivalentUnitsAndKeepRawQuotes(t *testing.T) {
 func TestHotelVariantUnknownUnitsAndWrongDates(t *testing.T) {
 	otherRooms := 1
 	rows := []HotelResult{{Name: "Verify", Sources: []PriceSource{
-		{Provider: "ghotels", Price: 1, PriceBasis: PriceBasisLeadIn, Currency: "USD"},
+		{Provider: "google_hotels", Price: 1, PriceBasis: PriceBasisLeadIn, Currency: "USD", Warnings: []string{PriceWarningUnknownHotelUnit}},
 		{Provider: "pricewin", Price: 30, PriceBasis: PriceBasisRoomTotal, PriceScope: "entire_party", Currency: "USD", Rooms: &otherRooms},
 		{Provider: "openbnb", Price: 10, PriceBasis: PriceBasisRoomTotal, Currency: "USD", CheckIn: "2027-03-03", CheckOut: "2027-03-04"},
 	}}}
 	PrepareHotelStayPrices(rows, "2027-03-02", "2027-03-05", 3, []int{7}, 2)
 	FinalizeHotelPriceTrust(rows, "USD", time.Now(), nil)
 	h := rows[0]
-	if h.HeadlineProvider != "ghotels" || h.NightlyPrice != 0 || h.TotalPrice != 0 || h.PriceForRanking() != 0 || h.Savings != 0 || h.Sources[2].NightlyPrice != 10 {
+	if h.HeadlineProvider != "google_hotels" || h.NightlyPrice != 0 || h.TotalPrice != 0 || h.PriceForRanking() != 0 || h.Savings != 0 || h.Sources[2].NightlyPrice != 10 {
 		t.Fatalf("unknown or mismatched quote: %+v", h)
 	}
 }

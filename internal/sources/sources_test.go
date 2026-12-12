@@ -9,7 +9,7 @@ import (
 )
 
 func TestSourcesCanonicalScopeAndIsolation(t *testing.T) {
-	ctx, err := With(context.Background(), []string{"trvl.ghotels", "pricewin", "ghotels", "virail"})
+	ctx, err := With(context.Background(), []string{"trvl.google_hotels", "pricewin", "google_hotels", "virail"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,7 @@ func TestSourcesCanonicalScopeAndIsolation(t *testing.T) {
 	if _, _, err := Bind(ctx, []string{"trivago"}, Hotels); err == nil {
 		t.Fatal("explicit options widened parent scope")
 	}
-	narrowed, selected, err := Bind(ctx, []string{"ghotels"}, Hotels)
+	narrowed, selected, err := Bind(ctx, []string{"google_hotels"}, Hotels)
 	if err != nil || !reflect.DeepEqual(selected, []string{"google_hotels"}) || Selected(narrowed, "pricewin") {
 		t.Fatal("narrowed options still allow another source")
 	}
@@ -63,7 +63,7 @@ func TestSourceConfigurationSeparatesCachedRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := ConfigurationKey()
-	if err := os.WriteFile(path, []byte(`{"mcpServers":{"ghotels":{"url":"https://example.test/mcp","headers":{"Authorization":"secret"}}}}`), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"mcpServers":{"pricewin":{"url":"https://example.test/mcp","headers":{"Authorization":"secret"}}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if got := ConfigurationKey(); got == old || len(got) != 32 {
@@ -89,5 +89,23 @@ func TestCarSourcesStayInCategory(t *testing.T) {
 	}
 	if _, err := Normalize([]string{"kiwi"}, Cars); err == nil {
 		t.Fatal("flight provider accepted in cars")
+	}
+}
+
+func TestRetiredGoogleAdapterIsNotAnAlias(t *testing.T) {
+	for _, id := range []string{"ghotels", " GHotels ", "trvl.ghotels"} {
+		for _, category := range []Category{"", Hotels} {
+			for _, ids := range [][]string{{id}, {"google_hotels", id}, {"all", id}} {
+				if _, err := Normalize(ids, category); err == nil {
+					t.Errorf("accepted %v in %q", ids, category)
+				}
+			}
+		}
+		if Allows(nil, id) || Allows([]string{"google_hotels"}, id) || Family(id) == "google_hotels" {
+			t.Errorf("retired channel still available %q", id)
+		}
+	}
+	if !Allows(nil, "google_hotels") {
+		t.Fatal("disabled native Google Hotels")
 	}
 }

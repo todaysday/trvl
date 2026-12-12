@@ -14,9 +14,9 @@ func TestCollectSearchSellersHotelInventory(t *testing.T) {
 	// expose a different seller, including a second quote for one room.
 	rows := []any{
 		[]models.HotelResult{{
-			HeadlineProvider: "ghotels",
+			HeadlineProvider: "google_hotels",
 			Sources: []models.PriceSource{
-				{Provider: "ghotels", Seller: "Agoda"},
+				{Provider: "ghotels", Seller: "Retired seller"},
 				{Provider: "HotelsCombined", Seller: "Agoda.com"},
 				{Provider: "hotelscombined", Seller: "Booking.com"},
 				{Provider: "pricewin", Seller: "booking", RateID: "r1"},
@@ -40,7 +40,7 @@ func TestCollectSearchSellersHotelInventory(t *testing.T) {
 		[]models.PriceSource{{Provider: "google_hotels", Seller: "  direct partner "}},
 	}
 	want := map[string][]string{
-		"booking":        {"Booking.com"}, // The old Google alias shares native sellers.
+		"booking":        {"Booking.com"},
 		"google_hotels":  {"Agoda", "Direct Partner", "Hotels.com"},
 		"hotelscombined": {"Agoda.com", "Booking.com"},
 		"openbnb":        {"Airbnb"}, "pricewin": {"Booking.com", "OpenTravel", "Traveloka"},

@@ -239,3 +239,25 @@ func TestPutManySharesCapacityAndPreservesIndexes(t *testing.T) {
 		t.Fatal("duplicate key or replacement did not preserve the last valid value")
 	}
 }
+
+func TestRefreshManyOnlyInvalidatesSupersededRecords(t *testing.T) {
+	testDir(t)
+	if !Put(card, "original") || !Put(hc, "old") {
+		t.Fatal("failed to seed")
+	}
+	large := Item{Key: hc, Value: strings.Repeat("x", maxBytes)}
+	fresh := Item{Key: hc, Value: "fresh"}
+	var got string
+	RefreshMany(fresh, large)
+	if Get(hc, &got) {
+		t.Fatal("retained a superseded quote")
+	}
+	RefreshMany(large, fresh)
+	if !Get(hc, &got) || got != "fresh" {
+		t.Fatal("discarded the later valid quote")
+	}
+	RefreshMany(Item{Key: hc})
+	if Get(hc, &got) || !Get(card, &got) || got != "original" {
+		t.Fatal("wrong key invalidated")
+	}
+}

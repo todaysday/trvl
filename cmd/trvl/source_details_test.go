@@ -119,15 +119,15 @@ func TestCLINativeDetailUsesGoogleReferenceWithNarrowContext(t *testing.T) {
 	if err := cmd.Flags().Set("source-ref", `{"source":"google_hotels","id":"/g/native","namespace":"google_hotel_id"}`); err != nil {
 		t.Fatal(err)
 	}
-	ctx, _ := sources.With(context.Background(), []string{"google_hotels", "ghotels"})
+	ctx, _ := sources.With(context.Background(), []string{"google_hotels", "trvl.google_hotels"})
 	ctx, id, handled, err := routeSourceDetail(cmd, ctx, "prices", "", map[string]any{})
 	if err != nil || handled || id != "/g/native" || !reflect.DeepEqual(sources.From(ctx), []string{"google_hotels"}) {
 		t.Fatalf("native routing = %q handled=%v scope=%v err=%v", id, handled, sources.From(ctx), err)
 	}
 }
 
-func TestCLILegacyGoogleSelectionKeepsEntityType(t *testing.T) {
-	ctx, err := sources.With(context.Background(), []string{"ghotels"})
+func TestCLINativeGoogleSelectionKeepsEntityType(t *testing.T) {
+	ctx, err := sources.With(context.Background(), []string{"google_hotels"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,5 +135,20 @@ func TestCLILegacyGoogleSelectionKeepsEntityType(t *testing.T) {
 	ref, explicit, err := detailSourceRef(pricesCmd(), ctx, key)
 	if err != nil || !explicit || ref.Source != "google_hotels" || ref.ID != key || ref.Namespace != "google_entity_key" {
 		t.Fatalf("wrong entity type: %+v %v", ref, err)
+	}
+}
+
+func TestCLIRetiredHotelSourceRejected(t *testing.T) {
+	for _, arg := range []struct{ flag, value string }{
+		{"source", "ghotels"},
+		{"source-ref", `{"source":"trvl.ghotels","namespace":"google_entity_key","id":"ChYInb3Dn7D48odRGgovbS8wODBteGw4EAE"}`},
+	} {
+		cmd := pricesCmd()
+		if err := cmd.Flags().Set(arg.flag, arg.value); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := detailSourceRef(cmd, context.Background(), ""); err == nil || !strings.Contains(err.Error(), "unknown") {
+			t.Errorf("accepted --%s %s: %v", arg.flag, arg.value, err)
+		}
 	}
 }

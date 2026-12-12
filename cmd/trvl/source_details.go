@@ -100,9 +100,6 @@ func detailSourceRef(cmd *cobra.Command, ctx context.Context, id string) (models
 			ref.Source = "google_hotels"
 		}
 	}
-	if strings.EqualFold(strings.TrimSpace(ref.Source), "ghotels") && (ref.Namespace == "ghotels" || ref.Namespace == "") {
-		ref.Namespace = hotels.GoogleEntityNamespace
-	}
 	names, err := sources.Normalize([]string{ref.Source}, "")
 	if err != nil {
 		return ref, explicit, err
@@ -111,7 +108,7 @@ func detailSourceRef(cmd *cobra.Command, ctx context.Context, id string) (models
 		return ref, explicit, fmt.Errorf("details require one concrete source, not all")
 	}
 	ref.Source = names[0]
-	// --sources normalizes the old alias before the positional ID is read.
+	// A native positional ID may be an opaque Google entity key.
 	if ref.Source == "google_hotels" && ref.Namespace == "" && hotels.ValidGoogleEntityKey(ref.ID) {
 		ref.Namespace = hotels.GoogleEntityNamespace
 	}

@@ -93,6 +93,11 @@ func attachGroundHackSaving(ctx context.Context, result *models.GroundSearchResu
 	if searchctx.SavingsOff(ctx, opts.NoHacks) || len(opts.Providers) > 0 {
 		return
 	}
+	// The detectors have no evidence that an alternative carries the same
+	// fare class or an exclusive two-person cabin.
+	if opts.FareClass != "" || opts.PrivateCabinForTwo {
+		return
+	}
 	naive := cheapestRoutePrice(result.Routes)
 	if naive <= 0 {
 		return

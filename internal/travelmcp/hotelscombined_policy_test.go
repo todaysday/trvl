@@ -206,3 +206,112 @@ func TestCombinedCacheRejectsContradictoryEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestCombinedDiscoveryRespectsRateScopeBeforeRanking(t *testing.T) {
+	t.Setenv("TRVL_DETAIL_CACHE_DIR", t.TempDir())
+	req := HotelRequest{CheckIn: "2027-03-01", CheckOut: "2027-03-03", Adults: 2, Rooms: 1, Limit: 1}
+	alternate := combinedOffer{Seller: "Booking.com", Price: "$120", Terms: "Free cancellation", URL: "https://www.hotelscombined.com/book/hotel?code=alt"}
+	input := []combinedRendered{
+		{Name: "Excluded", Price: "$10", Seller: "Agoda"},
+		{Name: "Grand", DetailURL: combinedFixtureLink, Price: "$90", Seller: "Agoda", Offers: []combinedOffer{alternate}},
+	}
+	for _, scope := range []HotelRequest{
+		{HotelsCombinedSites: []string{"Booking.com"}}, {HotelsCombinedExcludedSites: []string{"Agoda.com"}}, {RefundableRequired: true},
+	} {
+		scope.CheckIn, scope.CheckOut, scope.Rooms, scope.Adults = req.CheckIn, req.CheckOut, req.Rooms, req.Adults
+		rows := combinedParseRendered(input, "", scope)
+		scope.Limit = req.Limit
+		got := combinedFilterRows(rows, scope)
+		if len(got) != 1 || got[0].Name != "Grand" || len(got[0].Sources) != 1 || got[0].Sources[0].Seller != "Booking.com" ||
+			got[0].Price != 120 || got[0].NightlyPrice != 0 || got[0].TotalPrice != 0 || got[0].PriceBasis != models.PriceBasisLeadIn {
+			t.Fatalf("wrong seller or inherited price basis: %+v", got)
+		}
+		combinedCacheSearchRows(got, scope)
+		fs, _ := combinedFilters(scope)
+		cached := combinedGetOffers(combinedOfferKey{ID: "321", CheckIn: req.CheckIn, CheckOut: req.CheckOut, Adults: 2, Filters: fs})
+		if len(cached) != 1 || cached[0].Seller != "Booking.com" {
+			t.Fatalf("out-of-scope quote cached: %+v", cached)
+		}
+		if rows[1].Sources[0].Seller != "Agoda" {
+			t.Fatal("original rows were mutated")
+		}
+		scope.MaxPrice = 200
+		if len(combinedFilterRows(rows, scope)) != 0 {
+			t.Fatal("accepted an unknown price unit as a nightly rate")
+		}
+	}
+}
+
+func TestCombinedDetailNameFallbackRejectsConflictingLinkedIdentity(t *testing.T) {
+	unlinked := models.HotelResult{Name: "City Hotel", Sources: []models.PriceSource{{Seller: "Unverified", Price: 99}}}
+	linked := models.HotelResult{Name: "City Hotel", SourceRefs: []models.SourceRef{{URL: combinedFixtureLink}}, Sources: []models.PriceSource{{Seller: "Linked", Price: 145}}}
+	for _, rows := range [][]models.HotelResult{{unlinked, linked}, {linked, unlinked}} {
+		if got := combinedSearchOffersForID(rows, "888", "City Hotel"); len(got) != 0 {
+			t.Fatalf("attributed ambiguous offers to the wrong property: %+v", got)
+		}
+		if got := combinedSearchOffersForID(rows, "321", "City Hotel"); len(got) != 1 || got[0].Seller != "Linked" {
+			t.Fatalf("ignored explicit property ID: %+v", got)
+		}
+	}
+}
+
+func TestCombinedOversizedRefreshReplacesPreviousPrice(t *testing.T) {
+	t.Setenv("TRVL_DETAIL_CACHE_DIR", t.TempDir())
+	key := combinedOfferKey{ID: "321", CheckIn: "2027-03-01", CheckOut: "2027-03-03", Adults: 2}
+	combinedPutOffers(key, []models.PriceSource{{Seller: "Booking.com", Price: 89, RetrievedAt: time.Now().UTC()}})
+	if len(combinedGetOffers(key)) != 1 {
+		t.Fatal("failed to seed previous price")
+	}
+	ctx, err := detailcache.WithPricePolicy(context.Background(), map[string]any{"force_refresh": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	searches := 0
+	fetch := func(_ context.Context, target, marker string) (string, error) {
+		if marker == "overviewSection" {
+			return combinedFixtureOverview, nil
+		}
+		searches++
+		if searches == 1 {
+			button := `<a href="/book/hotel?code=test"><span class="Ptt7-price">$131</span></a>`
+			return strings.Replace(combinedFixtureSearch, "Free cancellation</div>", "Free cancellation</div>"+strings.Repeat(button, 180), 1), nil
+		}
+		return strings.Replace(combinedFixtureSearch, "$130", "$140", 1), nil
+	}
+	for i, want := range []float64{130, 140} {
+		got, err := combinedReadDetails(ctx, "Grand", combinedFixtureLink, combinedFixtureParams(), fetch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := got.(map[string]any)
+		offers, _ := d["search_offers"].([]models.PriceSource)
+		if d["search_offers_status"] != "observed" || len(offers) == 0 || offers[0].Price != want || searches != i+1 {
+			t.Fatalf("refresh %d: status=%v, offers=%d searches=%d", i, d["search_offers_status"], len(offers), searches)
+		}
+		if i == 0 && (len(offers) != 181 || len(combinedGetOffers(key)) != 0) {
+			t.Fatalf("oversized refresh yielded %d offers and left %d cached", len(offers), len(combinedGetOffers(key)))
+		}
+		ctx = context.Background()
+	}
+}
+
+func TestCombinedSearchBatchInvalidatesOnlySupersededOffers(t *testing.T) {
+	t.Setenv("TRVL_DETAIL_CACHE_DIR", t.TempDir())
+	req := HotelRequest{CheckIn: "2027-03-01", CheckOut: "2027-03-03", Adults: 2, Rooms: 1}
+	key := combinedOfferKey{ID: "321", CheckIn: req.CheckIn, CheckOut: req.CheckOut, Adults: req.Adults}
+	other := key
+	other.Filters = "providers=~Agoda.com"
+	combinedPutOffers(other, []models.PriceSource{{Price: 79}})
+	row := models.HotelResult{SourceRefs: []models.SourceRef{{URL: combinedFixtureLink}}}
+	next := models.HotelResult{SourceRefs: []models.SourceRef{{URL: strings.Replace(combinedFixtureLink, "-h321-", "-h322-", 1)}}, Sources: []models.PriceSource{{Price: 125}}}
+	nextKey := key
+	nextKey.ID = "322"
+	for _, offers := range [][]models.PriceSource{nil, {}, {{Seller: strings.Repeat("x", 65_000), Price: 120}}} {
+		combinedPutOffers(key, []models.PriceSource{{Price: 99}})
+		row.Sources = offers
+		combinedCacheSearchRows([]models.HotelResult{row, next}, req)
+		if len(combinedGetOffers(key)) != 0 || len(combinedGetOffers(other)) != 1 || len(combinedGetOffers(nextKey)) != 1 {
+			t.Fatal("batch retained superseded price or lost a different property or filter")
+		}
+	}
+}

@@ -295,8 +295,9 @@ budget filters. Its public MCP schema has no sort control.
 
 ### One Google Hotels source
 
-Use `sources: ["google_hotels"]`. Legacy `ghotels` selections resolve to
-the same source. Older `ghotels` entity references remain readable.
+Use `sources: ["google_hotels"]`. The engine rejects `ghotels` as an
+unknown source, including in a mixed selection. Repeat searches for old
+cards that contain that source to obtain fresh native references.
 There is one provider status and one seller inventory for Google Hotels.
 
 | Request | Google search behavior |
@@ -465,6 +466,7 @@ currency units. Check `quote_status` and `unverified` for gaps.
 | `tier` | `confirmed` requires a verified party price, occupancy, taxes and fees. `estimate` uses known published charges. `incomplete` flags missing evidence, unresolved mandatory charges or an unchecked listing. |
 | `known_total` | Known expense for the period, excluding separate deposits. Where itemized, `rent` plus `known_charges`. |
 | `known_cash_required` | Known expense plus known deposits over the contract. Inspect `deposit`, `deposit_estimated` and `deposit_refundable`. An absent refundability flag leaves it unknown. |
+| `upfront_payment`, `move_in_payment`, `during_stay_payment` | Amounts due at booking, at move-in and during the stay when the source identifies them. A missing field means unknown. These payments already belong to the contract and must not be added to the total. |
 | `paid_nightly_price` | Known total divided by `paid_nights`, including any extra billed contract days. |
 | `effective_nightly_price` | Known total divided by `requested_nights`. |
 | `comparable_total` | Search comparison amount in `comparable_currency` when conversion succeeds. |
@@ -548,6 +550,7 @@ a generic cabin label cannot establish it.
   `transfer_costs`, for example `{"12go":12,"inbound:12go":15}`.
   These amounts cover access and onward transfers per direction in the
   search currency. Direction-specific keys override the provider default.
+  Use `outbound:12go` for a one-way trip or the outbound leg of a return trip.
   Use zero only for free transfers. `route_cost.total_with_transfers`
   requires both a party fare and an explicit transfer amount.
   Incomplete totals sort last.
@@ -633,7 +636,10 @@ where available. Restrict channels with `sources`. Use PriceWin's
 
 Default comparison channels are Google Hotels, Agoda, Booking, Trivago and
 Expedia, plus enabled HotelsCombined, PriceWin and OpenBNB integrations.
-The comparison searches one page per channel within 45 seconds, then
+An original HotelsCombined link pins the property and seller filters. This
+channel uses the direct offer lookup and skips the additional city search.
+Historical fallback prices remain visible only in the labelled details.
+For other channels the comparison searches one page within 45 seconds, then
 uses original and uniquely matched references for supported detail reads.
 A shared property ID or a matching name with address or location evidence
 can establish identity. Read `provider_comparison.status` and `matched_by`
@@ -897,10 +903,16 @@ when the search price was seen. Confirm room terms separately.
 | `stale_if_error: true` | Allows a still-stored historical offer on refresh failure. The row is marked `stale`, the response `partial` and `search_offers_status` is `stale_if_error`. Default is off. |
 
 A successful refresh with no matching property or offers clears the old
-offers. Check `observed` or `cached` for the origin of usable search prices.
+offers. A replacement exceeding the file limit also invalidates the old price.
+Check `observed` or `cached` for the origin of usable search prices.
 An expired card still requires original references.
 
 ## Completeness and deployment
+
+Set `TRVL_NO_DESTINATION_ENRICHMENT=1` on the MCP process to skip optional
+destination lookups such as weather and public holidays in search results.
+The offline gateway tests set this flag and use a separate network guard.
+Provider calls still follow the selected sources.
 
 Source statuses distinguish success, partial results, timeout, failure,
 disabled and missing configuration. A late failure preserves already collected

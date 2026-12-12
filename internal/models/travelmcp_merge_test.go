@@ -20,18 +20,18 @@ func TestTravelMCPHotelMergePreservesOffersAndSourceFacts(t *testing.T) {
 	b := HotelResult{
 		Name: "Harbour Hotel by the Sea", Address: "1 Harbour Road",
 		SourceRefs: []SourceRef{
-			{Source: "ghotels", ID: "opaque/+entity==", Namespace: "ghotels", URL: "https://travel.example/entity"},
+			{Source: "pricewin", ID: "opaque/+entity==", Namespace: "opentravel", URL: "https://travel.example/entity"},
 			{Source: "google_hotels", ID: "/g/harbour", Namespace: "google_hotel_id"},
 		},
 		Rating: 8.5, RatingScale: 10, ReviewCount: 777,
-		HeadlineProvider: "ghotels", Description: "Original description", ImageURL: "https://images.example/cover.jpg",
+		HeadlineProvider: "pricewin", Description: "Original description", ImageURL: "https://images.example/cover.jpg",
 		Sources: []PriceSource{
-			{Provider: "ghotels", Seller: "Seller A", Price: 100, Currency: "EUR", RateID: "a", BookingURL: "https://a.example/book", Refundable: ptrBool(false)},
-			{Provider: "ghotels", Seller: "Seller B", Price: 100, Currency: "EUR", RateID: "b", BookingURL: "https://b.example/book", Refundable: ptrBool(true)},
+			{Provider: "pricewin", Seller: "Seller A", Price: 100, Currency: "EUR", RateID: "a", BookingURL: "https://a.example/book", Refundable: ptrBool(false)},
+			{Provider: "pricewin", Seller: "Seller B", Price: 100, Currency: "EUR", RateID: "b", BookingURL: "https://b.example/book", Refundable: ptrBool(true)},
 		},
 		RoomTypes: []Room{
-			{Name: "Double", Source: "ghotels", Provider: "Hotel", RateID: "direct", Price: 100, Currency: "EUR", Board: "room_only"},
-			{Name: "Double", Source: "ghotels", Provider: "Hotel", RateID: "flex", Price: 100, Currency: "EUR", Board: "breakfast", Refundable: ptrBool(true)},
+			{Name: "Double", Source: "pricewin", Provider: "Hotel", RateID: "direct", Price: 100, Currency: "EUR", Board: "room_only"},
+			{Name: "Double", Source: "pricewin", Provider: "Hotel", RateID: "flex", Price: 100, Currency: "EUR", Board: "breakfast", Refundable: ptrBool(true)},
 		},
 	}
 	wantA, wantB := a.Clone(), b.Clone()

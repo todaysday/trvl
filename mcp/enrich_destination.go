@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"os"
 	"strings"
 	"time"
 
@@ -26,9 +27,10 @@ var destinationEnricher = destinations.GetDestinationInfo
 // geocode, slow API, cancelled context) returns nil and the core search result
 // is never blocked, altered, or failed.
 //
-// Context-gated: an empty location yields nil (no destination, no enrichment).
+// The optional attachment can be disabled independently of the selected
+// travel providers when the server runs with limited network access.
 func enrichDestination(ctx context.Context, location string, dates models.DateRange) *models.DestinationInfo {
-	if strings.TrimSpace(location) == "" {
+	if strings.TrimSpace(location) == "" || os.Getenv("TRVL_NO_DESTINATION_ENRICHMENT") == "1" {
 		return nil
 	}
 	enrichCtx, cancel := context.WithTimeout(ctx, destinationEnrichTimeout)

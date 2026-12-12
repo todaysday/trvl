@@ -51,3 +51,13 @@ func TestAttachGroundHackSaving_MarksItsPass(t *testing.T) {
 		t.Error("the savings pass context does not carry the shared marker")
 	}
 }
+
+func TestGroundSavingsSkipUnmatchedCabinAndClass(t *testing.T) {
+	withStubComposer(t, func(context.Context, HackComposeRequest) *models.HackSaving {
+		t.Error("savings pass cannot verify the selected fare class")
+		return nil
+	})
+	for _, opts := range []SearchOptions{{FareClass: "Deck"}, {Adults: 2, PrivateCabinForTwo: true}} {
+		attachGroundHackSaving(context.Background(), okGroundResult(), "A", "B", "2027-01-01", opts)
+	}
+}

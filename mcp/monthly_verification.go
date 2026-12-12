@@ -180,6 +180,9 @@ func rentalCostSchema() map[string]any {
 		"rent":        schemaNum(), "known_charges": schemaNum(), "deposit": schemaNum(),
 		"deposit_refundable": schemaBoolDesc("When absent, refundability is unconfirmed."), "deposit_estimated": schemaBool(),
 		"known_cash_required": schemaNumDesc("Known expense plus known deposits, over the whole contract, not just at booking."),
+		"upfront_payment":     schemaNumDesc("Amount the provider schedules at booking. Payment stages are already part of the contract cash flow. Do not add them to the quoted total or add the deposit a second time."),
+		"move_in_payment":     schemaNumDesc("Amount the provider schedules at move-in, including any deposit due then."),
+		"during_stay_payment": schemaNumDesc("Sum of payments the provider schedules during the stay. Missing payment stages remain unknown."),
 		"paid_nightly_price":  schemaNumDesc("Known total per paid night."), "effective_nightly_price": schemaNumDesc("Known total per originally requested night."),
 		"comparable_total": schemaNumDesc("Known total in the search currency when conversion succeeded."), "comparable_currency": schemaString(), "unverified": schemaStringArray(),
 	}}

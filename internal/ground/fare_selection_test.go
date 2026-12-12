@@ -84,3 +84,30 @@ func TestGroundUnpricedAlternativeToExpensiveFare(t *testing.T) {
 		t.Fatalf("lost uncertain option or included over-budget quote %v %v", matched, uncertain)
 	}
 }
+
+func TestGroundFerryLegMinimaKeepCompatibleUnits(t *testing.T) {
+	first := ferryhopperSegment{Accommodations: []ferryhopperAccommodation{
+		{Name: "Private cabin for 2 (per cabin)", PriceCents: 1800},
+		{Type: "Family per group", PriceCents: 2000},
+		{Name: "Deck", PriceCents: 2900},
+	}}
+	second := ferryhopperSegment{Accommodations: []ferryhopperAccommodation{{Name: "Seat per passenger", PriceCents: 1000}}}
+	routes := func() []models.GroundRoute {
+		return ferryhopperBuildRoutes([]ferryhopperItinerary{{Segments: []ferryhopperSegment{first, second}}})
+	}
+	route := routes()[0]
+	parts := route.Sources[0].SegmentSources
+	if route.Price != 39 || route.PriceProvenance != models.PriceEstimated || len(parts) != 4 ||
+		parts[0].PriceBasis != "per_cabin" || parts[1].PriceBasis != "group_total" || parts[0].Price != 18 {
+		t.Fatalf("mixed segment units: %+v", route)
+	}
+	first.Accommodations = first.Accommodations[:2]
+	route = models.ResolveGroundSources(routes())[0]
+	if route.Price != 0 || route.PriceProvenance != models.PriceUnavailable || len(route.Sources[0].SegmentSources) != 3 {
+		t.Fatalf("invented multi-leg fare: %+v", route)
+	}
+	direct := ferryhopperBuildRoutes([]ferryhopperItinerary{{Segments: []ferryhopperSegment{first}}})[0]
+	if direct.Price != 0 || len(direct.Sources) != 2 || direct.Sources[0].Price != 18 || direct.Sources[0].Provenance != models.PriceLive || direct.Sources[0].Cabin != "private_for_two" {
+		t.Fatalf("lost direct cabin quotes: %+v", direct)
+	}
+}

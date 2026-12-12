@@ -57,7 +57,7 @@ func canonical(name string) string {
 	name = strings.ToLower(strings.TrimSpace(name))
 	name = strings.TrimPrefix(name, "trvl.")
 	switch name {
-	case "google", "ghotels": // old adapter ID maps to the single built-in source
+	case "google":
 		return "google_hotels"
 	case "googleflights":
 		return "google_flights"
@@ -74,6 +74,12 @@ func canonical(name string) string {
 	}
 }
 
+const retiredGoogleID = "ghotels"
+
+// Retired identifies a removed adapter even in a persisted card or config.
+// External providers can have IDs outside the built-in catalog.
+func Retired(name string) bool { return canonical(name) == retiredGoogleID }
+
 // Normalize validates before any provider I/O. "all" may appear only alone;
 // mixing it with a restriction would otherwise silently widen the search.
 func Normalize(names []string, category Category) ([]string, error) {
@@ -89,7 +95,11 @@ func Normalize(names []string, category Category) ([]string, error) {
 			return nil, fmt.Errorf("sources must contain non-empty IDs; valid sources: %s", strings.Join(valid, ", "))
 		}
 		if name != "all" && !slices.Contains(valid, name) {
-			return nil, fmt.Errorf("unknown %s source %q; valid sources: %s", category, name, strings.Join(valid, ", "))
+			kind := "source"
+			if category != "" {
+				kind = string(category) + " source"
+			}
+			return nil, fmt.Errorf("unknown %s %q, valid sources include %s", kind, name, strings.Join(valid, ", "))
 		}
 		seen[name] = true
 	}
@@ -162,7 +172,8 @@ func Bind(ctx context.Context, explicit []string, category Category) (context.Co
 }
 
 func Allows(names []string, name string) bool {
-	return len(names) == 0 || slices.Contains(names, canonical(name))
+	name = canonical(name)
+	return name != retiredGoogleID && (len(names) == 0 || slices.Contains(names, name))
 }
 
 // Selected is useful at detail/fallback boundaries where there are no options.

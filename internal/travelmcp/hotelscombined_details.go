@@ -146,16 +146,14 @@ func combinedReadDetails(ctx context.Context, name, sourceURL string, params map
 	}
 	offers := combinedSearchOffersForID(rows, match[1], name)
 	matched := filter.selectOffers(offers)
+	// Even an empty or oversized result supersedes the last observation.
+	combinedPutOffers(key, matched)
 	if len(matched) == 0 {
-		// A successful refresh supersedes any cached quote even when the
-		// property or all offers have disappeared.
-		detailcache.Put(combinedDetailCacheKey(key), []models.PriceSource{})
 		details["search_offers_status"] = "no_matching_offers"
 		if len(offers) == 0 {
 			details["search_offers_status"] = "property_not_found"
 		}
 	} else {
-		combinedPutOffers(key, matched)
 		combinedAttachOffers(details, matched, "observed")
 	}
 	return details, nil
@@ -272,9 +270,13 @@ func combinedSearchOffersForID(rows []models.HotelResult, id, name string) []mod
 	var nameMatch []models.PriceSource
 	matches := 0
 	for _, row := range rows {
-		if len(row.SourceRefs) == 0 && strings.EqualFold(strings.TrimSpace(row.Name), strings.TrimSpace(name)) {
+		if strings.TrimSpace(name) != "" && strings.EqualFold(strings.TrimSpace(row.Name), strings.TrimSpace(name)) {
+			// Count same-name rows with other IDs as well. Their presence
+			// makes an unlinked card ambiguous on a pinned property page.
 			matches++
-			nameMatch = row.Sources
+			if len(row.SourceRefs) == 0 {
+				nameMatch = row.Sources
+			}
 		}
 		for _, ref := range row.SourceRefs {
 			parsed, _ := url.Parse(ref.URL)

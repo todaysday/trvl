@@ -41,10 +41,18 @@ func combinedGetOffers(key combinedOfferKey) []models.PriceSource {
 }
 
 func combinedPutOffers(key combinedOfferKey, offers []models.PriceSource) {
-	if key.ID == "" || key.CheckIn == "" || key.CheckOut == "" || key.Adults < 1 || len(offers) == 0 {
+	if key.ID == "" || key.CheckIn == "" || key.CheckOut == "" || key.Adults < 1 {
 		return
 	}
-	detailcache.Put(combinedDetailCacheKey(key), offers)
+	detailcache.RefreshMany(combinedOfferItem(key, offers))
+}
+
+func combinedOfferItem(key combinedOfferKey, offers []models.PriceSource) detailcache.Item {
+	item := detailcache.Item{Key: combinedDetailCacheKey(key)}
+	if len(offers) > 0 {
+		item.Value = offers
+	}
+	return item
 }
 
 func combinedCacheSearchRows(rows []models.HotelResult, req HotelRequest) {
@@ -57,9 +65,6 @@ func combinedCacheSearchRows(rows []models.HotelResult, req HotelRequest) {
 	}
 	items := make([]detailcache.Item, 0, len(rows))
 	for _, row := range rows {
-		if len(row.Sources) == 0 {
-			continue
-		}
 		for _, ref := range row.SourceRefs {
 			u, err := url.Parse(ref.URL)
 			if err != nil {
@@ -68,11 +73,11 @@ func combinedCacheSearchRows(rows []models.HotelResult, req HotelRequest) {
 			m := combinedDetailPath.FindStringSubmatch(u.Path)
 			if len(m) == 5 && m[2] == req.CheckIn && m[3] == req.CheckOut && m[4] == strconv.Itoa(req.Adults) {
 				key := combinedOfferKey{ID: m[1], CheckIn: req.CheckIn, CheckOut: req.CheckOut, Adults: req.Adults, Filters: scope}
-				items = append(items, detailcache.Item{Key: combinedDetailCacheKey(key), Value: row.Sources})
+				items = append(items, combinedOfferItem(key, row.Sources))
 			}
 		}
 	}
-	detailcache.PutMany(items...)
+	detailcache.RefreshMany(items...)
 }
 
 // Keep unrelated tracking parameters on the original link. The search scope

@@ -86,3 +86,21 @@ func TestGroundOnlyUnverifiedShowsFreshReferences(t *testing.T) {
 		t.Fatalf("lost reference or invented group fare %+v", r)
 	}
 }
+
+func TestGroundOneWayTransferAndStrictFilters(t *testing.T) {
+	display, err := parseGroundDisplayOptions(map[string]any{"adults": 2, "currency": "USD", "transfer_costs": map[string]float64{"12go": 24, "outbound:12go": 4, "inbound:12go": 7}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for direction, total := range map[string]float64{"": 64, "outbound": 64, "inbound": 67} {
+		r := models.GroundRoute{Provider: "12go", Direction: direction, Price: 30, Currency: "USD", PriceProvenance: models.PriceLive}
+		if cost := display.cost(r); cost == nil || cost.Total != total {
+			t.Errorf("direction %q: %+v", direction, cost)
+		}
+	}
+	for _, bad := range []map[string]any{{"adults": "two"}, {"max_price": "unknown"}, {"fare_class": false}, {"fare_class": "  "}, {"adults": 2, "private_cabin_for_two": "true"}} {
+		if _, err := parseGroundDisplayOptions(bad); err == nil {
+			t.Errorf("silently dropped filter %+v", bad)
+		}
+	}
+}

@@ -89,7 +89,7 @@ func TestCompareProvidersOnlyGroupsEquivalentTerms(t *testing.T) {
 	yes, no := true, false
 	q := models.RoomInventoryQuote{Source: "google_hotels", Provider: "Agoda", ProviderRoomName: "Double", Board: "room only", BreakfastIncluded: &no, Refundable: &yes, FreeCancellation: &yes, CancellationPolicy: "free until 1 May", Currency: "USD", TotalPrice: 100, PriceBasis: models.PriceBasisTaxInclusiveTotal, PriceConfidence: models.PriceConfidenceVerified, PriceScope: "entire_party", TaxesFeesIncluded: &yes, OccupancyAdults: 2, Rooms: 1}
 	var c providerComparison
-	for i := range 11 {
+	for i := range 13 {
 		r := q
 		r.Provider = "Example"
 		switch i {
@@ -115,16 +115,84 @@ func TestCompareProvidersOnlyGroupsEquivalentTerms(t *testing.T) {
 			r.Currency = "EUR"
 		case 10:
 			r.TotalPrice = 110
+		case 11:
+			r.MatchConfidence = models.RoomInventoryMatchSimilar
+		case 12:
+			r.MatchConfidence = models.RoomInventoryMatchPropertyLevelOnly
 		}
 		c.addRate(context.Background(), r, "room")
 	}
 	c.groupRates(nil)
-	if len(c.Rates) != 11 {
+	if len(c.Rates) != 13 {
 		t.Fatal("lost rates")
 	}
 	for i, r := range c.Rates {
 		if (r.Group == 1) != (i == 0 || i == 10) {
 			t.Errorf("unexpected group %d for rate %d", r.Group, i)
 		}
+	}
+	var unknown providerComparison
+	q.FreeCancellation, q.CancellationPolicy = nil, "see conditions"
+	for _, seller := range []string{"Agoda", "Example"} {
+		q.Provider = seller
+		unknown.addRate(context.Background(), q, "room")
+	}
+	unknown.groupRates(nil)
+	if len(unknown.Rates) != 2 || unknown.Rates[0].Group != 0 || unknown.Rates[1].Group != 0 {
+		t.Fatal("missing cancellation terms do not establish equivalence")
+	}
+}
+
+func TestCompareProvidersRefreshesScopedCombinedLinkOnce(t *testing.T) {
+	t.Setenv("TRVL_DETAIL_CACHE_DIR", t.TempDir())
+	oldSearch, oldDetails := compareNamedStay, sourceHotelDetailsFunc
+	t.Cleanup(func() { compareNamedStay, sourceHotelDetailsFunc = oldSearch, oldDetails })
+	in, out := futureDateAfter(30), futureDateAfter(32)
+	link := "https://www.hotelscombined.com/hotels/Grand,City-p1-h321-details/" + in + "/" + out + "/2adults?fs=providers%3D~Agoda.com"
+	ref := models.SourceRef{Source: "hotelscombined", Namespace: "hotelscombined_hotel", ID: "321", URL: link}
+	args := map[string]any{"source_ref": ref, "compare_providers": true, "comparison_property": map[string]any{"name": "Grand", "location": "Cebu", "address": "22 Main Street"}, "check_in": in, "check_out": out}
+	searches, details := 0, 0
+	compareNamedStay = func(ctx context.Context, name, city string, opts hotels.HotelSearchOptions) ([]models.HotelResult, []models.ProviderStatus, error) {
+		searches++
+		if !slices.Equal(opts.Sources, []string{"expedia"}) || sources.ContextKey(ctx) != "expedia" {
+			t.Errorf("widened search %v", opts.Sources)
+		}
+		return []models.HotelResult{{Name: "Grand", Address: "22 Main Street"}}, nil, nil
+	}
+	status := "observed"
+	sourceHotelDetailsFunc = func(ctx context.Context, source, kind string, params map[string]any) (any, error) {
+		details++
+		if source != "hotelscombined" || params["url"] != link || sources.ContextKey(ctx) != "hotelscombined" {
+			t.Errorf("dropped filter: %s %+v", source, params)
+		}
+		return map[string]any{"search_offers_status": status, "search_offers": []models.PriceSource{
+			{Provider: source, Seller: "Agoda", NightlyPrice: 100, Currency: "USD", CheckIn: in, CheckOut: out},
+			{Provider: source, Seller: "Other", NightlyPrice: 55, Currency: "USD", Availability: "partial_stay"},
+		}}, nil
+	}
+	s := NewServer()
+	for i, tc := range []struct {
+		scope           []string
+		state, expected string
+		rates           int
+	}{
+		{[]string{"hotelscombined"}, "observed", "ok", 1},
+		{[]string{"hotelscombined", "expedia"}, "cached", "ok", 1},
+		{[]string{"hotelscombined"}, "stale_if_error", "partial", 0},
+	} {
+		args["sources"] = tc.scope
+		status = tc.state
+		got := getDetailsRequest(t, s, args, tc.expected)
+		raw, _ := json.Marshal(got["provider_comparison"])
+		var c providerComparison
+		if err := json.Unmarshal(raw, &c); err != nil || len(c.Rates) != tc.rates || c.Coverage["hotelscombined"] != tc.state || details != i+1 {
+			t.Fatalf("bad HC comparison: %s, details=%d, error=%v", raw, details, err)
+		}
+		if tc.rates > 0 && (c.Rates[0].Provider != "Agoda" || c.Rates[0].Origin != status) {
+			t.Fatalf("wrong scoped offer: %s", raw)
+		}
+	}
+	if searches != 1 {
+		t.Fatalf("expected only the additional channel to be searched: %d", searches)
 	}
 }

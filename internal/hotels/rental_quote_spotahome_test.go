@@ -25,6 +25,9 @@ func TestSpotahomeQuoteSeparatesCalculatedDepositAndReconcilesPayments(t *testin
 				t.Fatal(err)
 			}
 			stay, deposit := rentalMap(facts["stay_quote"]), rentalMap(facts["security_deposit"])
+			if stay["upfront_payment"] != 2651.0 || stay["move_in_payment"] != nil {
+				t.Fatalf("wrong reservation amount or invented move-in payment: %+v", stay)
+			}
 			if stay["total_price"] != 2818.0 || stay["deposits_included"] != false || deposit["raw_value"] != tc.deposit || deposit["refundable"] != nil {
 				t.Fatalf("deposit altered comparable cost or refundability: %+v", facts)
 			}

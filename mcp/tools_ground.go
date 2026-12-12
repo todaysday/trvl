@@ -276,6 +276,9 @@ func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitF
 		return nil, nil, fmt.Errorf("sort=total_cost requires transfer_costs")
 	}
 	opts := ground.SearchOptions{
+		// The savings pass cannot verify station windows or compare caller-
+		// supplied transfers across its alternate itineraries.
+		NoHacks:               display.depart != (groundWindow{}) || display.arrive != (groundWindow{}) || len(display.transfers) > 0,
 		FareClass:             strings.TrimSpace(argString(args, "fare_class")),
 		PrivateCabinForTwo:    argBool(args, "private_cabin_for_two", false),
 		Sources:               selected,
@@ -312,9 +315,11 @@ func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitF
 
 	result.Routes = display.filter(result.Routes)
 	result.BudgetUnverified = display.filter(result.BudgetUnverified)
+	if opts.NoHacks {
+		result.HackSaving = nil
+	}
 	if display.depart != (groundWindow{}) || display.arrive != (groundWindow{}) {
 		result.AlternativeDates = nil
-		result.HackSaving = nil
 		result.Count = len(result.Routes)
 		result.Success = result.Count > 0
 	}

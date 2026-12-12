@@ -24,6 +24,9 @@ type rentalCost struct {
 	DepositRefundable  *bool    `json:"deposit_refundable,omitempty"`
 	DepositEstimated   bool     `json:"deposit_estimated,omitempty"`
 	KnownCashRequired  float64  `json:"known_cash_required,omitempty"`
+	UpfrontPayment     *float64 `json:"upfront_payment,omitempty"`
+	MoveInPayment      *float64 `json:"move_in_payment,omitempty"`
+	DuringStayPayment  *float64 `json:"during_stay_payment,omitempty"`
 	PaidNightly        float64  `json:"paid_nightly_price,omitempty"`
 	EffectiveNightly   float64  `json:"effective_nightly_price,omitempty"`
 	ComparableTotal    float64  `json:"comparable_total,omitempty"`
@@ -65,13 +68,17 @@ func projectRentalCost(facts map[string]any) *rentalCost {
 		return cost
 	}
 	cost.Currency = argString(q, "currency")
-	// A reconciled contract (e.g. Uniplaces) can bill extra calendar
-	// days beyond even the requested lease. Do not count those as travel.
+	// Spotahome supplies an exclusive checkout. Uniplaces supplies the
+	// last billed day. Only a contract covering this lease can extend it.
 	cost.PaidNights = stayNights(start, end)
-	if contract := argString(q, "contract_start_date"); contract != "" && contract <= start {
+	contract, checkout := argString(q, "contract_check_in"), argString(q, "contract_check_out")
+	if first := argString(q, "contract_start_date"); first != "" {
 		if last, err := time.Parse(time.DateOnly, argString(q, "contract_end_date_inclusive")); err == nil {
-			cost.PaidNights = max(cost.PaidNights, stayNights(contract, last.AddDate(0, 0, 1).Format(time.DateOnly)))
+			contract, checkout = first, last.AddDate(0, 0, 1).Format(time.DateOnly)
 		}
+	}
+	if contract != "" && contract <= start && checkout >= end {
+		cost.PaidNights = max(cost.PaidNights, stayNights(contract, checkout))
 	}
 	cost.PaidNightly = rentalAmount(cost.KnownTotal / float64(cost.PaidNights))
 	cost.EffectiveNightly = rentalAmount(cost.KnownTotal / float64(cost.RequestedNights))
@@ -88,6 +95,18 @@ func projectRentalCost(facts map[string]any) *rentalCost {
 		cost.KnownCharges = &charges
 	}
 	cost.addDeposits(q, facts)
+	// A payment schedule partitions cash flow. Never add it to the cost.
+	// An explicit zero is different from an unknown due date or amount.
+	payment := func(key string) *float64 {
+		amount := argFloat(q, key, -1)
+		if amount >= 0 && !math.IsInf(amount, 0) {
+			return &amount
+		}
+		return nil
+	}
+	cost.UpfrontPayment = payment("upfront_payment")
+	cost.MoveInPayment = payment("move_in_payment")
+	cost.DuringStayPayment = payment("during_stay_payment")
 	for _, field := range []string{"fees_included", "taxes_included", "party_pricing_verified", "occupancy_verified"} {
 		if q[field] != true {
 			cost.Unverified = append(cost.Unverified, field)

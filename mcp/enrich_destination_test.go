@@ -12,6 +12,7 @@ import (
 // test and restores it afterward.
 func withStubEnricher(t *testing.T, fn func(context.Context, string, models.DateRange) (*models.DestinationInfo, error)) {
 	t.Helper()
+	t.Setenv("TRVL_NO_DESTINATION_ENRICHMENT", "")
 	prev := destinationEnricher
 	destinationEnricher = fn
 	t.Cleanup(func() { destinationEnricher = prev })
@@ -71,5 +72,16 @@ func TestEnrichDestination_AttachesOnSuccess(t *testing.T) {
 	}
 	if gotDates != dates {
 		t.Errorf("enricher received dates %+v, want %+v", gotDates, dates)
+	}
+}
+
+func TestEnrichDestination_Disabled(t *testing.T) {
+	withStubEnricher(t, func(context.Context, string, models.DateRange) (*models.DestinationInfo, error) {
+		t.Fatal("destination lookup ran while disabled")
+		return nil, nil
+	})
+	t.Setenv("TRVL_NO_DESTINATION_ENRICHMENT", "1")
+	if got := enrichDestination(context.Background(), "Manila", models.DateRange{}); got != nil {
+		t.Fatalf("unexpected destination: %+v", got)
 	}
 }

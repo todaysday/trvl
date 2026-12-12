@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -84,13 +85,33 @@ func compareProperty(ctx context.Context, args, body, p map[string]any, refs []m
 		Notice: "One page per channel. Only rates with the same equivalent_terms_group share explicit room, party, board, cancellation and tax terms. Check availability before booking."}
 	opts := hotels.HotelSearchOptions{CheckIn: argString(p, "check_in"), CheckOut: argString(p, "check_out"), Currency: sources.RequestUSD, Rooms: argInt(p, "rooms", 1), ChildrenAges: argIntSlice(p, "children_ages"), Infants: argInt(p, "infants", 0), Pets: argInt(p, "pets", 0), MaxPages: 1}
 	opts.Guests = argInt(p, "adults", 2) + len(opts.ChildrenAges)
-	if len(sources.From(ctx)) == 0 {
+	opts.Sources = sources.From(ctx)
+	if len(opts.Sources) == 0 {
 		opts.Sources = []string{"google_hotels", "agoda", "booking", "trivago", "expedia"}
 		for _, channel := range []string{"hotelscombined", "pricewin", "openbnb"} {
 			if travelmcp.Enabled(channel) {
 				opts.Sources = append(opts.Sources, channel)
 			}
 		}
+	}
+	// An original HC link fixes the property, the party and any offer
+	// filters. A second city-wide search would drop e.g. seller exclusions.
+	// The direct detail read below can refresh the exact same scoped offers.
+	for _, ref := range refs {
+		if ref.Source != "hotelscombined" || !sources.Selected(ctx, ref.Source) || !hotelDetailSupported(ref) {
+			continue
+		}
+		opts.Sources = slices.DeleteFunc(opts.Sources, func(name string) bool { return name == ref.Source })
+		if len(opts.Sources) == 0 {
+			result.Status, result.Match = "matched", "property_id"
+			return result, nil
+		}
+		var err error
+		ctx, err = sources.With(ctx, opts.Sources)
+		if err != nil {
+			return nil, err
+		}
+		break
 	}
 	child, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
@@ -138,12 +159,12 @@ func compareProperty(ctx context.Context, args, body, p map[string]any, refs []m
 		result.SourceRefs = nil
 		return result, nil
 	}
-	party := models.RoomInventoryQuote{Rooms: opts.Rooms, OccupancyAdults: opts.Guests - len(opts.ChildrenAges), OccupancyChildren: opts.ChildrenAges}
+	party := comparisonParty(p)
 	for _, room := range selected.RoomTypes {
 		if room.CheckIn != "" && room.CheckIn != opts.CheckIn || room.CheckOut != "" && room.CheckOut != opts.CheckOut {
 			continue
 		}
-		q := models.RoomInventoryQuote{Source: room.Source, Provider: room.Provider, ProviderURL: room.ProviderURL, ProviderRoomName: room.Name, ProviderRateName: room.RatePlanName, RateID: room.RateID,
+		q := models.RoomInventoryQuote{Source: room.Source, Provider: room.Provider, ProviderURL: room.ProviderURL, ProviderRoomName: room.Name, ProviderRateName: room.RatePlanName, RateID: room.RateID, MatchConfidence: room.MatchConfidence,
 			Currency: room.Currency, NightlyPrice: room.NightlyPrice, TotalPrice: room.TotalPrice, PriceBasis: room.PriceBasis, PriceScope: room.PriceScope, PriceConfidence: room.PriceConfidence, PriceDerived: room.PriceDerived,
 			TaxesAndFees: room.TaxesAndFees, TaxesFeesIncluded: room.TaxesFeesIncluded, OccupancyChildren: room.ChildrenAges, Refundable: room.Refundable, CancellationPolicy: room.CancellationPolicy, Board: room.Board}
 		if room.Adults != nil {
@@ -172,8 +193,19 @@ func compareProperty(ctx context.Context, args, body, p map[string]any, refs []m
 			}
 		}
 	}
-	for _, q := range selected.Sources {
-		if q.CheckIn != "" && q.CheckIn != opts.CheckIn || q.CheckOut != "" && q.CheckOut != opts.CheckOut || q.MatchesRequest != nil && !*q.MatchesRequest {
+	result.addSearchRates(ctx, selected.Sources, p, "discovery")
+	return result, nil
+}
+
+func (c *providerComparison) addSearchRates(ctx context.Context, offers []models.PriceSource, p map[string]any, origin string) {
+	in, out := argString(p, "check_in"), argString(p, "check_out")
+	party := comparisonParty(p)
+	for _, q := range offers {
+		if q.CheckIn != "" && q.CheckIn != in || q.CheckOut != "" && q.CheckOut != out || q.MatchesRequest != nil && !*q.MatchesRequest {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(q.Availability)) {
+		case "partial_stay", "unknown_dates", "date_mismatch":
 			continue
 		}
 		r := models.RoomInventoryQuote{Source: q.Provider, Provider: firstNonEmpty(q.Seller, q.Provider), ProviderURL: q.BookingURL, RateID: q.RateID, Currency: q.Currency, PriceBasis: q.PriceBasis, PriceScope: q.PriceScope, PriceConfidence: q.PriceConfidence, PriceDerived: q.PriceDerived,
@@ -191,10 +223,13 @@ func compareProperty(ctx context.Context, args, body, p map[string]any, refs []m
 			r.LeadInPrice = q.Price
 		}
 		if !differentQuotedParty(r, party) {
-			result.addRate(ctx, r, "discovery")
+			c.addRate(ctx, r, origin)
 		}
 	}
-	return result, nil
+}
+
+func comparisonParty(p map[string]any) models.RoomInventoryQuote {
+	return models.RoomInventoryQuote{Rooms: argInt(p, "rooms", 1), OccupancyAdults: argInt(p, "adults", 2), OccupancyChildren: argIntSlice(p, "children_ages")}
 }
 
 func (c *providerComparison) addRate(ctx context.Context, q models.RoomInventoryQuote, origin string) {
@@ -212,9 +247,27 @@ func (c *providerComparison) addRate(ctx context.Context, q models.RoomInventory
 // Direct Google partner prices and Booking room quotes have different
 // occupancy evidence. Retain their links even when no equivalent pair exists.
 func (c *providerComparison) addDirectRates(ctx context.Context, rows []map[string]any, p map[string]any) {
+	party := comparisonParty(p)
 	for _, row := range rows {
 		d, _ := row["details"].(map[string]any)
 		ref, _ := row["source_ref"].(models.SourceRef)
+		if ref.Source == "hotelscombined" {
+			status := argString(d, "search_offers_status")
+			if c.Coverage != nil {
+				c.Coverage[ref.Source] = firstNonEmpty(status, argString(row, "status"))
+			}
+			// An empty refresh supersedes earlier discovery prices. Stale
+			// fallbacks remain visible only in the labeled details envelope.
+			if status == "observed" || status == "cached" || status == "property_not_found" ||
+				status == "no_matching_offers" || status == "stale_if_error" {
+				c.Rates = slices.DeleteFunc(c.Rates, func(r comparisonRate) bool { return r.Source == ref.Source })
+			}
+			if status == "observed" || status == "cached" {
+				offers, _ := d["search_offers"].([]models.PriceSource)
+				c.addSearchRates(ctx, offers, p, status)
+			}
+			continue
+		}
 		rates, _ := d["prices"].([]models.ProviderPrice)
 		rooms, _ := d["rooms"].([]hotels.RoomType)
 		if ref.Source == "google_hotels" && ref.Namespace == googleEntityNS {
@@ -229,7 +282,7 @@ func (c *providerComparison) addDirectRates(ctx context.Context, rows []map[stri
 			c.addRate(ctx, q, "direct")
 		}
 		for _, r := range rooms {
-			q := models.RoomInventoryQuote{Source: ref.Source, Provider: r.Provider, ProviderURL: r.ProviderURL, ProviderRoomName: r.Name, ProviderRateName: r.RatePlanName,
+			q := models.RoomInventoryQuote{Source: ref.Source, Provider: r.Provider, ProviderURL: r.ProviderURL, ProviderRoomName: r.Name, ProviderRateName: r.RatePlanName, RateID: r.RateID, MatchConfidence: r.MatchConfidence, PriceDerived: r.PriceDerived,
 				PriceScope: r.PriceScope, PriceBasis: r.PriceBasis, PriceConfidence: r.PriceConfidence, Currency: r.Currency, NightlyPrice: r.NightlyPrice, TotalPrice: r.TotalPrice, TaxesFeesIncluded: r.TaxesFeesIncluded, TaxesAndFees: r.TaxesAndFees, Refundable: r.Refundable, FreeCancellation: r.FreeCancellation, CancellationPolicy: r.CancellationPolicy, Board: r.Board, BreakfastIncluded: r.BreakfastIncluded}
 			if r.TotalPrice == 0 && r.NightlyPrice == 0 {
 				q.LeadInPrice = r.Price
@@ -239,7 +292,9 @@ func (c *providerComparison) addDirectRates(ctx context.Context, rows []map[stri
 				if item.Source == "" {
 					item.Source = ref.Source
 				}
-				c.addRate(ctx, item, "direct")
+				if !differentQuotedParty(item, party) {
+					c.addRate(ctx, item, "direct")
+				}
 			}
 		}
 	}
@@ -254,25 +309,25 @@ func (c *providerComparison) groupRates(p map[string]any) {
 	}
 	type terms struct {
 		room, plan, currency, board, policy, scope, basis string
-		free, freeKnown                                   bool
-		refundable, breakfast                             bool
+		free, refundable, breakfast                       bool
 	}
-	party := models.RoomInventoryQuote{Rooms: argInt(p, "rooms", 1), OccupancyAdults: argInt(p, "adults", 2), OccupancyChildren: argIntSlice(p, "children_ages")}
+	party := comparisonParty(p)
 	first := map[terms]int{}
 	group := 0
 	for i := range c.Rates {
 		r := &c.Rates[i]
-		if r.ProviderRoomName == "" || r.Provider == "" || r.TotalPrice <= 0 || r.TaxesFeesIncluded == nil || !*r.TaxesFeesIncluded || r.Refundable == nil || r.CancellationPolicy == "" || r.BreakfastIncluded == nil || r.Board == "" ||
+		if r.MatchConfidence != "" && r.MatchConfidence != models.RoomInventoryMatchExact ||
+			normalizeName(r.ProviderRoomName) == "" || sellerKey(r.Provider) == "" || r.TotalPrice <= 0 || r.TaxesFeesIncluded == nil || !*r.TaxesFeesIncluded ||
+			r.Refundable == nil || r.FreeCancellation == nil || strings.TrimSpace(r.CancellationPolicy) == "" ||
+			r.BreakfastIncluded == nil || strings.TrimSpace(r.Board) == "" ||
 			r.OccupancyAdults == 0 || r.Rooms == 0 || differentQuotedParty(r.RoomInventoryQuote, party) || r.PriceScope != "entire_party" && !(r.PriceScope == "per_room" && r.Rooms == 1) ||
 			r.PriceBasis != models.PriceBasisRoomTotal && r.PriceBasis != models.PriceBasisTaxInclusiveTotal && r.PriceBasis != models.PriceBasisRoomNightly ||
 			r.PriceConfidence != models.PriceConfidenceVerified || r.Freshness == "stale" || !r.ExpiresAt.IsZero() && time.Now().After(r.ExpiresAt) {
 			continue
 		}
 		key := terms{room: normalizeName(r.ProviderRoomName), plan: r.ProviderRateName, currency: r.Currency, board: r.Board,
-			policy: r.CancellationPolicy, scope: r.PriceScope, basis: r.PriceBasis, refundable: *r.Refundable, breakfast: *r.BreakfastIncluded}
-		if r.FreeCancellation != nil {
-			key.freeKnown, key.free = true, *r.FreeCancellation
-		}
+			policy: r.CancellationPolicy, scope: r.PriceScope, basis: r.PriceBasis, refundable: *r.Refundable,
+			free: *r.FreeCancellation, breakfast: *r.BreakfastIncluded}
 		j, ok := first[key]
 		if !ok {
 			first[key] = i

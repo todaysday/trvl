@@ -64,7 +64,7 @@ func TestGetDetailsStateless(t *testing.T) {
 		selected                []string
 		wantGoogle, wantBooking int32
 	}{
-		{true, []string{"ghotels", "pricewin"}, 1, 1},
+		{true, []string{"google_hotels", "pricewin"}, 1, 1},
 		{false, []string{"pricewin"}, 0, 1},
 	} {
 		google.Store(0)
@@ -80,7 +80,7 @@ func TestGetDetailsStateless(t *testing.T) {
 		result := getDetailsRequest(t, NewServer(), args, "ok")
 		rows, _ := result["results"].([]any)
 		if len(rows) != len(tc.selected) || google.Load() != tc.wantGoogle || booking.Load() != tc.wantBooking {
-			t.Fatalf("selected %v: calls ghotels=%d pricewin=%d rows=%+v", tc.selected, google.Load(), booking.Load(), rows)
+			t.Fatalf("selected %v: calls google_hotels=%d pricewin=%d rows=%+v", tc.selected, google.Load(), booking.Load(), rows)
 		}
 		seen := map[string]bool{}
 		for _, raw := range rows {
@@ -486,7 +486,7 @@ func TestGetDetailsOpenBNBGuests(t *testing.T) {
 	for _, input := range []map[string]any{
 		{"check_in": in}, {"check_out": out}, {"infants": -1}, {"pets": 0.5}, {"pets": nil}, {"infants": "2"}, {"infants": 1 << 53},
 		{"source_ref": models.SourceRef{Source: "openbnb", URL: "https://www.airbnb.com/rooms/123?check_out=" + out}},
-		{"source_ref": models.SourceRef{Source: "ghotels", ID: "ChYInb3Dn7D48odRGgovbS8wODBteGw4EAE"}},
+		{"source_ref": models.SourceRef{Source: "google_hotels", ID: "ChYInb3Dn7D48odRGgovbS8wODBteGw4EAE"}},
 	} {
 		if input["source_ref"] == nil {
 			input["source_ref"] = ref

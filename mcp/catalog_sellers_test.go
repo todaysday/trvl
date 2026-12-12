@@ -90,7 +90,7 @@ func TestOpenBNBChildCountInFilterCatalog(t *testing.T) {
 	if !slices.Contains(filters.BySource["openbnb"], "children_ages") || !strings.Contains(filters.Note, "count children") {
 		t.Fatalf("missing count-only occupancy guidance: %+v %s", filters.BySource, filters.Note)
 	}
-	other := travelCatalog(t, s, "list_filters", map[string]any{"provider": "ghotels"})
+	other := travelCatalog(t, s, "list_filters", map[string]any{"provider": "google_hotels"})
 	if strings.Contains(other.Note, "OpenBNB") {
 		t.Fatalf("irrelevant occupancy guidance: %s", other.Note)
 	}

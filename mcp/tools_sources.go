@@ -51,6 +51,14 @@ func sourceArgs(args map[string]any, category sources.Category) ([]string, error
 }
 
 func withRequestSources(ctx context.Context, args map[string]any) (context.Context, error) {
+	// Some tools only consume these fields for a detail or reverify call.
+	// A removed selector must not silently turn into unrestricted discovery.
+	ref, _ := args["source_ref"].(map[string]any)
+	for _, obj := range []map[string]any{args, ref} {
+		if name := argString(obj, "source"); sources.Retired(name) {
+			return ctx, fmt.Errorf("unknown source %q. Repeat the search with google_hotels", name)
+		}
+	}
 	selected, err := sourceArgs(args, "")
 	if err != nil {
 		return ctx, err
@@ -265,7 +273,6 @@ func hotelSourceRef(args map[string]any) (*models.SourceRef, error) {
 	} else {
 		return nil, nil
 	}
-	normalizeGoogleRef(&ref)
 	names, err := sources.Normalize([]string{ref.Source}, sources.Hotels)
 	if err != nil || len(names) != 1 {
 		if err == nil {
@@ -274,6 +281,7 @@ func hotelSourceRef(args map[string]any) (*models.SourceRef, error) {
 		return nil, err
 	}
 	ref.Source = names[0]
+	normalizeGoogleRef(&ref)
 	if strings.TrimSpace(ref.ID) == "" && strings.TrimSpace(ref.URL) == "" {
 		return nil, fmt.Errorf("source_ref must contain an original id or url")
 	}

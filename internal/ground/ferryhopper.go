@@ -330,13 +330,23 @@ func ferryhopperParseSSE(r io.Reader) (*ferryhopperRPCResult, error) {
 	return lastResult, nil
 }
 
-// ferryhopperCheapestPrice returns the cheapest accommodation price in EUR
-// from a segment's accommodation list. Returns 0 if there are no priced fares.
+func (a ferryhopperAccommodation) fareClass() string {
+	if strings.TrimSpace(a.Name) != "" {
+		return a.Name
+	}
+	return a.Type
+}
+
+// A segment minimum has a per-person basis. Cabin and group amounts remain
+// available on the individual options, where the party size can be checked.
 func ferryhopperCheapestPrice(accommodations []ferryhopperAccommodation) float64 {
 	var cheapest float64
 	for _, a := range accommodations {
 		c := a.cents()
 		if c <= 0 {
+			continue
+		}
+		if _, basis := models.GroundFareTerms(a.fareClass()); basis != "" && basis != "per_person" {
 			continue
 		}
 		price := float64(c) / 100.0
@@ -524,10 +534,7 @@ func ferryhopperBuildRoutes(itineraries []ferryhopperItinerary) []models.GroundR
 				option.Seller = seg.operatorName()
 				option.Price = float64(fare.cents()) / 100
 				option.Provenance = models.PriceLive
-				option.Class = fare.Name
-				if option.Class == "" {
-					option.Class = fare.Type
-				}
+				option.Class = fare.fareClass()
 				cabin, unit := models.GroundFareTerms(option.Class)
 				option.Cabin = cabin
 				if unit != "" {

@@ -55,7 +55,7 @@ func TestGoogleQuoteParty(t *testing.T) {
 		t.Fatalf("room party = %+v", searched)
 	}
 	args["rooms"] = 1
-	args["source_ref"] = map[string]any{"source": "ghotels", "id": "ChYInb3Dn7D48odRGgovbS8wODBteGw4EAE"}
+	args["source_ref"] = map[string]any{"source": "google_hotels", "id": "ChYInb3Dn7D48odRGgovbS8wODBteGw4EAE"}
 	if _, _, err := handleHotelPrices(ctx, args, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}

@@ -156,6 +156,9 @@ func TestRentalAnyplaceUsesFullCalculatorPeriod(t *testing.T) {
 	if err := applyAnyplaceQuote(facts, quote, opts); err != nil || rentalMap(facts["stay_quote"])["total_price"] != 7923.43 || rentalMap(facts["stay_quote"])["booking_total"] != 8023.43 || rentalMap(facts["security_deposit"])["amount"] != float64(100) {
 		t.Fatalf("Anyplace did not retain full booking total/deposit: %+v %v", facts, err)
 	}
+	if rentalMap(facts["stay_quote"])["upfront_payment"] != 8023.43 {
+		t.Fatalf("pay in full must include the deposit at booking: %+v", facts)
+	}
 	for _, refundable := range []bool{true, false} {
 		part := rentalPath(quote, "payInFull", "displayCurrency")
 		part["petFee"] = map[string]any{"amount": float64(20), "deposit": float64(50), "depositRefundable": refundable}
@@ -183,6 +186,20 @@ func TestRentalAnyplaceUsesFullCalculatorPeriod(t *testing.T) {
 	quote["scheduledRents"].([]any)[1].(map[string]any)["date"] = "2027-04-03"
 	if err := applyAnyplaceQuote(map[string]any{}, quote, opts); err == nil {
 		t.Fatal("accepted disconnected payment periods")
+	}
+}
+
+func TestRentalAnyplaceUpfrontRequiresReconciledInstallments(t *testing.T) {
+	opts := RentalDetailOptions{CheckIn: "2027-03-01", CheckOut: "2027-04-01", Adults: 2, Rooms: 1}
+	quote := rentalTestJSON(t, `{"totalDurationPrice":{"amount":1500,"currency":"USD"},"isPayInFull":false,"scheduledRents":[{"date":"2027-03-01","numberOfNights":30,"displayCurrency":{"currency":"USD","rent":1400}},{"date":"2027-03-31","numberOfNights":1,"displayCurrency":{"currency":"USD","rent":100}}],"initialPayment":{"displayCurrency":{"currency":"USD","totalAmount":1400,"deposit":200}}}`)
+	facts := map[string]any{}
+	if err := applyAnyplaceQuote(facts, quote, opts); err != nil || rentalMap(facts["stay_quote"])["upfront_payment"] != 1400.0 || rentalMap(facts["stay_quote"])["total_price"] != 1300.0 {
+		t.Fatalf("wrong upfront payment or stay cost: %+v %v", facts, err)
+	}
+	rentalPath(quote, "initialPayment", "displayCurrency")["totalAmount"] = 1401.0
+	facts = map[string]any{}
+	if err := applyAnyplaceQuote(facts, quote, opts); err != nil || facts["quote_status"] != "partial" || rentalMap(facts["stay_quote"])["upfront_payment"] != nil {
+		t.Fatalf("unreconciled schedule returned a payment: %+v %v", facts, err)
 	}
 }
 

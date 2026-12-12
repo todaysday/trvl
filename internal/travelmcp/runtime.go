@@ -15,6 +15,7 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/mcpbridge"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/providers"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 type HotelRequest struct {
@@ -58,7 +59,7 @@ var ErrUnsupported = errors.New("source does not support the requested operation
 
 func sourceConfig(source string) (mcpbridge.Config, error) {
 	// Never start a removed backend from an old mounted config.
-	if source == "ghotels" {
+	if sources.Retired(source) {
 		return mcpbridge.Config{}, ErrUnsupported
 	}
 	path := os.Getenv("TRVL_MCP_CONFIG")

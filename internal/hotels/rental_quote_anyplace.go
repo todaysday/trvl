@@ -143,7 +143,7 @@ func applyAnyplaceQuote(facts, quote map[string]any, opts RentalDetailOptions) e
 	// Deposit" and the payment total "Incl. Deposit". Preserve the booking
 	// total and establish its relation to these payments before subtracting.
 	part := rentalPath(quote, "initialPayment", "displayCurrency")
-	full, _ := quote["isPayInFull"].(bool)
+	full, paymentModeKnown := quote["isPayInFull"].(bool)
 	if full {
 		part = rentalPath(quote, "payInFull", "displayCurrency")
 	}
@@ -172,7 +172,9 @@ func applyAnyplaceQuote(facts, quote map[string]any, opts RentalDetailOptions) e
 			}
 		}
 	}
-	included := full && math.Abs(rentalNumber(part["totalAmount"])-bookingTotal) < .005
+	firstPayment, hasFirstPayment := part["totalAmount"].(float64)
+	hasFirstPayment = hasFirstPayment && firstPayment >= 0 && !math.IsInf(firstPayment, 0)
+	included := full && hasFirstPayment && math.Abs(firstPayment-bookingTotal) < .005
 	if !full {
 		sum, valid := 0.0, true
 		for _, raw := range schedule {
@@ -182,7 +184,7 @@ func applyAnyplaceQuote(facts, quote map[string]any, opts RentalDetailOptions) e
 			sum += amount
 		}
 		first := rentalPath(schedule[0], "displayCurrency")
-		included = valid && math.Abs(sum-bookingTotal) < .005 && math.Abs(rentalNumber(first["rent"])-rentalNumber(part["totalAmount"])) < .005
+		included = valid && hasFirstPayment && math.Abs(sum-bookingTotal) < .005 && math.Abs(rentalNumber(first["rent"])-firstPayment) < .005
 	}
 	if !knownRefundability || refundable > 0 && !included {
 		facts["quote_status"] = "partial"
@@ -195,6 +197,9 @@ func applyAnyplaceQuote(facts, quote map[string]any, opts RentalDetailOptions) e
 		return fmt.Errorf("Anyplace supplied no positive non-refundable stay cost")
 	}
 	stay := facts["stay_quote"].(map[string]any)
+	if paymentModeKnown && included {
+		stay["upfront_payment"] = firstPayment
+	}
 	stay["booking_total"], stay["refundable_deposit_total"] = bookingTotal, refundable
 	stay["fees_included"], stay["taxes_included"], stay["refundable_deposits_included"] = true, true, false
 	stay["occupancy_verified"], stay["pets_verified"] = facts["room_occupancy_verified"], true

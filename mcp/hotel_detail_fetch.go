@@ -100,14 +100,8 @@ const googleEntityNS = hotels.GoogleEntityNamespace
 
 var googleEntityDetails = hotels.GoogleEntityDetails
 
-// Keep recent cards and stateless links usable through the built-in adapter.
+// Infer the namespace only for validated keys from the native source.
 func normalizeGoogleRef(ref *models.SourceRef) {
-	if strings.EqualFold(strings.TrimSpace(ref.Source), "ghotels") {
-		ref.Source = "google_hotels"
-		if ref.Namespace == "ghotels" || ref.Namespace == "" {
-			ref.Namespace = googleEntityNS
-		}
-	}
 	if ref.Source == "google_hotels" && ref.Namespace == "" && hotels.ValidGoogleEntityKey(ref.ID) {
 		ref.Namespace = googleEntityNS
 	}

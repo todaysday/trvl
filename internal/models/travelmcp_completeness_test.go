@@ -25,7 +25,7 @@ func TestTravelMCPUnsupportedSourcesNeedAnActualAnswer(t *testing.T) {
 	unsupported := ProviderStatus{ID: "openbnb", Status: StatusSkipped, Reason: ReasonUnsupported}
 	for _, statuses := range [][]ProviderStatus{
 		{unsupported},
-		{unsupported, {ID: "ghotels", Status: StatusSkipped, Reason: ReasonUnsupported}},
+		{unsupported, {ID: "google_hotels", Status: StatusSkipped, Reason: ReasonUnsupported}},
 		{unsupported, {ID: "native", Status: StatusSkipped, Reason: "not_selected"}},
 	} {
 		if got := ComputeCompleteness(statuses); got.State != CompletenessBlocked || got.Queried != 0 || got.MayClaimExhaustive() {

@@ -36,7 +36,7 @@ func (m searchSellerInventory) add(id, label string) {
 		return
 	}
 	id = normalizeName(sanitizeProviderText(id))
-	if id == "" || id == "unknown" || id == "all" || strings.ContainsAny(id, "/:?#") ||
+	if sources.Retired(id) || id == "" || id == "unknown" || id == "all" || strings.ContainsAny(id, "/:?#") ||
 		strings.Contains(key, "://") || strings.HasPrefix(key, "www.") ||
 		strings.HasPrefix(key, "/") || strings.ContainsAny(key, "?@") {
 		return

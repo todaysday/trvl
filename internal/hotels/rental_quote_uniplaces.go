@@ -91,6 +91,11 @@ func applyUniplacesQuote(facts, quote, offer map[string]any, opts RentalDetailOp
 		stay["source_end_date_inclusive"] = rentalInclusiveEnd(opts.CheckOut)
 	}
 	stay["contract_start_date"], stay["contract_end_date_inclusive"] = start, end
+	// These three stages already include any deposit payable at that time.
+	// Their sum is cash paid over the lease, not an additional expense.
+	stay["upfront_payment"] = float64(values["on_booking"]) / 100
+	stay["move_in_payment"] = float64(values["on_move_in"]) / 100
+	stay["during_stay_payment"] = float64(values["during_stay"]) / 100
 	stay["source_amount_unit"], stay["source_amount_scale"] = "minor_currency_unit", 100
 	stay["price_components"] = map[string]any{"rent": float64(values["rent"]) / 100, "tenant_fee": float64(values["tenant_fee"]) / 100, "admin_fee": float64(values["admin_fee"]) / 100}
 	stay["deposits_included"], stay["unresolved_costs"] = false, unresolved

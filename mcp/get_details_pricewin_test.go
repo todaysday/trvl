@@ -18,7 +18,7 @@ func TestGetDetailsPriceWinReads(t *testing.T) {
 	in, out := futureDateAfter(25), futureDateAfter(28)
 	s := NewServer()
 	ref := models.SourceRef{Source: "pricewin", Namespace: "opentravel", ID: "h"}
-	refs := []models.SourceRef{ref, {Source: "pricewin", Namespace: "booking", URL: directBookingURL}, {Source: "ghotels", ID: "other"}}
+	refs := []models.SourceRef{ref, {Source: "pricewin", Namespace: "booking", URL: directBookingURL}, {Source: "google_hotels", ID: "other"}}
 	params := map[string]any{"check_in": in, "check_out": out}
 	id := s.saveDetail(map[string]any{"source_refs": refs, "detail_params": params})
 	if id == "" {
@@ -79,7 +79,7 @@ func TestGetDetailsPriceWinReads(t *testing.T) {
 		{"source_ref": ref, "rate_plan_id": " ", "check_in": in},
 		{"source_ref": ref, "check_in": in},
 		{"source_ref": refs[1], "rate_plan_id": "r", "detail_params": params},
-		{"detail_id": id, "rate_plan_id": "r", "sources": []string{"ghotels"}},
+		{"detail_id": id, "rate_plan_id": "r", "sources": []string{"google_hotels"}},
 	} {
 		if _, _, failed := callTool(t, s, "get_details", args); !failed || calls.Load() != 0 {
 			t.Fatalf("accepted invalid request %+v", args)

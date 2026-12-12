@@ -56,6 +56,7 @@ func TestMonthlyShortlistChecksDatedTotalBeforeBudget(t *testing.T) {
 			q["total_price"] = 670.0
 		case "3":
 			q["source_rent_total"] = 570.0
+			q["upfront_payment"], q["move_in_payment"], q["during_stay_payment"] = 460.0, 500.0, 0.0
 			q["refundable_deposit_total"], q["refundable_deposits_included"] = 300.0, false
 			facts["security_deposit"] = map[string]any{"amount": 300.0, "currency": "USD", "refundable": true}
 		case "4":
@@ -90,6 +91,12 @@ func TestMonthlyShortlistChecksDatedTotalBeforeBudget(t *testing.T) {
 	cost := resp.MonthlyAlternatives[0].Cost
 	if cost == nil || cost.Tier != "confirmed" || cost.KnownTotal != 660 || cost.KnownCharges == nil || *cost.KnownCharges != 90 || cost.Deposit == nil || *cost.Deposit != 300 || cost.KnownCashRequired != 960 || cost.PaidNightly != 23.57 || cost.EffectiveNightly != 30 || resp.MonthlyAlternatives[0].BudgetStatus != "confirmed" {
 		t.Fatalf("cost details incorrect: %+v", cost)
+	}
+	if cost.UpfrontPayment == nil || *cost.UpfrontPayment != 460 || cost.MoveInPayment == nil || *cost.MoveInPayment != 500 || cost.DuringStayPayment == nil || *cost.DuringStayPayment != 0 {
+		t.Fatalf("payment stages lost in the shortlist: %+v", cost)
+	}
+	if other := resp.MonthlyAlternatives[1].Cost; other == nil || other.UpfrontPayment != nil || other.MoveInPayment != nil || other.DuringStayPayment != nil {
+		t.Fatalf("unknown payment stages must be omitted: %+v", other)
 	}
 	args["monthly_verification_limit"] = 5
 	resp = read()
@@ -206,5 +213,29 @@ func TestMonthlyShortlistSurvivesLargeRejectedRoom(t *testing.T) {
 	got := v.(accommodationSearchResponse)
 	if len(got.Offers) != 1 || len(got.MonthlyAlternatives) != 1 || len(got.RejectedOffers) != 0 || got.MonthlyAlternativesOmitted != 0 || got.BudgetOmitted != 1 {
 		t.Fatal("a rejected room displaced a priced monthly rental")
+	}
+}
+
+func TestRentalContractNightlyPrices(t *testing.T) {
+	opts := hotels.RentalDetailOptions{CheckIn: "2027-03-05", CheckOut: "2027-03-25"}
+	for _, tc := range []struct {
+		in, out string
+		nights  int
+		price   float64
+	}{
+		{"2027-03-01", "2027-04-01", 31, 20},
+		{"2027-02-10", "2027-03-24", 20, 31},
+		{"2027-03-06", "2027-04-15", 20, 31},
+		{"2027-02-30", "2027-04-15", 20, 31},
+	} {
+		facts := monthlyQuoteFixture(opts, 620)
+		q := facts["stay_quote"].(map[string]any)
+		q["contract_check_in"], q["contract_check_out"] = tc.in, tc.out
+		c := projectRentalCost(facts)
+		if c == nil || c.PaidNights != tc.nights || c.PaidNightly != tc.price ||
+			c.RequestedNights != 20 || c.EffectiveNightly != 31 || c.KnownTotal != 620 ||
+			q["paid_nights"] != tc.nights || q["paid_nightly_price"] != tc.price {
+			t.Fatalf("contract %s to %s: %+v", tc.in, tc.out, c)
+		}
 	}
 }

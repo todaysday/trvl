@@ -125,11 +125,30 @@ type pending struct {
 // PutMany takes one lock and scans the directory once per search. Results
 // correspond to input positions. For a repeated key the last valid value wins.
 func PutMany(items ...Item) []bool {
+	return putMany(false, items)
+}
+
+// RefreshMany records authoritative observations. A nil value or one that
+// cannot be stored invalidates the previous observation under the same lock.
+// Ordinary Put calls keep the previous card on rejected replacement.
+func RefreshMany(items ...Item) {
+	putMany(true, items)
+}
+
+func putMany(refresh bool, items []Item) []bool {
 	saved := make([]bool, len(items))
 	writing := make(map[string]pending)
+	discard := make(map[string]bool)
 	for i, item := range items {
 		if !validKey(item.Key) {
 			continue
+		}
+		if refresh {
+			delete(writing, item.Key)
+			discard[item.Key] = true
+			if item.Value == nil {
+				continue
+			}
 		}
 		if _, present := writing[item.Key]; !present && len(writing) == maxEntries {
 			continue
@@ -137,9 +156,10 @@ func PutMany(items ...Item) []bool {
 		data, err := json.Marshal(item.Value)
 		if err == nil && len(data) <= maxBytes {
 			writing[item.Key] = pending{index: i, data: data}
+			delete(discard, item.Key)
 		}
 	}
-	if len(writing) == 0 {
+	if len(writing) == 0 && len(discard) == 0 {
 		return saved
 	}
 	dir, unlock := lockDir(true)
@@ -147,13 +167,26 @@ func PutMany(items ...Item) []bool {
 		return saved
 	}
 	defer unlock()
+	for key := range discard {
+		removeObservation(dir, key)
+	}
 	if !sweep(dir, writing) {
 		return saved
 	}
 	for key, value := range writing {
 		saved[value.index] = writeEntry(dir, key, value.data)
+		if refresh && !saved[value.index] {
+			removeObservation(dir, key)
+		}
 	}
 	return saved
+}
+
+func removeObservation(dir, key string) {
+	path := filepath.Join(dir, key)
+	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+		_ = os.Remove(path)
+	}
 }
 
 func writeEntry(dir, key string, data []byte) bool {
