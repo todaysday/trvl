@@ -269,7 +269,7 @@ func TestSearchHotelByName_RefusalSurvivesANameMiss(t *testing.T) {
 }
 
 // TestSearchHotelByName_LaterGoogleAnswerClearsAnEarlierBlock: Google failed
-// the city search (403 or 503, refusal-class) but then answered the hotel
+// the city search (403, no timed cooldown) but then answered the hotel
 // query without the hotel. That is an index miss, not a refusal: the match
 // comes back without a Google ID and the caller's index guidance applies.
 // In the last row the whole city search failed, nobody else answering.
@@ -280,7 +280,6 @@ func TestSearchHotelByName_LaterGoogleAnswerClearsAnEarlierBlock(t *testing.T) {
 		bookingFullOnly bool // Booking answers only the full query, the last candidate
 	}{
 		{"403 on the city search", http.StatusForbidden, false},
-		{"503 on the city search", http.StatusServiceUnavailable, false},
 		// The match only turns up at the last candidate, the full query, so
 		// no targeted search runs: the candidate loop itself must clear.
 		{"whole city search failed", http.StatusForbidden, true},
@@ -310,6 +309,22 @@ func TestSearchHotelByName_LaterGoogleAnswerClearsAnEarlierBlock(t *testing.T) {
 				t.Fatalf("got %+v, err = %v; want Booking's match and no error", got, err)
 			}
 		})
+	}
+}
+
+// An outage pauses city and property requests on the same service. Do not
+// send a second lookup or use a Booking ID as if Google had verified it.
+func TestSearchHotelByName_Google503StopsLaterQueries(t *testing.T) {
+	var requests atomic.Int32
+	outage := func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}
+	roomLookupWorld(t, googleRoutes{shortEntity, answer(404), outage}, false)
+	withBookingResult(t, sacherBookingUSD)
+	got, err := SearchHotelByName(t.Context(), "Hotel Sacher, Vienna", lookupCheckIn, lookupCheckOut, "USD")
+	if got != nil || !errors.Is(err, models.ErrRateLimited) || requests.Load() != 1 {
+		t.Fatalf("got %+v, err = %v, requests = %d", got, err, requests.Load())
 	}
 }
 
@@ -376,12 +391,8 @@ func TestSearchHotelByName_RefusalSurvivesLaterFailures(t *testing.T) {
 	}
 }
 
-// TestSearchHotelByName_OnlyA429SaysCooldown: every refusal-class answer still
-// ends the lookup in a rate-limit error, but only a refusal that armed
-// Google's cooldown (a 429, or a call skipped inside the cooldown) says so. A
-// 403 block or a 503 outage must not send the traveller to wait one out. The
-// claim is read from the lead-in, since a skipped call's own text names the
-// cooldown either way.
+// The lead-in for a name lookup distinguishes a 403 block, a 503 outage
+// with a local retry time, and a 429 or a call skipped during a cooldown.
 func TestSearchHotelByName_OnlyA429SaysCooldown(t *testing.T) {
 	cases := []struct {
 		name         string
@@ -417,6 +428,12 @@ func TestSearchHotelByName_OnlyA429SaysCooldown(t *testing.T) {
 			}
 			cooldown := strings.Contains(err.Error(), "Google Hotels refused requests")
 			blocked := strings.Contains(err.Error(), "Google Hotels blocked the request")
+			if tc.status == http.StatusServiceUnavailable {
+				if blocked || cooldown || !strings.Contains(err.Error(), "temporarily unavailable") || !strings.Contains(err.Error(), "retry after ") {
+					t.Fatalf("missing outage guidance: %v", err)
+				}
+				return
+			}
 			if cooldown != tc.wantCooldown || blocked == tc.wantCooldown {
 				t.Fatalf("err = %v\ncooldown claim: %v, want %v", err, cooldown, tc.wantCooldown)
 			}

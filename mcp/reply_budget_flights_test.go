@@ -11,7 +11,8 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/models"
 )
 
-var budgetFlightArgs = map[string]any{"origin": "HEL", "destination": "VIE", "departure_date": "2027-03-10"}
+// These contracts cover full rows, including links and the optional JSON copy.
+var budgetFlightArgs = map[string]any{"compact": false, "origin": "HEL", "destination": "VIE", "departure_date": "2027-03-10"}
 
 func budgetFlightURL(i int) string { return fmt.Sprintf("https://flights.example/f%03d", i) }
 

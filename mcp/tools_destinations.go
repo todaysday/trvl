@@ -392,14 +392,14 @@ func tripCostSummary(result *trip.TripCostResult, origin, dest string, guests in
 			tripCostSummaryAmount(result.Flights.Return, result.Flights.Currency)))
 	}
 	if result.Hotels.PerNight > 0 {
-		parts = append(parts, fmt.Sprintf("Hotel: %s %.0f/night (%s)",
-			result.Hotels.Currency, result.Hotels.PerNight, result.Hotels.Name))
+		parts = append(parts, fmt.Sprintf("Hotel: %s %s/night (%s)",
+			result.Hotels.Currency, summaryAmount(result.Hotels.PerNight, result.Hotels.Currency), result.Hotels.Name))
 	} else {
 		parts = append(parts, "Hotel: unavailable")
 	}
 
-	parts = append(parts, fmt.Sprintf("Total: %s %.0f (%.0f/person, %.0f/day)",
-		result.Currency, result.Total, result.PerPerson, result.PerDay))
+	parts = append(parts, fmt.Sprintf("Total: %s %s (%s/person, %s/day)",
+		result.Currency, summaryAmount(result.Total, result.Currency), summaryAmount(result.PerPerson, result.Currency), summaryAmount(result.PerDay, result.Currency)))
 	if result.Error != "" {
 		parts = append(parts, "Warning: "+result.Error)
 	}
@@ -411,7 +411,7 @@ func tripCostSummaryAmount(amount float64, currency string) string {
 	if amount <= 0 {
 		return "unavailable"
 	}
-	return fmt.Sprintf("%s %.0f", currency, amount)
+	return fmt.Sprintf("%s %s", currency, summaryAmount(amount, currency))
 }
 
 // --- Plan Trip tool ---

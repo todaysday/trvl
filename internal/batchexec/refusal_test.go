@@ -73,6 +73,11 @@ func TestWrbStatusAndQuotaRefusal(t *testing.T) {
 	}
 }
 
+func googleRefusalWait(status int, header string, body []byte, now time.Time) time.Duration {
+	_, wait := googlePause(googleShared, status, header, body, now)
+	return wait
+}
+
 func TestGoogleRefusalWait(t *testing.T) {
 	now := time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC)
 	if got := googleRefusalWait(429, "", nil, now); got != googleRefusalFloor {
@@ -297,12 +302,12 @@ func TestGoogleCode3DoesNotArmCooldown(t *testing.T) {
 	}
 }
 
-func TestGoogle5xxStillRetries(t *testing.T) {
+func TestGoogle500StillRetries(t *testing.T) {
 	var hits atomic.Int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := hits.Add(1)
 		if n == 1 {
-			w.WriteHeader(http.StatusServiceUnavailable)
+			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
 		w.WriteHeader(http.StatusOK)

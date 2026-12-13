@@ -22,12 +22,13 @@ import (
 func getDetailsTool() ToolDef {
 	return ToolDef{
 		Name: "get_details", Title: "Inspect a search result",
-		Description: "Inspect one result using detail_id or its source_refs and detail_params. For 1-10 results pass detail_ids, or items with one lookup per object. Batch items retain input order and independent statuses. An item marked truncated can be requested individually. Set compare_providers to look up the same property across booking channels. Prefer the selected row's detail_params over the search response's, especially for full-month alternatives or partial stays. For OpenBNB use source_ref with source=openbnb and its numeric id or full Airbnb /rooms/ URL. Dates and guests in the Airbnb URL apply unless overridden. For PriceWin direct hotels use source=pricewin, namespace=opentravel and id=propertyId. Omit both dates for static OpenBNB, OpenTravel or rental information. Dated rental lookups retrieve source calendars, quotes, estimates or published lease terms where available; inspect availability, occupancy and quote verification flags. HousingAnywhere and Wunderflats estimates keep known charges, unknown costs and deposits separate. Uniplaces can verify public dated payment schedules after reconciliation. Original numeric Agoda property IDs provide static information, photos and review scores, without availability or dated prices. Use rate_plan_id for one OpenTravel plan's cancellation terms or compare_url to compare a hotel link via PriceWin. After 10 minutes of inactivity or eviction, retry an expired ID with the original references and trip parameters. By default request available details including offers, policies, photos and review samples. Restrict sources to inspect a particular channel. search_snapshot records the original result only. Transitous and Swiss Transport references refresh the original trip's schedules and stops without fares or seat inventory; Swiss occupancy is a forecast. RegioJet original route-and-station references refresh one REGULAR adult's class fares, seat availability and terms, with surcharges separate. Preserve source_refs URLs for the service date, segment and currency. 12Go can recheck the same departure and fare using complete original trip references. Other transport sources without a verified detail endpoint return unsupported and never repeat a broad search.",
+		Description: "Inspect one result using detail_id or its source_refs and detail_params. For 1-10 results pass detail_ids, or items with one lookup per object. Batch items retain input order and independent statuses. An item marked truncated can be requested individually. Set compare_providers to look up the same property across booking channels. Prefer the selected row's detail_params over the search response's, especially for full-month alternatives or partial stays. For OpenBNB use source_ref with source=openbnb and its numeric id or full Airbnb /rooms/ URL. Dates and guests in the Airbnb URL apply unless overridden. For PriceWin hotel redirects, use detail_id to recheck starting prices from the original sellers. For PriceWin direct hotels use source=pricewin, namespace=opentravel and id=propertyId. Omit both dates for static OpenBNB, OpenTravel or rental information. Dated rental lookups retrieve source calendars, quotes, estimates or published lease terms where available; inspect availability, occupancy and quote verification flags. HousingAnywhere and Wunderflats estimates keep known charges, unknown costs and deposits separate. Uniplaces can verify public dated payment schedules after reconciliation. Original numeric Agoda property IDs provide static information, photos and review scores, without availability or dated prices. Use rate_plan_id for one OpenTravel plan's cancellation terms or compare_url to compare a hotel link via PriceWin. After 10 minutes of inactivity or eviction, retry an expired ID with the original references and trip parameters. By default request available details including offers, policies, photos and review samples. Restrict sources to inspect a particular channel. search_snapshot records the original result only. Transitous and Swiss Transport references refresh the original trip's schedules and stops without fares or seat inventory; Swiss occupancy is a forecast. RegioJet original route-and-station references refresh one REGULAR adult's class fares, seat availability and terms, with surcharges separate. Preserve source_refs URLs for the service date, segment and currency. 12Go can recheck the same departure and fare using complete original trip references. For a saved PriceWin one-way fare set force_refresh=true to check the original itinerary and sellers. Other transport sources without a verified detail endpoint return unsupported and never repeat a broad search.",
 		InputSchema: InputSchema{Type: "object", Properties: map[string]Property{
 			"detail_ids":          {Type: "array", Items: &Property{Type: "string"}, Description: "1-10 detail IDs. Share optional sources and price freshness controls. Each item keeps its own dates and party."},
 			"items":               {Type: "array", Items: &Property{Type: "object"}, Description: "1-10 individual get_details argument objects. Pass one detail_id or one property's references with that row's own trip parameters in each. No nested batches."},
 			"detail_id":           {Type: "string", Description: "Opaque short-lived ID from one search result. Can be combined with sources, price freshness controls or rate_plan_id."},
-			"force_refresh":       {Type: "boolean", Description: "Bypass cached prices. The original detail_id still resolves its references. Provider lookups other than HotelsCombined search offers already run on every call."},
+			"force_refresh":       {Type: "boolean", Description: "Bypass local price caches. With a PriceWin one-way flight detail_id, true also requests a single-page route search for the original itinerary, sellers and party. PriceWin can return cached offers."},
+			"pricewin_seller":     {Type: "string", Description: "With detail_id, recheck only this original PriceWin seller (case-insensitive). Use the seller from a hotel redirect or a one-way flight offer. Flights also require force_refresh=true."},
 			"max_price_age":       {Type: "integer", Description: "Maximum age in seconds of cached HotelsCombined search offers from the original observation (default 600, 0 always refreshes). Reading the card does not reset price age."},
 			"stale_if_error":      {Type: "boolean", Description: "Allow a clearly marked stale HotelsCombined search price if the lookup fails and its cache entry is still available. Never implies current availability."},
 			"rate_plan_id":        {Type: "string", Description: "Read only the cancellation terms of this OpenTravel roomTypes[].ratePlanId from dated details. Supply the same OpenTravel property reference and check_in or its detail_id."},
@@ -375,7 +376,7 @@ func (s *Server) oneDetail(ctx context.Context, args map[string]any) ([]ContentB
 	if (compare || policy || compareChannels) && category != sources.Hotels {
 		return nil, nil, fmt.Errorf("compare_url, compare_providers and rate_plan_id apply to hotels only")
 	}
-	for _, key := range []string{"rate_plan_id", "force_refresh", "max_price_age", "stale_if_error"} {
+	for _, key := range []string{"rate_plan_id", "force_refresh", "max_price_age", "stale_if_error", "pricewin_seller"} {
 		if _, ok := params[key]; ok {
 			return nil, nil, fmt.Errorf("pass %s as a top-level argument", key)
 		}
@@ -402,6 +403,19 @@ func (s *Server) oneDetail(ctx context.Context, args map[string]any) ([]ContentB
 		}
 		if sources.Selected(ctx, r.Source) {
 			selected = append(selected, r)
+		}
+	}
+	seller := strings.TrimSpace(argString(args, "pricewin_seller"))
+	if _, supplied := args["pricewin_seller"]; supplied {
+		if id == "" || seller == "" || compare || compareChannels || policy || category != sources.Hotels && category != sources.Flights {
+			return nil, nil, fmt.Errorf("pricewin_seller requires a seller name and a hotel or one-way flight detail_id without comparison or policy options")
+		}
+		if category == sources.Flights && args["force_refresh"] != true {
+			return nil, nil, fmt.Errorf("pricewin_seller for flights requires force_refresh=true")
+		}
+		selected, err = priceWinSellerRefs(category, selected, seller)
+		if err != nil {
+			return nil, nil, err
 		}
 	}
 	if policy {
@@ -437,12 +451,26 @@ func (s *Server) oneDetail(ctx context.Context, args map[string]any) ([]ContentB
 		delete(trip, "rate_plan_id")
 		body["detail_params"] = trip
 	}
+	if category == sources.Flights && args["force_refresh"] == true && slices.ContainsFunc(selected, func(r models.SourceRef) bool { return r.Source == "pricewin" }) {
+		return priceWinFlightDetails(ctx, selected, body, seller)
+	}
 	if category != sources.Hotels {
 		return transportDetails(ctx, category, selected, body)
 	}
 	targets, conflict := detailTargets(selected)
 	if conflict {
 		return detailReply(body, "ambiguous", "Several properties match an endpoint. Pass the intended source_ref and detail_params separately.", nil)
+	}
+	var priceWinHotel *models.HotelResult
+	if !compareChannels && !policy && !compare {
+		priceWinHotel = priceWinHotelSnapshot(body, selected)
+		if priceWinHotel != nil {
+			// A single property query covers all original PriceWin sellers.
+			targets = slices.DeleteFunc(targets, func(r models.SourceRef) bool {
+				return r.Source == "pricewin" && travelmcp.PriceWinSellerLink(r.URL)
+			})
+			targets = append(targets, priceWinHotel.SourceRefs[0])
+		}
 	}
 	missing := map[string]bool{}
 	for _, ref := range selected {
@@ -477,7 +505,13 @@ func (s *Server) oneDetail(ctx context.Context, args map[string]any) ([]ContentB
 					r["error"] = "provider detail could not be processed"
 				}
 			}()
-			details, err := fetchHotelDetails(ctx, ref, params)
+			var details map[string]any
+			var err error
+			if priceWinHotel != nil && ref == priceWinHotel.SourceRefs[0] {
+				details, err = priceWinHotelDetails(ctx, priceWinHotel, body, params)
+			} else {
+				details, err = fetchHotelDetails(ctx, ref, params)
+			}
 			if err != nil {
 				if errors.Is(err, travelmcp.ErrUnsupported) {
 					r["status"] = "unsupported"
@@ -488,13 +522,16 @@ func (s *Server) oneDetail(ctx context.Context, args map[string]any) ([]ContentB
 			enrichDetailReviews(ctx, ref, details)
 			r["details"] = details
 			r["status"] = "ok"
+			if ref.Source == "pricewin" && details["recheck_status"] != nil && details["recheck_status"] != "matched" {
+				r["status"] = "partial"
+			}
 			if ref.Source == "hotelscombined" && details["search_offers_status"] == "stale_if_error" {
 				r["status"] = "stale"
 			}
 		}()
 	}
 	wg.Wait()
-	ok, failed, stale := 0, 0, 0
+	ok, failed, stale, partial := 0, 0, 0, 0
 	for _, r := range rows {
 		switch r["status"] {
 		case "ok":
@@ -503,11 +540,13 @@ func (s *Server) oneDetail(ctx context.Context, args map[string]any) ([]ContentB
 			failed++
 		case "stale":
 			stale++
+		case "partial":
+			partial++
 		}
 	}
 	status := "ok"
 	switch {
-	case stale > 0:
+	case stale > 0 || partial > 0:
 		status = "partial"
 	case ok == 0 && failed == 0:
 		status = "unsupported"
@@ -523,6 +562,9 @@ func (s *Server) oneDetail(ctx context.Context, args map[string]any) ([]ContentB
 		}
 	}
 	message := fmt.Sprintf("Received property details from %d of %d supported references. Any search_snapshot is the original search result.", ok, len(rows))
+	if partial > 0 {
+		message += " PriceWin could not confirm every seller with a fresh quote. Check recheck_status and provider_cached."
+	}
 	if stale > 0 {
 		message += " HotelsCombined refresh failed. Its cached search offers are stale and do not confirm current prices."
 	}

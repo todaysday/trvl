@@ -16,6 +16,13 @@ func schemaNum() map[string]interface{} {
 	return map[string]interface{}{"type": "number"}
 }
 
+func schemaFare() map[string]any {
+	return map[string]any{
+		"type":        []string{"number", "null"},
+		"description": "Quoted fare or null when unavailable. A missing quote does not mean free travel.",
+	}
+}
+
 func schemaBool() map[string]interface{} {
 	return map[string]interface{}{"type": "boolean"}
 }

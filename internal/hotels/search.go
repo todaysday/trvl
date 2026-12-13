@@ -268,7 +268,7 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 	// When throttled, requests may fail until the cooldown period elapses.
 	// Use 'trvl rate-status' to check current provider status.
 	if HotelRateManager.IsThrottled("google") {
-		slog.Warn("Google Hotels is throttled — requests may fail until cooldown elapses (60s). Use 'trvl rate-status'.")
+		slog.Warn("Google Hotels is throttled — requests may fail until cooldown elapses. Use 'trvl rate-status'.")
 	}
 	if HotelRateManager.IsThrottled("booking") {
 		slog.Warn("Booking.com is throttled — requests may fail until cooldown elapses (60s). Use 'trvl rate-status'.")
@@ -417,6 +417,7 @@ googleSearch:
 	// Only the Google status has been appended at this point. Bridge
 	// outcomes are collected separately below.
 	if len(providerStatuses) > 0 && providerStatuses[0].ID == "google_hotels" {
+		annotateGoogleRetry(&providerStatuses[0], client, errors.Join(googlePrimaryErr, googlePageErr))
 		recordGoogle(providerStatuses[0])
 	}
 

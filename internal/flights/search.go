@@ -113,6 +113,8 @@ type SearchOptions struct {
 	// mutated package global (which raced under concurrent SearchMultiAirport
 	// calls). Unexported: internal fanout control, not a user-facing knob.
 	suppressAFKLM bool
+	// A native round trip was explicitly declined without a timed cooldown.
+	declinedGoogle bool
 
 	// Dependency-injection seams (unexported: test-only wiring, not user knobs).
 	// They replace the mutable package-level globals that tests previously
@@ -180,14 +182,14 @@ func SearchFlights(ctx context.Context, origin, destination, date string, opts S
 // AFKLM-suppressed and an AFKLM-included request cannot collide on one cache
 // entry and serve each other's results.
 func flightSearchKey(origin, destination, date string, opts SearchOptions) string {
-	return "sources=" + sources.Key(opts.Sources) + "|mcp=" + sources.ConfigurationKey() + "|" + fmt.Sprintf("flight|%s|%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%s|%s|%v|%v|%v|%s|%s|%s|%v",
+	return "sources=" + sources.Key(opts.Sources) + "|mcp=" + sources.ConfigurationKey() + "|" + fmt.Sprintf("flight|%s|%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%s|%s|%v|%v|%v|%s|%s|%s|%v|%v",
 		origin, destination, date, opts.ReturnDate,
 		opts.CabinClass, opts.MaxStops, opts.SortBy, opts.Adults,
 		opts.MaxPrice, opts.MaxDuration, opts.CarryOnBags, opts.CheckedBags,
 		opts.Currency, canonicalStringSlice(opts.Airlines),
 		opts.ExcludeBasic, opts.LessEmissions, opts.RequireCheckedBag,
 		canonicalStringSlice(opts.Alliances), opts.DepartAfter, opts.DepartBefore,
-		opts.suppressAFKLM,
+		opts.suppressAFKLM, opts.declinedGoogle,
 	)
 }
 
@@ -415,7 +417,9 @@ func searchFlightsCore(ctx context.Context, client *batchexec.Client, origin, de
 	var googleResult *models.FlightSearchResult
 	var googleErr error
 	googleSelected := sources.Allows(opts.Sources, "google_flights")
-	if googleSelected {
+	if googleSelected && opts.declinedGoogle {
+		googleErr = fmt.Errorf("google flights round trip: %w", batchexec.ErrDeclined)
+	} else if googleSelected {
 		googleResult, googleErr = searchGoogleFlightsWithClient(ctx, client, origin, destination, date, opts)
 	}
 	googleSucceeded := googleSelected && googleErr == nil
@@ -776,6 +780,10 @@ func searchGoogleFlightsWithClient(ctx context.Context, client *batchexec.Client
 
 	inner, err := batchexec.DecodeFlightResponse(body)
 	if err != nil {
+		if batchexec.QuotaRefusal(status, body) {
+			rlErr := googleNonFlightError(body)
+			return &models.FlightSearchResult{Error: rlErr.Error()}, rlErr
+		}
 		return &models.FlightSearchResult{
 			Error: fmt.Sprintf("decode response: %v", err),
 		}, fmt.Errorf("decode response: %w", err)

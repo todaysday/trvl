@@ -78,7 +78,7 @@ func searchCalendarWithClient(ctx context.Context, client *batchexec.Client, ori
 	// Resolve IATA codes to Google city codes.
 	srcCode, err := batchexec.ResolveCityCode(ctx, client, origin)
 	if stop := calendarGoogleStop(err); stop != nil {
-		return nil, stop
+		return nil, googleFlightRetryError(client, stop)
 	}
 	if err != nil {
 		// Fall back to legacy approach on resolution failure.
@@ -87,7 +87,7 @@ func searchCalendarWithClient(ctx context.Context, client *batchexec.Client, ori
 
 	dstCode, err := batchexec.ResolveCityCode(ctx, client, dest)
 	if stop := calendarGoogleStop(err); stop != nil {
-		return nil, stop
+		return nil, googleFlightRetryError(client, stop)
 	}
 	if err != nil {
 		return fallback(ctx, origin, dest, opts)
@@ -98,14 +98,17 @@ func searchCalendarWithClient(ctx context.Context, client *batchexec.Client, ori
 
 	status, body, err := client.PostCalendarGraph(ctx, encoded)
 	if stop := calendarGoogleStop(err); stop != nil {
-		return nil, stop
+		return nil, googleFlightRetryError(client, stop)
 	}
 	if err != nil {
 		return fallback(ctx, origin, dest, opts)
 	}
 
+	if status >= 500 && status != 503 && !client.GoogleFlightsCooldownUntil().IsZero() {
+		return nil, googleFlightRetryError(client, fmt.Errorf("google flights HTTP %d: %w", status, models.ErrRateLimited))
+	}
 	if stop := refuseCalendarFallback(status, body); stop != nil {
-		return nil, stop
+		return nil, googleFlightRetryError(client, stop)
 	}
 
 	if status != 200 {
@@ -157,6 +160,9 @@ func calendarGoogleStop(err error) error {
 	if err == nil {
 		return nil
 	}
+	if errors.Is(err, batchexec.ErrBlocked) {
+		return err
+	}
 	if errors.Is(err, batchexec.ErrRefused) || errors.Is(err, batchexec.ErrDeclined) {
 		return fmt.Errorf("%w: %w", err, models.ErrRateLimited)
 	}
@@ -169,8 +175,15 @@ func refuseCalendarFallback(status int, body []byte) error {
 	if status == 403 {
 		return batchexec.ErrBlocked
 	}
+	if status == 503 {
+		return googleUpstreamStatusError(status)
+	}
 	if code, ok := batchexec.WrbStatus(body); ok && code > 0 {
-		return googleWrbError(code)
+		err := googleWrbError(code)
+		if stop := calendarGoogleStop(err); stop != nil {
+			return stop
+		}
+		return err
 	}
 	if status == 429 || batchexec.QuotaRefusal(status, body) {
 		return fmt.Errorf("google flights rate-limited: %w", models.ErrRateLimited)

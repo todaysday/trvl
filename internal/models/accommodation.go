@@ -106,8 +106,8 @@ type AccommodationOffer struct {
 	Currency              string               `json:"currency,omitempty"`
 	PriceBasis            string               `json:"price_basis,omitempty"`
 	PriceConfidence       string               `json:"price_confidence,omitempty"`
-	CheckedAt             time.Time            `json:"checked_at,omitempty"`
-	ExpiresAt             time.Time            `json:"expires_at,omitempty"`
+	CheckedAt             time.Time            `json:"checked_at,omitzero"`
+	ExpiresAt             time.Time            `json:"expires_at,omitzero"`
 	Freshness             string               `json:"freshness,omitempty"`
 	CancellationPolicy    string               `json:"cancellation_policy,omitempty"`
 	Refundable            *bool                `json:"refundable,omitempty"`
@@ -154,8 +154,8 @@ type RoomInventoryQuote struct {
 	Rooms              int              `json:"rooms,omitempty"`
 	PriceBasis         string           `json:"price_basis,omitempty"`
 	PriceConfidence    string           `json:"price_confidence,omitempty"`
-	CheckedAt          time.Time        `json:"checked_at,omitempty"`
-	ExpiresAt          time.Time        `json:"expires_at,omitempty"`
+	CheckedAt          time.Time        `json:"checked_at,omitzero"`
+	ExpiresAt          time.Time        `json:"expires_at,omitzero"`
 	Freshness          string           `json:"freshness,omitempty"`
 	Warnings           []string         `json:"warnings,omitempty"`
 }
@@ -169,8 +169,8 @@ type AccommodationEvidence struct {
 	Provider             string            `json:"provider,omitempty"`
 	Status               string            `json:"status,omitempty"`
 	ParserVersion        string            `json:"parser_version,omitempty"`
-	CheckedAt            time.Time         `json:"checked_at,omitempty"`
-	ExpiresAt            time.Time         `json:"expires_at,omitempty"`
+	CheckedAt            time.Time         `json:"checked_at,omitzero"`
+	ExpiresAt            time.Time         `json:"expires_at,omitzero"`
 	TTLSeconds           int               `json:"ttl_seconds,omitempty"`
 	Criteria             AccommodationNeed `json:"criteria"`
 	PropertyName         string            `json:"property_name,omitempty"`

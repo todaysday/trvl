@@ -2,6 +2,7 @@ package flights
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -106,15 +107,18 @@ func searchCalendarSources(ctx context.Context, origin, destination string, opts
 				var err error
 				live, err = calls.live(providerCtx, origin, destination, opts.CalendarOptions)
 				s := models.ProviderStatus{ID: "google_flights", Name: "google_flights", Status: models.StatusOK}
-				if live != nil {
-					s.Results = len(live.Dates)
-				}
 				if err == nil && (live == nil || !live.Success) {
 					err = fmt.Errorf("Google calendar did not return a successful price response")
 				}
-				if err != nil {
+				var refusal *googleCalendarError
+				if errors.As(err, &refusal) {
+					s = refusal.status
+				} else if err != nil {
 					s.Status, s.Error = models.ClassifyProviderError(err), err.Error()
-					if s.Results > 0 {
+				}
+				if live != nil {
+					s.Results = len(live.Dates)
+					if err != nil && s.Results > 0 {
 						s.Status = models.StatusPartial
 					}
 				}

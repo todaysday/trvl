@@ -74,6 +74,7 @@ type Client struct {
 	// (~/.trvl/cache for NewClient). Empty means memory only, so test clients
 	// do not write the user's cooldown file.
 	googleMu    sync.Mutex
+	deadlineMu  sync.RWMutex // in-memory deadlines only, never held across I/O
 	refuseUntil [googleScopeCount]time.Time
 	refusalDir  string
 
@@ -322,7 +323,8 @@ func (c *Client) PostFormStealth(ctx context.Context, url, formBody string, stea
 // Non-Google hosts retry HTTP 429 and 5xx up to 3 times (1s, 2s, 4s plus jitter).
 // A Google host does not retry HTTP 429 or a quota body: the first refusal
 // starts a cooldown and affected Google calls return ErrRefused without dialing.
-// 5xx responses without a Google wait hint still retry. Other 4xx responses
+// A Google 503 stops on the first response. Other unhinted 5xx responses
+// still retry. Other 4xx responses
 // are not retried.
 func (c *Client) doWithRetry(ctx context.Context, buildReq func() (*http.Request, error)) (int, []byte, error) {
 	return c.doWithRetryVia(ctx, c.http, buildReq)
@@ -401,22 +403,14 @@ func (c *Client) doWithRetryVia(ctx context.Context, httpClient *http.Client, bu
 		_ = resp.Body.Close()
 		elapsed := time.Since(start)
 
-		// A server requesting a pause during an outage must not be retried
-		// as an ordinary transient 5xx, even if its body was unreadable.
-		if google && resp.StatusCode >= 500 {
-			if wait := parseRetryAfterHeader(resp.Header.Get("Retry-After"), time.Now()); wait > 0 {
-				c.armGoogleRefusal(googleShared, wait)
+		// Honor HTTP-level refusals even if reading the body failed. A local
+		// service outage must not consume the entire search budget in retries.
+		if google {
+			if scope, wait := googlePause(product, resp.StatusCode, resp.Header.Get("Retry-After"), body, time.Now()); wait > 0 {
+				c.armGoogleRefusal(scope, wait)
+				slog.Warn("google_refused", "status", resp.StatusCode, "scope", scope.String(), "cooldown_s", wait.Seconds())
 				return resp.StatusCode, body, nil
 			}
-		}
-
-		// A Google 429 is a refusal even when its body cannot be read; the
-		// body is only needed for the wait hint, so stop before the retry path.
-		if google && readErr != nil && resp.StatusCode == http.StatusTooManyRequests {
-			wait := googleRefusalWait(resp.StatusCode, resp.Header.Get("Retry-After"), nil, time.Now())
-			c.armGoogleRefusal(googleShared, wait)
-			slog.Warn("google_refused", "status", resp.StatusCode, "cooldown_s", wait.Seconds())
-			return resp.StatusCode, nil, nil
 		}
 
 		if readErr != nil {
@@ -437,17 +431,6 @@ func (c *Client) doWithRetryVia(ctx context.Context, httpClient *http.Client, bu
 		lastStatus = resp.StatusCode
 		lastBody = body
 		lastErr = nil
-
-		// A Google 429 or quota body is the stop, not a cue to call again.
-		// Unhinted 5xx and non-Google 429 stay on the retry path below.
-		if google && shouldStopGoogle(resp.StatusCode, body) {
-			retryAfter := resp.Header.Get("Retry-After")
-			wait := googleRefusalWait(resp.StatusCode, retryAfter, body, time.Now())
-			scope := googleRefusalScope(product, resp.StatusCode, retryAfter, body)
-			c.armGoogleRefusal(scope, wait)
-			slog.Warn("google_refused", "status", resp.StatusCode, "scope", scope.String(), "cooldown_s", wait.Seconds())
-			return resp.StatusCode, body, nil
-		}
 
 		// Don't retry on success or non-retryable client errors.
 		if !isRetryable(resp.StatusCode) {

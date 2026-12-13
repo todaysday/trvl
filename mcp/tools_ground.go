@@ -111,7 +111,7 @@ func groundRoutesOutputSchema() interface{} {
 			"provider":            schemaString(),
 			"type":                schemaString(),
 			"direction":           schemaString(),
-			"price":               schemaNum(),
+			"price":               schemaFare(),
 			"price_max":           schemaNum(),
 			"currency":            schemaString(),
 			"price_provenance":    groundPriceProvenanceSchema(),
@@ -130,7 +130,7 @@ func groundRoutesOutputSchema() interface{} {
 					"passengers":  schemaInt(), "cabin": schemaStringDesc("private_for_two only on explicit private occupancy evidence."), "class": schemaString(), "seats_left": schemaInt(), "warnings": schemaStringArray(),
 					"ground_legs": schemaArray(schemaObject()), "segment_sources": schemaArray(schemaObject()),
 					"matches_request": schemaBool(), "comparable_price": schemaNum(), "comparable_currency": schemaString(),
-					"price":            schemaNum(),
+					"price":            schemaFare(),
 					"currency":         schemaString(),
 					"price_provenance": groundPriceProvenanceSchema(),
 					"booking_url":      schemaString(),
@@ -804,22 +804,22 @@ func buildGroundRouteSummary(header string, routes []models.GroundRoute, maxRows
 // priced route is an estimate, and a route without a fare never shows a number.
 func groundPriceLabel(r models.GroundRoute) string {
 	if r.FareDate != "" && r.Price > 0 && r.PriceProvenance != models.PriceUnavailable {
-		return fmt.Sprintf("%s %.2f (daily minimum)", r.Currency, r.Price)
+		return fmt.Sprintf("%s %s (daily minimum)", r.Currency, fixedSummaryAmount(r.Price, r.Currency))
 	}
 	switch {
 	case r.Price <= 0 || r.PriceProvenance == models.PriceUnavailable:
 		return "price unavailable"
 	case r.PriceProvenance == models.PriceLive:
 		if r.PriceMax > 0 && r.PriceMax != r.Price {
-			return fmt.Sprintf("%s %.2f-%.2f", r.Currency, r.Price, r.PriceMax)
+			return fmt.Sprintf("%s %s-%s", r.Currency, fixedSummaryAmount(r.Price, r.Currency), fixedSummaryAmount(r.PriceMax, r.Currency))
 		}
-		return fmt.Sprintf("%s %.2f", r.Currency, r.Price)
+		return fmt.Sprintf("%s %s", r.Currency, fixedSummaryAmount(r.Price, r.Currency))
 	}
 	symbols := map[string]string{"EUR": "€", "GBP": "£", "USD": "$"}
 	if sym, ok := symbols[strings.ToUpper(r.Currency)]; ok {
-		return fmt.Sprintf("~%s%.0f (est.)", sym, r.Price)
+		return fmt.Sprintf("~%s%s (est.)", sym, summaryAmount(r.Price, r.Currency))
 	}
-	return fmt.Sprintf("~%s %.0f (est.)", r.Currency, r.Price)
+	return fmt.Sprintf("~%s %s (est.)", r.Currency, summaryAmount(r.Price, r.Currency))
 }
 
 // safeTimeSlice extracts HH:MM from an ISO 8601 timestamp, or returns the raw string.

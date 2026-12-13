@@ -18,9 +18,10 @@ import (
 // decodes an independent copy so reranking cannot mutate the cached evidence.
 // Property verification and room/partner lookups never consult this cache.
 type cachedGooglePage struct {
-	Observed time.Time
-	RPC      bool
-	Page     parseResult
+	Observed          time.Time
+	RPC               bool
+	Page              parseResult
+	SupplementRefused bool `json:"supplement_refused,omitempty"`
 }
 
 func googleListPolicy(ctx context.Context, opts HotelSearchOptions) detailcache.PricePolicy {
@@ -105,6 +106,11 @@ func cachedGoogleList(ctx context.Context, client *batchexec.Client, key string,
 		return parseResult{}
 	}
 	hit.Page.cached, hit.Page.rpc = true, hit.RPC
+	// Cached rows are still usable, but not complete while the refused
+	// supplement is cooling down. This read is not a live provider event.
+	if hit.SupplementRefused && !client.GoogleHotelsCooldownUntil().IsZero() {
+		hit.Page.supplementErr = batchexec.ErrRefused
+	}
 	for i := range hit.Page.Hotels {
 		for j := range hit.Page.Hotels[i].Sources {
 			q := &hit.Page.Hotels[i].Sources[j]
@@ -139,7 +145,8 @@ func saveGoogleList(client *batchexec.Client, key string, page parseResult) {
 		}
 	}
 	// Cap an individual entry as well as the client's global item count.
-	data, err := json.Marshal(cachedGooglePage{Observed: observed, RPC: page.rpc, Page: page})
+	refused := page.supplementErr != nil && models.ClassifyProviderError(page.supplementErr) == models.StatusRateLimited
+	data, err := json.Marshal(cachedGooglePage{Observed: observed, RPC: page.rpc, Page: page, SupplementRefused: refused})
 	if err == nil && len(data) <= 128<<10 {
 		client.StoreHotelPage(key, data)
 	}

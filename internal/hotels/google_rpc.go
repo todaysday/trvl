@@ -270,13 +270,17 @@ func googleRPCEntries(ctx context.Context, client *batchexec.Client, query strin
 		HotelRateManager.Record429("google")
 	}
 	if batchexec.QuotaRefusal(status, body) {
-		return nil, googleCooldownErr(ctx, client, "Google Hotels filtered lookup", status)
+		err := googleCooldownErr(ctx, client, "Google Hotels filtered lookup", status)
+		if code, ok := batchexec.WrbStatus(body); ok {
+			err = fmt.Errorf("Google Hotels RPC code %d: %w", code, err)
+		}
+		return nil, err
 	}
 	if status != http.StatusOK {
 		return nil, fmt.Errorf("Google Hotels filtered lookup returned HTTP %d", status)
 	}
 	if code, declined := batchexec.WrbStatus(body); declined {
-		return nil, fmt.Errorf("Google Hotels declined the request (code %d)", code)
+		return nil, fmt.Errorf("Google Hotels (code %d): %w", code, batchexec.ErrDeclined)
 	}
 	frames, err := batchexec.DecodeBatchResponse(body)
 	if err != nil {

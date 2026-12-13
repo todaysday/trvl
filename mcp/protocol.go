@@ -146,6 +146,7 @@ type Property struct {
 	Type        string    `json:"type"`
 	Description string    `json:"description,omitempty"`
 	Items       *Property `json:"items,omitempty"`
+	Default     any       `json:"default,omitempty"`
 }
 
 // ToolCallParams is the params object for tools/call.

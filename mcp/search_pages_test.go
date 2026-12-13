@@ -123,14 +123,14 @@ func TestCompactDiscoveryAndFlightEvidence(t *testing.T) {
 
 func TestStayAlternativesAndGooglePriceControls(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	args := mergeArgs(budgetHotelArgs, map[string]any{"sources": []string{"google_hotels"}, "rooms": 1, "guests": 2, "free_cancellation": true})
+	args := mergeArgs(budgetHotelArgs, map[string]any{"sources": []string{"google_hotels"}, "rooms": 1, "guests": 2, "free_cancellation": true, "compact": true})
 	req, err := buildHotelSearchRequest(args)
 	if err != nil {
 		t.Fatal(err)
 	}
 	r := &models.HotelSearchResult{ProviderStatuses: []models.ProviderStatus{{ID: "google_hotels", Status: models.StatusRateLimited}}}
 	choices := staySuggestions(context.Background(), "search_hotels", args, r, req.Options)
-	if len(choices) != 1 || choices[0].Params["free_cancellation"] != true || choices[0].Params["check_in"] != args["check_in"] || !slices.Contains(choices[0].Params["sources"].([]string), "trivago") || args["sources"].([]string)[0] != "google_hotels" {
+	if len(choices) != 1 || choices[0].Params["compact"] != true || choices[0].Params["free_cancellation"] != true || choices[0].Params["check_in"] != args["check_in"] || !slices.Contains(choices[0].Params["sources"].([]string), "trivago") || args["sources"].([]string)[0] != "google_hotels" {
 		t.Fatalf("wrong options %v", choices)
 	}
 	req.Options.SpecialOffers = true

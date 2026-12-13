@@ -51,8 +51,11 @@ the full input schema without running a weather query.
 
 ## Compare more results in one reply
 
-Set `compact: true` on `search_hotels`, `search_accommodations`,
-`search_flights`, `search_ground` or `search_cars`. The default is false.
+`search_hotels`, `search_accommodations`, `search_flights`, `search_ground`
+and `search_cars` default to compact rows, including through `travel`.
+Set `compact: false` for full rows with links and source references.
+If the detail cache is unavailable, the response can fall back to full
+rows. Failed searches retain their diagnostics and alternative requests.
 Compact rows retain their quoted price, basis, currency, trip overrides,
 route legs, warnings and charge status when supplied. A single seller can
 inherit duplicate fields from its parent row. Matching stay dates and party
@@ -248,7 +251,8 @@ channel with `provider`. Its ID must belong to any supplied `sources`.
 Each source includes `detail_capabilities`. `lookup: "property"` means a
 single accommodation can be read through its original reference;
 `lookup: "trip"` means a transport trip can be read. With `fare_recheck`,
-12Go can check an exact option in the original dated query. `snapshot_only` means
+12Go can check an exact option in the original dated query. PriceWin can
+also recheck a saved one-way flight on explicit request. `snapshot_only` means
 that `get_details` can reopen a cached search result, but cannot refresh that
 source through a standalone reference. The `data` list describes implemented
 reads, such as `dated_quote`, `dated_rent_estimate`, `photos`, `schedule` or
@@ -384,10 +388,16 @@ records without timeout evidence remain unclassified.
 
 Google Hotels discovery and Google Flights searches each use a 20-second
 budget within the caller's deadline. Verification and other providers have
-their own budgets. An RPC code 13 without a quota signal pauses the affected
-product. HTTP 429 and explicit server retry instructions remain shared.
-A Google-only request can suggest a separate compatible search without
-changing the requested sources.
+their own budgets. A bare HTTP 503 pauses only the affected Google product
+for one minute. A bare RPC 13 pauses that product for 15 minutes. HTTP 429,
+RPC 8, explicit quota errors and server retry instructions can pause both
+Google products. Server delays are capped at 15 minutes.
+
+During a pause, check `provider_statuses[]` for `retry_at` (UTC),
+`retry_after_seconds` and `cooldown_scope` (`google_shared`,
+`google_hotels` or `google_flights`). Keep usable partial results. A refusal
+without a timer does not establish a retry deadline. Google-only requests
+can suggest separate compatible searches without changing the chosen sources.
 
 `search_hotels` skips room lookups unless `enrich_rooms` is true.
 `search_accommodations` keeps verification on by default, including
@@ -402,6 +412,11 @@ when no usable quote exists. Check `price_warnings` for the reason. An
 unpriced hotel can still have a property link or a PriceWin seller link.
 A room with a null price can carry individually priced `inventory_options`.
 Missing prices establish neither free accommodation nor a sold-out stay.
+
+Normalized MCP results omit unset dates. Displayed amounts use the
+currency's decimal precision where known, preserving small positive rates
+that would round to zero. Ranking and calculations use the unrounded
+amounts. An explicitly free fare can still have a price of zero.
 
 A positive `min_price` or `max_price` excludes listings without a usable
 nightly rate. `unpriced_omitted` counts those exclusions in the local
@@ -714,7 +729,7 @@ When a row has a `detail_id`, send that field alone to `get_details`.
 Copy the exact ID from the selected result. A missing or expired entry
 returns `status: "expired"`. For flights, ground transport and cars, the
 ID opens the `search_snapshot` with the captured offers. Transitous, Swiss
-Transport, RegioJet and 12Go also support the checks below. Other channels
+Transport, RegioJet, 12Go and PriceWin also support the checks below. Other channels
 without a verified single-result endpoint report live follow-up as
 `unsupported`; they do not repeat a broad route search.
 
@@ -949,6 +964,29 @@ history remains explicit rather than becoming a forecast, live fare or booking
 recommendation.
 
 ### Check PriceWin details
+
+For a saved hotel with PriceWin seller links, use `get_details` with its
+`detail_id` and optionally `"sources": ["pricewin"]`. A single named search
+checks the property, city, dates, rooms, party and original sellers. Read
+`results[].details.recheck_status` and `seller_quotes` for the outcome.
+A matching starting price covers the stay. It does not verify the room,
+rate plan, availability or final checkout price.
+
+For a saved one-way flight, use `{"detail_id":"d_…","force_refresh":true}`
+with the actual ID. This requests one page for the original journey.
+Every segment, seller, cabin and passenger count must match. Missing,
+ambiguous or unsupported offers cannot be used to confirm a new fare.
+Without `force_refresh`, the flight card just opens the snapshot.
+
+To check one original seller, include `pricewin_seller` with the saved ID.
+Use the exact seller label from that card, ignoring case. For flights
+also set `force_refresh: true`. In a batch put the selector in each
+applicable `items` entry. A different or unknown seller is rejected
+before any provider request.
+
+PriceWin may serve cached results even when local caches are bypassed.
+Check `provider_cached` when present. Absence of this field does not prove
+freshness. `search_snapshot` always describes the original search.
 
 For an OpenTravel reference, omit dates to request static hotel information.
 For the cancellation terms of a specific room, provide its `rate_plan_id`

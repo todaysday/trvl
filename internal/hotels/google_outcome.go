@@ -154,3 +154,25 @@ func googleCooldownErr(ctx context.Context, client *batchexec.Client, op string,
 func googleCooldown(err error) bool {
 	return errors.Is(err, batchexec.ErrRefused)
 }
+
+// Explain the first refusal, a later missing page, and a locally skipped call
+// using the same transport deadline. Keep the actual outage/block reason.
+func annotateGoogleRetry(st *models.ProviderStatus, client *batchexec.Client, err error) {
+	if err == nil {
+		return
+	}
+	declined := errors.Is(err, batchexec.ErrDeclined) || errors.Is(err, batchexec.ErrBlocked)
+	if !declined && !errors.Is(err, batchexec.ErrRefused) && models.ClassifyProviderError(err) != models.StatusRateLimited && st.EffectiveReason() != models.ReasonUnavailable {
+		return
+	}
+	st.RetryAt, st.RetryAfterSeconds, st.CooldownScope = client.GoogleRetryInfo("google_hotels")
+	switch {
+	case st.RetryAt != "":
+		st.Reason = st.EffectiveReason()
+		st.FixHintCode = "GOOGLE_COOLDOWN"
+		st.FixHint = "Retry Google Hotels after " + st.RetryAt
+	case declined:
+		st.FixHintCode = "GOOGLE_DECLINED"
+		st.FixHint = "Google Hotels declined the request without a retry time. Check the stay or select another source."
+	}
+}

@@ -68,18 +68,31 @@ func googleProduct(path string) googleScope {
 	}
 }
 
-// Only a bare RPC status 13 gets the local, product-specific default.
-// An explicit quota response or a server-supplied wait pauses all products.
-func googleRefusalScope(product googleScope, status int, retryAfter string, body []byte) googleScope {
-	if status != http.StatusOK || strings.TrimSpace(retryAfter) != "" {
-		return googleShared
-	}
-	if code, ok := WrbStatus(body); ok && code == 13 && !rateLimitObject(body) {
-		if _, hinted := embeddedRetryAfterSeconds(body); !hinted {
-			return product
+// HTTP 429, explicit quota codes and server wait hints are shared.
+// A bare RPC 13 or HTTP 503 only establishes a problem with this product.
+func googlePause(product googleScope, status int, header string, body []byte, now time.Time) (googleScope, time.Duration) {
+	issue := inspectGoogleReply(body)
+	headerWait := parseRetryAfterHeader(header, now)
+	if status >= 400 || issue.code != 0 || issue.envelope {
+		if headerWait > 0 {
+			return googleShared, headerWait
+		}
+		if issue.wait > 0 {
+			return googleShared, issue.wait
 		}
 	}
-	return googleShared
+	switch {
+	case status == http.StatusTooManyRequests:
+		return googleShared, googleRefusalFloor
+	case issue.quota:
+		return googleShared, googleRefusalLong
+	case status == http.StatusServiceUnavailable:
+		return product, googleRefusalFloor
+	case status == http.StatusOK && issue.code == 13:
+		return product, googleRefusalLong
+	default:
+		return product, 0
+	}
 }
 
 // ErrRefused means this Google call was not sent. An earlier refusal on this
@@ -106,59 +119,71 @@ func (c *Client) GoogleHotelsCooldownUntil() time.Time {
 	return c.googleCooldownUntil(googleHotels)
 }
 
-// Never queue a failed search behind another request for a diagnostic hint.
-// A zero time means no deadline is available. beginGoogle remains the gate.
+// Read the clock independently of the network lock. A queued request for
+// another product should not hide a deadline while composing provider status.
 func (c *Client) googleCooldownUntil(product googleScope) time.Time {
-	if !c.googleMu.TryLock() {
-		return time.Time{}
-	}
-	defer c.googleMu.Unlock()
-	return c.activeDeadline(product, time.Now())
+	until, _ := c.activeDeadline(product, time.Now())
+	return until
 }
 
-// Caller holds googleMu. Neither scope can shorten the other.
-func (c *Client) activeDeadline(product googleScope, now time.Time) time.Time {
-	until := c.refuseUntil[googleShared]
+// GoogleRetryInfo returns the effective deadline, remaining whole seconds
+// and scope. A cached success never needs this diagnostic.
+func (c *Client) GoogleRetryInfo(provider string) (string, int, string) {
+	var product googleScope
+	switch provider {
+	case "google_flights":
+		product = googleFlights
+	case "google_hotels":
+		product = googleHotels
+	default:
+		return "", 0, ""
+	}
+	now := time.Now()
+	until, scope := c.activeDeadline(product, now)
+	if until.IsZero() {
+		return "", 0, ""
+	}
+	at := until.UTC().Add(time.Second - 1).Truncate(time.Second)
+	return at.Format(time.RFC3339), int((until.Sub(now) + time.Second - 1) / time.Second), scope.String()
+}
+
+func (c *Client) activeDeadline(product googleScope, now time.Time) (time.Time, googleScope) {
+	c.deadlineMu.RLock()
+	defer c.deadlineMu.RUnlock()
+	until, scope := c.refuseUntil[googleShared], googleShared
 	if later := c.refuseUntil[product]; later.After(until) {
-		until = later
+		until, scope = later, product
 	}
 	if now.Before(until) {
-		return until
+		return until, scope
 	}
-	return time.Time{}
+	return time.Time{}, scope
 }
 
-// WrbStatus returns the positive status code from a payload-less wrb.fr row,
-// the shape ["wrb.fr", null, null, null, null, [code]]. A normal fare or city
-// row carries its JSON in slot 3 and has no status array, so it is not a hit.
+func (c *Client) extendDeadline(scope googleScope, until time.Time) time.Time {
+	c.deadlineMu.Lock()
+	defer c.deadlineMu.Unlock()
+	if until.After(c.refuseUntil[scope]) {
+		c.refuseUntil[scope] = until
+	}
+	return c.refuseUntil[scope]
+}
+
+// WrbStatus prefers an explicit quota (8), then an internal error (13)
+// over unrelated status rows preceding them in a multi-frame reply.
 func WrbStatus(body []byte) (int, bool) {
-	for _, row := range wrbRows(body) {
-		if len(row) < 6 {
-			continue
-		}
-		slot, ok := row[5].([]any)
-		if !ok || len(slot) == 0 {
-			continue
-		}
-		code, ok := asInt(slot[0])
-		if ok && code > 0 {
-			return code, true
-		}
-	}
-	return 0, false
+	code := inspectGoogleReply(body).code
+	return code, code > 0
 }
 
-// QuotaRefusal reports a Google quota refusal: HTTP 429, wrb.fr status 13, or
-// an embedded rate-limit error object. A positive wrb.fr code other than 13
-// (for example 3, invalid argument) is a rejection but not a quota cooldown.
+// QuotaRefusal includes the local pause on a bare status 13. The gate keeps
+// that estimate separate from a server-provided wait or quota signal.
 func QuotaRefusal(status int, body []byte) bool {
 	if status == http.StatusTooManyRequests {
 		return true
 	}
-	if code, ok := WrbStatus(body); ok && code == 13 {
-		return true
-	}
-	return rateLimitObject(body)
+	issue := inspectGoogleReply(body)
+	return issue.code == 13 || issue.quota || issue.wait > 0
 }
 
 func isGoogleHost(host string) bool {
@@ -169,10 +194,8 @@ func isGoogleHost(host string) bool {
 // refusalBody is an HTTP 200 that must not be stored as a successful fare:
 // a positive wrb.fr status, or an error object in the row's inner JSON.
 func refusalBody(body []byte) bool {
-	if code, ok := WrbStatus(body); ok && code > 0 {
-		return true
-	}
-	return errorObject(body)
+	issue := inspectGoogleReply(body)
+	return issue.code != 0 || issue.envelope
 }
 
 func (c *Client) cacheSuccess(endpoint, payload string, status int, body []byte, ttl time.Duration) {
@@ -212,7 +235,7 @@ func (c *Client) beginGoogle(ctx context.Context, product googleScope) (release 
 	if product != googleShared {
 		c.restoreDeadline(product, now)
 	}
-	if until := c.activeDeadline(product, now); !until.IsZero() {
+	if until, _ := c.activeDeadline(product, now); !until.IsZero() {
 		done()
 		return func() {}, until, nil
 	}
@@ -229,9 +252,7 @@ func (c *Client) restoreDeadline(scope googleScope, now time.Time) {
 				slog.Debug("google refusal persist", "error", logredact.Err(err))
 			}
 		}
-		if deadline.After(c.refuseUntil[scope]) {
-			c.refuseUntil[scope] = deadline
-		}
+		c.extendDeadline(scope, deadline)
 	}
 }
 
@@ -276,10 +297,8 @@ func (c *Client) armGoogleRefusal(scope googleScope, wait time.Duration) {
 	if disk, ok := c.readRefusalDeadline(scope); ok && disk.After(until) {
 		until = disk
 	}
-	if until.After(c.refuseUntil[scope]) {
-		c.refuseUntil[scope] = until
-	}
-	if err := c.writeRefusalDeadline(scope, c.refuseUntil[scope]); err != nil {
+	until = c.extendDeadline(scope, until)
+	if err := c.writeRefusalDeadline(scope, until); err != nil {
 		slog.Debug("google refusal persist", "error", logredact.Err(err))
 	}
 }
@@ -341,23 +360,6 @@ func (c *Client) writeRefusalDeadline(scope googleScope, until time.Time) error 
 	return os.WriteFile(path, []byte(until.Format(time.RFC3339Nano)), 0o600)
 }
 
-// googleRefusalWait chooses how long to stay quiet. A Retry-After header wins,
-// then retryAfterSeconds in the body. Both are capped. With no hint, HTTP 429
-// waits the short floor and a status-13 or rate-limit object waits the longer
-// default.
-func googleRefusalWait(status int, retryAfter string, body []byte, now time.Time) time.Duration {
-	if hint := parseRetryAfterHeader(retryAfter, now); hint > 0 {
-		return hint
-	}
-	if secs, ok := embeddedRetryAfterSeconds(body); ok && secs > 0 {
-		return capSeconds(secs)
-	}
-	if status == http.StatusTooManyRequests {
-		return googleRefusalFloor
-	}
-	return googleRefusalLong
-}
-
 // capSeconds converts a positive hint in seconds, comparing before
 // multiplying so a huge value cannot overflow time.Duration and wrap small.
 func capSeconds(secs int) time.Duration {
@@ -394,17 +396,6 @@ func parseRetryAfterHeader(value string, now time.Time) time.Duration {
 		return 0
 	}
 	return capRefusal(when.Sub(now))
-}
-
-func shouldStopGoogle(status int, body []byte) bool {
-	switch status {
-	case http.StatusTooManyRequests:
-		return true
-	case http.StatusOK:
-		return QuotaRefusal(status, body)
-	default:
-		return false
-	}
 }
 
 func wrbRows(body []byte) [][]any {
@@ -465,75 +456,4 @@ func asInt(v any) (int, bool) {
 	default:
 		return 0, false
 	}
-}
-
-type googleErrorEnvelope struct {
-	Error *struct {
-		Code    int    `json:"code"`
-		Status  string `json:"status"`
-		Details []struct {
-			Reason            string `json:"reason"`
-			RetryAfterSeconds int    `json:"retryAfterSeconds"`
-		} `json:"details"`
-	} `json:"error"`
-}
-
-func rowErrorEnvelope(row []any) (googleErrorEnvelope, bool) {
-	if len(row) < 3 {
-		return googleErrorEnvelope{}, false
-	}
-	inner, ok := row[2].(string)
-	if !ok || inner == "" {
-		return googleErrorEnvelope{}, false
-	}
-	var env googleErrorEnvelope
-	if err := json.Unmarshal([]byte(inner), &env); err != nil || env.Error == nil {
-		return googleErrorEnvelope{}, false
-	}
-	return env, true
-}
-
-func errorObject(body []byte) bool {
-	for _, row := range wrbRows(body) {
-		if _, ok := rowErrorEnvelope(row); ok {
-			return true
-		}
-	}
-	return false
-}
-
-func rateLimitObject(body []byte) bool {
-	for _, row := range wrbRows(body) {
-		env, ok := rowErrorEnvelope(row)
-		if !ok {
-			continue
-		}
-		if env.Error.Code == http.StatusTooManyRequests || env.Error.Status == "RESOURCE_EXHAUSTED" {
-			return true
-		}
-		for _, detail := range env.Error.Details {
-			if detail.Reason == "RATE_LIMIT_EXCEEDED" {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func embeddedRetryAfterSeconds(body []byte) (int, bool) {
-	var best int
-	found := false
-	for _, row := range wrbRows(body) {
-		env, ok := rowErrorEnvelope(row)
-		if !ok {
-			continue
-		}
-		for _, detail := range env.Error.Details {
-			if detail.RetryAfterSeconds > best {
-				best = detail.RetryAfterSeconds
-				found = true
-			}
-		}
-	}
-	return best, found
 }

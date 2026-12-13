@@ -59,7 +59,7 @@ type hotelVerifiedRate struct {
 	BookingURL         string    `json:"booking_url,omitempty"`
 	PriceBasis         string    `json:"price_basis"`
 	PriceConfidence    string    `json:"price_confidence"`
-	RetrievedAt        time.Time `json:"retrieved_at"`
+	RetrievedAt        time.Time `json:"retrieved_at,omitzero"`
 	Freshness          string    `json:"freshness"`
 	CancellationPolicy string    `json:"cancellation_policy,omitempty"`
 	Board              string    `json:"board,omitempty"`
@@ -192,20 +192,8 @@ func hotelDetailsSearchOutputSchema() interface{} {
 					"params":      schemaObject(),
 				},
 			}),
-			"provider_statuses": schemaArrayDesc("Per-provider outcome (Google Hotels / Trivago / Booking / Airbnb / Hostelworld / configured providers). Status may be checked_hit, checked_no_hit, timeout, failed, skipped, disabled, or circuit_broken.", map[string]interface{}{
-				"type": "object",
-				"properties": map[string]interface{}{
-					"id":            schemaString(),
-					"name":          schemaString(),
-					"status":        schemaString(),
-					"results":       schemaInt(),
-					"error":         schemaString(),
-					"fix_hint":      schemaString(),
-					"fix_hint_code": schemaString(),
-					"reason":        schemaString(),
-				},
-			}),
-			"error": schemaString(),
+			"provider_statuses": schemaArrayDesc("Per-provider outcome (Google Hotels / Trivago / Booking / Airbnb / Hostelworld / configured providers). Status may be checked_hit, checked_no_hit, timeout, failed, skipped, disabled, or circuit_broken.", searchProviderStatusSchema()),
+			"error":             schemaString(),
 		},
 		"required": []string{"success", "count"},
 	}
@@ -274,7 +262,7 @@ func hotelVerifiedRateSchema() map[string]interface{} {
 			"refundable":          schemaBoolDesc("Whether the selected room rate is refundable when known."),
 			"free_cancellation":   schemaBoolDesc("Whether free cancellation is available when known."),
 		},
-		"required": []string{"price", "currency", "price_basis", "price_confidence", "retrieved_at", "freshness"},
+		"required": []string{"price", "currency", "price_basis", "price_confidence", "freshness"},
 	}
 }
 

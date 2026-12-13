@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/MikkoParkkola/trvl/internal/batchexec"
 	"github.com/MikkoParkkola/trvl/internal/models"
@@ -23,26 +22,23 @@ var errGoogleRPC13 = fmt.Errorf("Google Flights returned RPC code 13. Applying a
 // Surface the actual gate even on the first refusal, without issuing a probe.
 func googleFlightFailure(client *batchexec.Client, id, name string, err error) models.ProviderStatus {
 	st := models.ProviderStatus{ID: id, Name: name, Status: models.ClassifyProviderError(err), Error: err.Error()}
-	if errors.Is(err, batchexec.ErrDeclined) {
-		st.FixHintCode = googleDeclinedCode
-		st.FixHint = "Google Flights declined the request without a retry time. Check the itinerary or select another source."
+	declined := errors.Is(err, batchexec.ErrDeclined) || st.EffectiveReason() == models.ReasonBlocked
+	if !declined && !errors.Is(err, models.ErrRateLimited) && !errors.Is(err, batchexec.ErrRefused) && st.EffectiveReason() != models.ReasonUnavailable {
 		return st
 	}
-	if !errors.Is(err, models.ErrRateLimited) || st.EffectiveReason() != models.ReasonRateLimited {
-		return st
-	}
-	st.FixHintCode = googleCooldownCode
-	st.FixHint = "Retry Google Flights after its cooldown ends"
-	if until := client.GoogleFlightsCooldownUntil(); !until.IsZero() {
-		// Round up so a client following the hint cannot arrive too early.
-		retry := until.UTC().Add(time.Second - 1).Truncate(time.Second)
-		st.FixHint = "Retry Google Flights after " + retry.Format(time.RFC3339)
-		if errors.Is(err, errGoogleRPC13) && client.GoogleCooldownUntil().IsZero() {
-			// A bare RPC status does not specify the reason or a retry
-			// interval. Keep the typed backoff while identifying its scope.
-			st.Error = "Google Flights returned RPC code 13. The local Flights cooldown lasts until " + retry.Format(time.RFC3339) + "."
+	st.RetryAt, st.RetryAfterSeconds, st.CooldownScope = client.GoogleRetryInfo("google_flights")
+	switch {
+	case st.RetryAt != "":
+		st.FixHintCode = googleCooldownCode
+		st.FixHint = "Retry Google Flights after " + st.RetryAt
+		st.Reason = st.EffectiveReason()
+		if errors.Is(err, errGoogleRPC13) && st.CooldownScope == "google_flights" {
+			st.Error = "Google Flights returned RPC code 13. The local Flights cooldown lasts until " + st.RetryAt + "."
 			st.Reason = models.ReasonRateLimited
 		}
+	case declined:
+		st.FixHintCode = googleDeclinedCode
+		st.FixHint = "Google Flights declined the request without a retry time. Check the itinerary or select another source."
 	}
 	return st
 }
@@ -99,6 +95,30 @@ func GoogleSearchAlternatives(statuses []models.ProviderStatus, opts SearchOptio
 // same way, and the provider reason reads rate_limited for a quota refusal or
 // cooldown rather than other or blocked (MIK-8036).
 
+// Live calendar and grid callers receive an error. CalendarSourceResult
+// also needs the original status, including the clock from the same client.
+type googleCalendarError struct {
+	cause  error
+	status models.ProviderStatus
+}
+
+func (e *googleCalendarError) Unwrap() error { return e.cause }
+
+func (e *googleCalendarError) Error() string {
+	if e.status.RetryAt != "" && !errors.Is(e.cause, batchexec.ErrRefused) {
+		return e.cause.Error() + ". " + e.status.FixHint
+	}
+	return e.cause.Error()
+}
+
+func googleFlightRetryError(client *batchexec.Client, err error) error {
+	st := googleFlightFailure(client, "google_flights", "google_flights", err)
+	if st.FixHintCode == "" {
+		return err
+	}
+	return &googleCalendarError{cause: err, status: st}
+}
+
 // googleRequestError describes a Google Flights request that was not answered:
 // skipped during a cooldown, or failed in transport. A cooldown skip keeps the
 // batchexec error in the chain, so its retry time reaches the user.
@@ -113,11 +133,6 @@ func googleRequestError(err error) error {
 // wrb.fr status row, a rate-limit error object, or a challenge page.
 func googleNonFlightError(body []byte) error {
 	if code, ok := batchexec.WrbStatus(body); ok && code > 0 {
-		// A search rejected with status 9 has no quota signal or deadline.
-		// Preserve the distinct upstream refusal instead of advising retries.
-		if code == 9 {
-			return fmt.Errorf("google flights (code %d): %w", code, batchexec.ErrDeclined)
-		}
 		return googleWrbError(code)
 	}
 	if batchexec.QuotaRefusal(200, body) {
@@ -130,8 +145,12 @@ func googleNonFlightError(body []byte) error {
 // status. Bare code 13 triggers a local backoff but does not establish that
 // Google signaled a quota violation. Preserve the typed retryable error.
 func googleWrbError(code int) error {
-	if code == 13 {
+	switch code {
+	case 13:
 		return errGoogleRPC13
+	case 8:
+		return fmt.Errorf("google flights quota refusal (RPC code 8, RESOURCE_EXHAUSTED): %w", models.ErrRateLimited)
+	default:
+		return fmt.Errorf("google flights (code %d): %w", code, batchexec.ErrDeclined)
 	}
-	return fmt.Errorf("google flights declined the request (code %d): %w", code, models.ErrRateLimited)
 }

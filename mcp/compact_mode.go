@@ -1,8 +1,11 @@
 package mcp
 
 import (
+	"fmt"
 	"maps"
 	"reflect"
+	"slices"
+	"strings"
 
 	"github.com/MikkoParkkola/trvl/internal/detailcache"
 )
@@ -15,6 +18,43 @@ func supportsCompact(name string) bool {
 		return true
 	}
 	return false
+}
+
+// Keep short summaries, including caveats about provisional prices and
+// monthly stays. Expanded pages invalidate the old counts and pinned picks.
+func compactContent(content []ContentBlock, body map[string]any, expanded bool) []ContentBlock {
+	var summary string
+	if !expanded {
+		for _, b := range content {
+			if b.Type == "text" && b.Annotations != nil && slices.Contains(b.Annotations.Audience, "user") && len(b.Text) <= 1600 {
+				summary = b.Text
+				break
+			}
+		}
+	}
+	if summary == "" {
+		summary = fmt.Sprintf("Showing %d compact results. Check prices, provider coverage and warnings in structuredContent.", argInt(body, "count", 0))
+	}
+	var limits []string
+	statuses, _ := body["provider_statuses"].([]any)
+	for _, raw := range statuses {
+		st, _ := raw.(map[string]any)
+		id, retry := argString(st, "id"), argString(st, "retry_at")
+		// Round trips prefix each provider with the leg or native strategy.
+		if _, provider, ok := strings.Cut(id, ":"); ok {
+			id = provider
+		}
+		if retry != "" && (id == "google_hotels" || id == "google_flights") {
+			message := id + " paused until " + retry
+			if !slices.Contains(limits, message) {
+				limits = append(limits, message)
+			}
+		}
+	}
+	if len(limits) > 0 {
+		summary += " " + strings.Join(limits, ". ") + "."
+	}
+	return pointerContentBlocks(summary + " Use get_details with detail_ids to open selected rows.")
 }
 
 // Keep fare units, itinerary legs, trip overrides, verification, warnings and
@@ -103,9 +143,12 @@ func compactSearchRow(row, params map[string]any) map[string]any {
 // until storePages subtracts that exact multiset and stores the remainder.
 func (c *searchCapture) expandCompact(body map[string]any) {
 	body["compact"] = true
-	for _, k := range []string{"suggestions", "destination", "hacks"} {
-		delete(body, k)
+	// Preserve alternative requests when no results were found.
+	if argInt(body, "count", 0) > 0 {
+		delete(body, "suggestions")
 	}
+	delete(body, "destination")
+	delete(body, "hacks")
 	for _, list := range c.lists {
 		switch list.section {
 		case "hotels", "flights", "offers":

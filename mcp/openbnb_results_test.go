@@ -83,7 +83,7 @@ func TestOpenBNBAlternativeDatesKeepOwnDetailParams(t *testing.T) {
 		}
 		stubDateAlternatives(t, exact, 1)
 		for _, tool := range []string{"search_hotels", "search_accommodations", "search_hotels_with_details"} {
-			args := map[string]any{"location": "Berlin", "check_in": "2027-02-01", "check_out": "2027-02-23", "sources": []string{"openbnb", "wunderflats"}, "discover_partial_stays": true, "infants": 1, "pets": 2}
+			args := map[string]any{"location": "Berlin", "check_in": "2027-02-01", "check_out": "2027-02-23", "sources": []string{"openbnb", "wunderflats"}, "discover_partial_stays": true, "infants": 1, "pets": 2, "compact": false}
 			got := callGroundTool(t, tool, args)
 			if got.isError {
 				t.Fatalf("%s failed: %s", tool, got.errText)

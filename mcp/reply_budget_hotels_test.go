@@ -13,7 +13,8 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/models"
 )
 
-var budgetHotelArgs = map[string]any{"location": "Vienna", "check_in": "2027-03-10", "check_out": "2027-03-11"}
+// These contracts cover full rows, including links and the optional JSON copy.
+var budgetHotelArgs = map[string]any{"compact": false, "location": "Vienna", "check_in": "2027-03-10", "check_out": "2027-03-11"}
 
 // budgetHotel is a hotel row padded to roughly pad bytes, priced in EUR with
 // a comparable price so the currency-aware lead-in selection applies.

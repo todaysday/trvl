@@ -42,7 +42,7 @@ func TestSearchPriceGrid_QuotaBodyReadsAsRateLimited(t *testing.T) {
 			if !errors.Is(err, models.ErrRateLimited) {
 				t.Fatalf("err = %v, want models.ErrRateLimited", err)
 			}
-			if grid == nil || strings.Contains(grid.Error, "narrower") || strings.Contains(err.Error(), "narrower") {
+			if grid == nil || !strings.Contains(grid.Error, "Retry Google Flights after ") || strings.Contains(grid.Error, "narrower") || strings.Contains(err.Error(), "narrower") {
 				t.Fatalf("refusal suggests a narrower date range: grid=%+v err=%v", grid, err)
 			}
 		})

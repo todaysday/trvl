@@ -197,7 +197,8 @@ func sortedKeys(m map[string]any) []string {
 	return keys
 }
 
-var groundContractArgs = map[string]any{"from": "Prague", "to": "Vienna", "date": "2027-03-12"}
+// These contracts cover full rows, including links and the optional JSON copy.
+var groundContractArgs = map[string]any{"compact": false, "from": "Prague", "to": "Vienna", "date": "2027-03-12"}
 
 func withArgs(extra map[string]any) map[string]any {
 	out := map[string]any{}

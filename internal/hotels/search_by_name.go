@@ -346,12 +346,17 @@ func SearchHotelByName(ctx context.Context, query string, checkIn, checkOut, cur
 		}
 		// Google refused before answering for this hotel, so the missing
 		// place ID says nothing about Google's index: report the refusal,
-		// not a match the rooms lookup cannot use (#813). Only a 429 or quota
-		// refusal armed a cooldown; a 403 or 503 gets no cooldown claim.
+		// not a match the rooms lookup cannot use (#813). Distinguish a
+		// temporary outage from a block or quota refusal.
 		if gErr := google.Err(); gErr != nil {
 			what, retry := "blocked the request", "retry later"
 			if googleCooldown(gErr) {
 				what, retry = "refused requests", "retry once Google's cooldown ends"
+			} else if models.ClassifyProviderReason(gErr.Error()) == models.ReasonUnavailable {
+				what = "was temporarily unavailable"
+				if at, _, _ := DefaultClient().GoogleRetryInfo("google_hotels"); at != "" {
+					retry = "retry after " + at
+				}
 			}
 			return nil, fmt.Errorf("found %q, but Google Hotels %s, so its Google place ID is unknown; %s: %w", match.Name, what, retry, gErr)
 		}

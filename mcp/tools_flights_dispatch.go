@@ -199,7 +199,7 @@ func handleSearchDates(ctx context.Context, args map[string]any, elicit ElicitFu
 		}
 	}
 	if best != nil {
-		summary += fmt.Sprintf(" Cheapest: %s %.0f on %s.", best.Currency, best.Price, best.Date)
+		summary += fmt.Sprintf(" Cheapest: %s %s on %s.", best.Currency, summaryAmount(best.Price, best.Currency), best.Date)
 	}
 
 	content, err := buildAnnotatedContentBlocks(summary, result)

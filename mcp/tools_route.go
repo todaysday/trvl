@@ -63,7 +63,8 @@ func routeItinerariesOutputSchema() interface{} {
 		"type": "object",
 		"properties": map[string]interface{}{
 			"legs":              schemaArray(map[string]interface{}{"type": "object"}),
-			"total_price":       schemaNum(),
+			"total_price":       schemaFare(),
+			"price_provenance":  schemaStringDesc("Unavailable for missing fares or incompatible currencies."),
 			"currency":          schemaString(),
 			"total_duration":    schemaInt(),
 			"transfers":         schemaInt(),
@@ -156,15 +157,19 @@ func buildRouteSummary(result *models.RouteSearchResult) string {
 			}
 		}
 
-		_, _ = fmt.Fprintf(&sb, "Option %d: %s %.0f · %dh%02dm · %s\n",
-			i+1, it.Currency, it.TotalPrice,
+		fare := "price unavailable"
+		if it.PriceProvenance != models.PriceUnavailable {
+			fare = strings.TrimSpace(it.Currency + " " + summaryAmount(it.TotalPrice, it.Currency))
+		}
+		_, _ = fmt.Fprintf(&sb, "Option %d: %s · %dh%02dm · %s\n",
+			i+1, fare,
 			it.TotalDuration/60, it.TotalDuration%60,
 			transferStr)
 
 		for _, leg := range it.Legs {
 			price := "-"
 			if leg.Price > 0 {
-				price = fmt.Sprintf("%s %.0f", leg.Currency, leg.Price)
+				price = fmt.Sprintf("%s %s", leg.Currency, summaryAmount(leg.Price, leg.Currency))
 			}
 			_, _ = fmt.Fprintf(&sb, "  %s %s → %s (%s) %s\n",
 				leg.Mode, leg.From, leg.To, leg.Provider, price)

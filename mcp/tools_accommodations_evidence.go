@@ -755,11 +755,11 @@ func accommodationPriceDisplay(offer models.AccommodationOffer) string {
 	cur := offer.Currency
 	switch {
 	case offer.NightlyPrice > 0 && offer.TotalPrice > 0 && offer.NightlyPrice != offer.TotalPrice:
-		return fmt.Sprintf("%s %.0f/night (%s %.0f total)", cur, offer.NightlyPrice, cur, offer.TotalPrice)
+		return fmt.Sprintf("%s %s/night (%s %s total)", cur, summaryAmount(offer.NightlyPrice, cur), cur, summaryAmount(offer.TotalPrice, cur))
 	case offer.NightlyPrice > 0:
-		return fmt.Sprintf("%s %.0f/night", cur, offer.NightlyPrice)
+		return fmt.Sprintf("%s %s/night", cur, summaryAmount(offer.NightlyPrice, cur))
 	case offer.TotalPrice > 0:
-		return fmt.Sprintf("%s %.0f total", cur, offer.TotalPrice)
+		return fmt.Sprintf("%s %s total", cur, summaryAmount(offer.TotalPrice, cur))
 	default:
 		return ""
 	}

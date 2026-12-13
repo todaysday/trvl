@@ -37,8 +37,8 @@ func quotaAt(code int) http.HandlerFunc {
 
 // TestGoogleRefusals_RealPaths drives each Google call site with every
 // refusal the client can hand it and checks the refusal class and whether the
-// cooldown marker is set. Only a 429, a 200 quota body or a cooldown skip arms
-// the cooldown; a 403 or 503 is a refusal without one (#826 design C1-C5).
+// quota marker is set. A first 503 has an outage reason and a local
+// deadline. It must not be mistaken for a 429 or a cooldown skip.
 func TestGoogleRefusals_RealPaths(t *testing.T) {
 	if !batchexec.QuotaRefusal(http.StatusOK, []byte(googleQuotaBody)) {
 		t.Fatal("precondition: batchexec no longer reads the status-13 body as a quota refusal")
@@ -54,10 +54,8 @@ func TestGoogleRefusals_RealPaths(t *testing.T) {
 		{"cooldown skip", noSacherPage, true, true},
 		{"403", answer(http.StatusForbidden), false, false},
 		{"503", answer(http.StatusServiceUnavailable), false, false},
-		// batchexec arms the cooldown only for a 429 or a 200 quota body, so
-		// a quota body on any other status must not be probed for a retry
-		// time: the probe would reach Google (grok, review on 738ac158).
-		// strictGoogle fails the test if it does.
+		// RPC 13 on a non-200 reply must not mask an HTTP block or
+		// outage. No site may probe for a deadline with another call.
 		{"403 quota body", quotaAt(http.StatusForbidden), false, false},
 		{"503 quota body", quotaAt(http.StatusServiceUnavailable), false, false},
 	}

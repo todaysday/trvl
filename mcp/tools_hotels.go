@@ -501,7 +501,7 @@ func handleHotelPrices(ctx context.Context, args map[string]any, elicit ElicitFu
 	summary := fmt.Sprintf("Found %d booking providers for hotel %s (%s to %s).",
 		len(result.Providers), hotelID, checkIn, checkOut)
 	if cheapest := pricefeed.CheapestProvider(result.Providers); cheapest.Price > 0 {
-		summary += fmt.Sprintf(" Cheapest: %s %.0f via %s.", cheapest.Currency, cheapest.Price, cheapest.Provider)
+		summary += fmt.Sprintf(" Cheapest: %s %s via %s.", cheapest.Currency, summaryAmount(cheapest.Price, cheapest.Currency), cheapest.Provider)
 	}
 
 	content, err := buildAnnotatedContentBlocks(summary, enriched)
@@ -587,10 +587,10 @@ func hotelSummaryText(result *models.HotelSearchResult, location string) string 
 
 	if hasCheapest {
 		nightly, total := cheapest.StayPrices(0)
-		summary += fmt.Sprintf(" Lowest lead-in: %s%.0f/night (%s).",
-			cheapest.Currency, nightly, cheapest.Name)
+		summary += fmt.Sprintf(" Lowest lead-in: %s%s/night (%s).",
+			cheapest.Currency, summaryAmount(nightly, cheapest.Currency), cheapest.Name)
 		if total > 0 {
-			summary += fmt.Sprintf(" Stay total: %s%.2f.", cheapest.Currency, total)
+			summary += fmt.Sprintf(" Stay total: %s%s.", cheapest.Currency, fixedSummaryAmount(total, cheapest.Currency))
 		}
 	}
 
@@ -878,7 +878,7 @@ func handleHotelRooms(ctx context.Context, args map[string]any, elicit ElicitFun
 		// Comparison may use exchange rates, but show the original quote
 		// currency supplied by the seller even when USD was requested.
 		if p := roomNightlyIn(kept, kept.Currency, nights); kept.Currency != "" && !math.IsInf(p, 1) {
-			keptLine = fmt.Sprintf(" Cheapest: %s %.0f/night (%s).", kept.Currency, p, kept.Name)
+			keptLine = fmt.Sprintf(" Cheapest: %s %s/night (%s).", kept.Currency, summaryAmount(p, kept.Currency), kept.Name)
 		}
 	}
 	roomsAt := func(rows []int) []hotels.RoomType {

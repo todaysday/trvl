@@ -264,6 +264,11 @@ type ProviderStatus struct {
 	// empty it is derived from Error at serialization, so no provider has to
 	// set it; see EffectiveReason.
 	Reason string `json:"reason,omitempty"`
+	// RetryAt is UTC and authoritative if the response is replayed. The
+	// relative delay is rounded up at the time the status is assembled.
+	RetryAt           string `json:"retry_at,omitempty"`
+	RetryAfterSeconds int    `json:"retry_after_seconds,omitempty"`
+	CooldownScope     string `json:"cooldown_scope,omitempty"`
 }
 
 // HotelSearchMetadata travels with the provider even when there were no

@@ -216,20 +216,8 @@ func accommodationSearchOutputSchema() interface{} {
 					"detail_errors":             hotelDetailErrorsSchema(),
 				},
 			}),
-			"provider_statuses": schemaArrayDesc("Per-provider discovery outcome.", map[string]interface{}{
-				"type": "object",
-				"properties": map[string]interface{}{
-					"id":            schemaString(),
-					"name":          schemaString(),
-					"status":        schemaString(),
-					"results":       schemaInt(),
-					"error":         schemaString(),
-					"fix_hint":      schemaString(),
-					"fix_hint_code": schemaString(),
-					"reason":        schemaStringDesc("Why a provider gave no answer: blocked, rate_limited, unavailable, dns, network, timeout or other; city_not_served on a skipped provider that does not serve the city."),
-				},
-			}),
-			"completeness": schemaObject(),
+			"provider_statuses": schemaArrayDesc("Per-provider discovery outcome.", searchProviderStatusSchema()),
+			"completeness":      schemaObject(),
 			"suggestions": schemaArray(map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{

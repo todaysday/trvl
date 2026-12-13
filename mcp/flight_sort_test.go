@@ -11,7 +11,7 @@ func TestFlightFirstResultAndReplyBudgetRespectExplicitSort(t *testing.T) {
 	}
 	stubFlightSearch(t, rows)
 	for _, first := range []bool{true, false} {
-		args := map[string]any{"origin": "HEL", "destination": "VIE", "departure_date": "2027-03-10", "sort_by": "duration", "first_result": first}
+		args := map[string]any{"origin": "HEL", "destination": "VIE", "departure_date": "2027-03-10", "sort_by": "duration", "first_result": first, "compact": false}
 		got := callGroundTool(t, "search_flights", args)
 		if got.isError {
 			t.Fatalf("error: %s", got.errText)

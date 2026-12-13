@@ -205,8 +205,7 @@ func fetchHotelPageFull(ctx context.Context, client *batchexec.Client, location 
 		case err2 == nil && batchexec.QuotaRefusal(status2, body2):
 			return parseResult{}, googleCooldownErr(ctx, client, "google hotel search consent retry", status2)
 		case err2 == nil && (status2 == http.StatusForbidden || status2 == http.StatusServiceUnavailable):
-			// A block or an outage on the retry is a refusal that arms no
-			// cooldown, not a cookie-wall failure.
+			// Preserve the block or outage reason on the retry.
 			return parseResult{}, fmt.Errorf("google hotel search consent retry returned HTTP %d: %w", status2, models.ErrRateLimited)
 		}
 		if err2 == nil && status2 == 200 && len(body2) >= 1000 && !isGoogleConsentPage(body2) {

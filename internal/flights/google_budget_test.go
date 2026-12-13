@@ -19,11 +19,11 @@ func TestGoogleFlightsBudgetAppliesToRetriesAndLegs(t *testing.T) {
 	var hits atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
-		w.WriteHeader(http.StatusServiceUnavailable)
+		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer server.Close()
 	client := batchexec.NewTestClient(server.URL)
-	// A 503 normally backs off for at least 750 ms. A single provider
+	// A 500 normally backs off for at least 750 ms. A single provider
 	// deadline must stop that wait and carry through both component legs.
 	ctx := context.WithValue(t.Context(), googleFlightDeadlineKey{}, time.Now().Add(300*time.Millisecond))
 	opts := SearchOptions{Sources: []string{"google_flights"}, Adults: 2, Currency: "USD", NoHacks: true, ReturnDate: "2027-02-25"}
@@ -54,7 +54,7 @@ func TestGoogleFlightsBudgetRespectsEarlierDeadline(t *testing.T) {
 	var hits atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
-		w.WriteHeader(http.StatusServiceUnavailable)
+		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer server.Close()
 	client := batchexec.NewTestClient(server.URL)
@@ -71,7 +71,7 @@ func TestGoogleBudgetKeepsPricewin(t *testing.T) {
 	var hits atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
-		w.WriteHeader(http.StatusServiceUnavailable)
+		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer server.Close()
 	date := time.Now().UTC().AddDate(0, 0, 40).Format(time.DateOnly)

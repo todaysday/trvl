@@ -357,12 +357,16 @@ func TestGoogleHybridSupplementRefusalPreservesPrimary(t *testing.T) {
 		!errors.Is(googleListRefusal(ctx), models.ErrRateLimited) || res.Hotels[0].TotalPrice != 0 {
 		t.Fatalf("lost original quote or rate limit, got %+v, err=%v, call=%+v", res, err, call)
 	}
-	if row := googleRowOf(t, res.ProviderStatuses); row.Status != models.StatusRateLimited || row.Results != 1 {
+	row := googleRowOf(t, res.ProviderStatuses)
+	if row.Status != models.StatusRateLimited || row.Results != 1 || row.CooldownScope != "google_shared" || row.RetryAt == "" {
 		t.Fatalf("lost refusal status %+v", row)
 	}
 	cached, call, err := searchHotelsCall(ctx, client, "Test", discoveryOptions())
 	if err != nil || len(cached.Hotels) != 1 || call.answered() || calls.Load() != 2 {
 		t.Fatalf("repeated requests after refusal: %+v %v calls=%d", cached, err, calls.Load())
+	}
+	if hit := googleRowOf(t, cached.ProviderStatuses); hit.RetryAt != row.RetryAt || hit.Results != 1 || hit.FixHintCode != "GOOGLE_COOLDOWN" {
+		t.Fatalf("missing refusal from cached partial answer %+v", hit)
 	}
 }
 

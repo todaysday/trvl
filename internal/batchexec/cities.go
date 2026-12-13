@@ -64,11 +64,21 @@ func ResolveCityCode(ctx context.Context, client *Client, query string) (string,
 		return "", ErrBlocked
 	}
 	// A refusal is not a cue to look the city up again, or to scan each day.
-	if code, ok := WrbStatus(body); ok && code > 0 {
-		return "", fmt.Errorf("city resolution declined (code %d): %w", code, ErrDeclined)
+	if status == 429 || status == 503 || status >= 500 && !client.GoogleFlightsCooldownUntil().IsZero() {
+		return "", fmt.Errorf("city resolution HTTP %d: %w", status, ErrDeclined)
 	}
-	if status == 429 || QuotaRefusal(status, body) {
-		return "", fmt.Errorf("city resolution: %w", ErrDeclined)
+	if code, ok := WrbStatus(body); ok {
+		switch code {
+		case 8:
+			return "", fmt.Errorf("city resolution quota refusal (code 8): %w", ErrDeclined)
+		case 13:
+			return "", fmt.Errorf("city resolution cooldown (code 13): %w", ErrDeclined)
+		default:
+			return "", fmt.Errorf("city resolution declined (code %d): %w", code, ErrDeclined)
+		}
+	}
+	if QuotaRefusal(status, body) {
+		return "", fmt.Errorf("city resolution quota refusal: %w", ErrDeclined)
 	}
 	if status != 200 {
 		return "", fmt.Errorf("city resolution: unexpected status %d", status)

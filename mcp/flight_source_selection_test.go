@@ -32,7 +32,7 @@ func TestGoogleQuotaMCPAlternativeIsOptionalAndPreservesTrip(t *testing.T) {
 	}
 	server := NewServer()
 	args := map[string]any{"origin": "MNL", "destination": "CEB", "departure_date": date, "provider": "google",
-		"adults": 2, "max_stops": "nonstop", "sort_by": "cheapest", "depart_after": "06:00"}
+		"adults": 2, "max_stops": "nonstop", "sort_by": "cheapest", "depart_after": "06:00", "compact": false}
 	_, resp, failed := callTool(t, server, "search_flights", args)
 	choices, _ := resp["suggestions"].([]any)
 	if failed || calls != 1 || resp["success"] != false || len(choices) != 1 {
@@ -43,7 +43,7 @@ func TestGoogleQuotaMCPAlternativeIsOptionalAndPreservesTrip(t *testing.T) {
 	ids := p["sources"].([]any)
 	if choice["action"] != "search_flights" || len(ids) != 2 || ids[0] != "kiwi" || ids[1] != "pricewin" ||
 		p["origin"] != "MNL" || p["destination"] != "CEB" || p["departure_date"] != date || p["adults"] != float64(2) ||
-		p["sort_by"] != "cheapest" || p["max_stops"] != "nonstop" || p["depart_after"] != "06:00" || p["provider"] != nil || p["currency"] != nil {
+		p["compact"] != false || p["sort_by"] != "cheapest" || p["max_stops"] != "nonstop" || p["depart_after"] != "06:00" || p["provider"] != nil || p["currency"] != nil {
 		t.Fatalf("invalid alternate query: %+v", choice)
 	}
 	args["checked_bags"] = 1

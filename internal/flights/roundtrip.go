@@ -130,6 +130,9 @@ func searchRoundTripAndLegs(ctx context.Context, client *batchexec.Client, origi
 		googleRT, googleStatuses = searchGoogleNativeRoundTrip(ctx, client, origin, destination, date, returnDate, opts, nativeRoundTripCurrency(opts, nil, nil))
 	}
 	statuses = append(statuses, googleStatuses...)
+	// A request-specific refusal has no timed transport gate. Do not
+	// repeat the declined search as two Google one-ways.
+	legOpts.declinedGoogle = len(googleStatuses) > 0 && googleStatuses[0].FixHintCode == googleDeclinedCode
 
 	var outbound, inbound *models.FlightSearchResult
 	var outErr, inErr error

@@ -14,15 +14,16 @@ func flightSearchOutputSchema() interface{} {
 			"flights": schemaArray(map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
-					"price":         schemaNum(),
-					"currency":      schemaString(),
-					"duration":      schemaInt(),
-					"stops":         schemaInt(),
-					"provider":      schemaString(),
-					"booking_url":   schemaString(),
-					"all_in_cost":   schemaNumDesc("Total cost including baggage fees adjusted for FF status"),
-					"bag_breakdown": schemaStringDesc("Baggage cost explanation, e.g. '+€35 checked bag' or 'bags included'"),
-					"self_connect":  schemaBool(),
+					"price":            schemaFare(),
+					"price_provenance": schemaStringDesc("Unavailable when no fare was quoted."),
+					"currency":         schemaString(),
+					"duration":         schemaInt(),
+					"stops":            schemaInt(),
+					"provider":         schemaString(),
+					"booking_url":      schemaString(),
+					"all_in_cost":      schemaNumDesc("Total cost including baggage fees adjusted for FF status"),
+					"bag_breakdown":    schemaStringDesc("Baggage cost explanation, e.g. '+€35 checked bag' or 'bags included'"),
+					"self_connect":     schemaBool(),
 					"miles_earned": schemaArrayDesc("Estimated miles/points earned per FF programme", map[string]interface{}{
 						"type": "object",
 						"properties": map[string]interface{}{
@@ -79,7 +80,7 @@ func flightSearchOutputSchema() interface{} {
 					"steps":       schemaStringArray(),
 				},
 			}),
-			"provider_statuses": schemaArrayDesc("Per-provider outcome (Google Flights / Kiwi / Skiplagged / configured providers). Status: 'ok'|'error'|'skipped'|'circuit_broken'. Surfaces why a provider was skipped or which ones failed so callers can recover.", flightProviderStatusSchema()),
+			"provider_statuses": schemaArrayDesc("Per-provider outcome (Google Flights / Kiwi / Skiplagged / configured providers). Status: 'ok'|'error'|'skipped'|'circuit_broken'. Surfaces why a provider was skipped or which ones failed so callers can recover.", searchProviderStatusSchema()),
 			"price_position": map[string]interface{}{
 				"type":        "object",
 				"description": "Where today's cheapest fare sits in this route's own price history (MIK-6229). Only assert a verdict when confident=true; otherwise tell the user there is not enough history yet.",
@@ -127,7 +128,7 @@ func dateSearchOutputSchema() interface{} {
 				"observed_source": schemaString(), "observed_at": schemaString(), "retrieved_at": schemaString(),
 				"cabin": schemaString(), "price_basis": schemaString(), "data_kind": schemaString(),
 			}}),
-			"provider_statuses": schemaArray(flightProviderStatusSchema()),
+			"provider_statuses": schemaArray(searchProviderStatusSchema()),
 			"completeness":      schemaObject(), "data_kinds": schemaObject(), "notice": schemaString(),
 			"dates": schemaArray(map[string]interface{}{
 				"type": "object",
@@ -145,20 +146,22 @@ func dateSearchOutputSchema() interface{} {
 	}
 }
 
-// flightProviderStatusSchema describes one models.ProviderStatus entry of a
-// flight search; shared by search_flights and the find tools.
-func flightProviderStatusSchema() map[string]interface{} {
+// searchProviderStatusSchema describes each hotel and flight provider independently.
+func searchProviderStatusSchema() map[string]interface{} {
 	return map[string]interface{}{
 		"type": "object",
 		"properties": map[string]interface{}{
-			"id":            schemaString(),
-			"name":          schemaString(),
-			"status":        schemaString(),
-			"results":       schemaInt(),
-			"error":         schemaString(),
-			"fix_hint":      schemaString(),
-			"fix_hint_code": schemaString(),
-			"reason":        schemaString(),
+			"id":                  schemaString(),
+			"name":                schemaString(),
+			"status":              schemaString(),
+			"results":             schemaInt(),
+			"error":               schemaString(),
+			"fix_hint":            schemaString(),
+			"fix_hint_code":       schemaString(),
+			"reason":              schemaStringDesc("Why a provider returned no or partial data, including blocked, rate_limited, unavailable or timeout."),
+			"retry_after_seconds": schemaIntDesc("Seconds to wait from this response before retrying the affected Google service."),
+			"retry_at":            schemaStringDesc("Earliest retry time in UTC (RFC3339)."),
+			"cooldown_scope":      schemaStringDesc("google_hotels or google_flights for a single service, google_shared for both."),
 		},
 	}
 }

@@ -71,12 +71,12 @@ func withSearchMetadata(tool ToolDef) ToolDef {
 	tool.Description += " Open one result with get_details(detail_id). If the ID expires, use that row's source_refs and its detail_params when present; otherwise use the response's detail_params."
 	props["detail_params"] = schemaObject()
 	if supportsCompact(tool.Name) {
-		tool.InputSchema.Properties["compact"] = Property{Type: "boolean", Description: "Short comparison rows with detail_id. Omits links, photos and extra seller data. Use get_details with detail_ids for shortlisted rows. Saved pages inherit compact mode. Default false."}
+		tool.InputSchema.Properties["compact"] = Property{Type: "boolean", Default: true, Description: "Defaults to true for short comparison rows with detail_id. Set false to include available links, source_refs and extra seller fields. Saved pages inherit this choice."}
 		props["compact"] = schemaBool()
 		props["budget_omitted"] = budgetOmittedSchema()
 		props["next_page_token"] = schemaStringDesc("Saved rows omitted from this response. Use travel with intent search_page and params {page_token: next_page_token}. Each page expires after 10 minutes of inactivity or eviction. Prices are not refreshed.")
 		props["page_unavailable"] = schemaBoolDesc("Unable to store all omitted results. Narrow the query to see more.")
-		tool.Description += " Read remaining saved results via travel(intent=search_page, params={page_token: next_page_token}) before requesting new provider pages."
+		tool.Description += " Compact rows are the default. Set compact=false for full rows. Read remaining saved results via travel(intent=search_page, params={page_token: next_page_token}) before requesting new provider pages."
 	}
 	props["detail_metadata_partial"] = schemaBoolDesc("Some optional links or seller names did not fit. Narrow the search for a smaller response.")
 	if cat == sources.Hotels && tool.Name != "search_hotel_by_name" {
@@ -231,8 +231,9 @@ func (c *searchCapture) annotate(content []ContentBlock, structured any) ([]Cont
 	}
 	if c.compact {
 		mirror = -1
-		out = pointerContentBlocks("Compact results. Check provider coverage, prices and warnings in structuredContent. Open selected rows with get_details(detail_ids). Follow next_page_token for more saved rows.")
+		before := argInt(body, "count", 0)
 		c.expandCompact(body)
+		out = compactContent(content, body, before != argInt(body, "count", 0))
 	}
 	if token, ok := c.storePages(body, params, now); !ok {
 		body["page_unavailable"] = true

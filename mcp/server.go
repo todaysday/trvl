@@ -585,6 +585,9 @@ func (s *Server) handleToolsCallContext(parent context.Context, req *Request) *R
 		// into an error rather than leaving unsanitized.
 		structured, err = sanitizeStructured(structured)
 		content = sanitizeContent(content)
+		if err == nil {
+			presentQuoteOutput(structured, content)
+		}
 	}
 	if err != nil {
 		return &Response{

@@ -51,14 +51,14 @@ func flightSummary(result *models.FlightSearchResult, origin, dest string) strin
 		if cheapest.HasStalePrice() {
 			label = "Lowest seen (price may have changed)"
 		}
-		summary += fmt.Sprintf(" %s: %s%.0f (%s, %s).",
-			label, cheapest.Currency, cheapest.Price, airline, stopStr)
+		summary += fmt.Sprintf(" %s: %s%s (%s, %s).",
+			label, cheapest.Currency, summaryAmount(cheapest.Price, cheapest.Currency), airline, stopStr)
 	}
 
 	// Check for nonstop options.
 	if nonstopAt >= 0 {
 		cheapestNonstop := &result.Flights[nonstopAt]
-		summary += fmt.Sprintf(" Nonstop options from %s%.0f.", cheapestNonstop.Currency, cheapestNonstop.Price)
+		summary += fmt.Sprintf(" Nonstop options from %s%s.", cheapestNonstop.Currency, summaryAmount(cheapestNonstop.Price, cheapestNonstop.Currency))
 	}
 
 	selfConnectCount := 0
@@ -103,6 +103,9 @@ func flightAlternativeSuggestion(args map[string]any, origin, dest string, choic
 		if value, ok := args[key]; ok && key != "provider" {
 			params[key] = value
 		}
+	}
+	if compact, ok := args["compact"].(bool); ok {
+		params["compact"] = compact
 	}
 	params["origin"], params["destination"], params["sources"] = origin, dest, choices
 	return Suggestion{

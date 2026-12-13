@@ -18,6 +18,12 @@ type detailCapabilities struct {
 
 func sourceDetailCapabilities(category sources.Category, id string) detailCapabilities {
 	c := detailCapabilities{Lookup: "snapshot_only"}
+	if category == sources.Flights && id == "pricewin" {
+		c.Lookup = "fare_recheck"
+		c.Data = []string{"seller_fare"}
+		c.Limitations = []string{"Requires force_refresh=true and a saved one-way offer with the original segments, seller, cabin and passenger count. Use pricewin_seller to select an original seller. The seller may change prices before checkout."}
+		return c
+	}
 	if category == sources.Ground {
 		switch id {
 		case "12go":
@@ -51,8 +57,8 @@ func sourceDetailCapabilities(category sources.Category, id string) detailCapabi
 		c.Data = []string{"amenities", "dated_quote", "photos", "property", "reviews"}
 		c.Limitations = []string{"Children are sent as a count. Reviews are paginated; use hotel_reviews for further pages."}
 	case "pricewin":
-		c.Data = []string{"cancellation_policy", "link_comparison", "property", "room_offers"}
-		c.Limitations = []string{"Available operations depend on the original Booking or OpenTravel reference; cancellation terms require a rate_plan_id."}
+		c.Data = []string{"cancellation_policy", "link_comparison", "property", "room_offers", "seller_quotes"}
+		c.Limitations = []string{"Seller rechecks require the original stay and seller. Use pricewin_seller with detail_id to select one seller. Room and rate-plan equivalence may remain unverified. Booking and OpenTravel support different lookups. Cancellation terms require a rate_plan_id."}
 	case "hotelscombined":
 		c.Data = []string{"dated_search_offers", "photos", "property"}
 		c.Limitations = []string{"Dated search offers can be reused from the cache; room terms still need verification."}

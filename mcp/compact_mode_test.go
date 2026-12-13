@@ -19,9 +19,11 @@ func TestCompactModeRankAndSavedPages(t *testing.T) {
 	stubHotelSearch(t, rows)
 	normal := replyBody(t, callGroundTool(t, "search_hotels", mergeArgs(budgetHotelArgs, map[string]any{"compact": false})))
 	if normal["compact"] != nil {
-		t.Fatal("default changed")
+		t.Fatal("explicit compact=false must return full rows")
 	}
-	first := callGroundTool(t, "search_hotels", mergeArgs(budgetHotelArgs, map[string]any{"compact": true}))
+	args := mergeArgs(budgetHotelArgs, nil)
+	delete(args, "compact")
+	first := callGroundTool(t, "search_hotels", args)
 	assertUnderPromise(t, first)
 	body := replyBody(t, first)
 	n := argInt(body, "count", 0)

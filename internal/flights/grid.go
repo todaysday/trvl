@@ -51,16 +51,6 @@ func (o *GridOptions) defaults() {
 	}
 }
 
-// priceGridRefusal names a Google quota refusal, which can arrive as an HTTP
-// 200 body, before the grid parser sees it: read as a parse error or an empty
-// grid, it would send the user to narrow dates when only waiting helps (#821).
-func priceGridRefusal(status int, body []byte) error {
-	if batchexec.QuotaRefusal(status, body) {
-		return fmt.Errorf("google flights price grid refused (HTTP %d): %w", status, models.ErrRateLimited)
-	}
-	return nil
-}
-
 // SearchPriceGrid searches for a 2D price matrix of departure x return dates
 // using Google's GetCalendarGrid endpoint.
 //
@@ -80,6 +70,7 @@ func searchPriceGridWithClient(ctx context.Context, client *batchexec.Client, or
 	// Resolve IATA codes to Google city codes.
 	srcCode, err := batchexec.ResolveCityCode(ctx, client, origin)
 	if err != nil {
+		err = googleFlightRetryError(client, err)
 		return &models.PriceGrid{
 			Error: fmt.Sprintf("could not resolve origin %q to city code: %v", origin, err),
 		}, err
@@ -87,6 +78,7 @@ func searchPriceGridWithClient(ctx context.Context, client *batchexec.Client, or
 
 	dstCode, err := batchexec.ResolveCityCode(ctx, client, dest)
 	if err != nil {
+		err = googleFlightRetryError(client, err)
 		return &models.PriceGrid{
 			Error: fmt.Sprintf("could not resolve destination %q to city code: %v", dest, err),
 		}, err
@@ -101,17 +93,15 @@ func searchPriceGridWithClient(ctx context.Context, client *batchexec.Client, or
 		}, err
 	}
 
-	if status == 403 {
-		return &models.PriceGrid{Error: "blocked by Google (403)"}, batchexec.ErrBlocked
-	}
-	if err := priceGridRefusal(status, body); err != nil {
+	// Handle the same Google refusals as the graph before parsing the grid.
+	if err := refuseCalendarFallback(status, body); err != nil {
+		err = googleFlightRetryError(client, err)
 		return &models.PriceGrid{Error: err.Error()}, err
 	}
 
 	if status != 200 {
-		return &models.PriceGrid{
-			Error: fmt.Sprintf("unexpected status %d", status),
-		}, fmt.Errorf("unexpected status %d", status)
+		err := googleFlightRetryError(client, fmt.Errorf("unexpected status %d", status))
+		return &models.PriceGrid{Error: err.Error()}, err
 	}
 
 	cells, err := parsePriceGridResponse(body)

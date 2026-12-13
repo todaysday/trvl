@@ -45,7 +45,7 @@ func staySuggestions(ctx context.Context, tool string, args map[string]any, r *m
 		compatible := true
 		for key := range args {
 			switch key {
-			case "sources", "currency", "guests", "adults", "check_in", "check_out", "location", "sort", "sort_order", "max_candidates", "max_offers", "include_candidates", "include_unmatched", "max_pages":
+			case "sources", "currency", "compact", "guests", "adults", "check_in", "check_out", "location", "sort", "sort_order", "max_candidates", "max_offers", "include_candidates", "include_unmatched", "max_pages":
 				continue
 			case "rooms":
 				if opts.Rooms <= 1 {

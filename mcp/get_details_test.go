@@ -117,7 +117,7 @@ func TestGetDetailsSearchRoundTrip(t *testing.T) {
 		return map[string]any{"description": "Grand"}, nil
 	}
 	args := map[string]any{
-		"location": "Cebu", "check_in": in, "check_out": out, "guests": 4, "children_ages": []int{6}, "rooms": 2, "sources": []string{ref.Source},
+		"compact": false, "location": "Cebu", "check_in": in, "check_out": out, "guests": 4, "children_ages": []int{6}, "rooms": 2, "sources": []string{ref.Source},
 	}
 	text, search, failed := callTool(t, NewServer(), "search_hotels", args)
 	rows, _ := search["hotels"].([]any)
@@ -280,7 +280,7 @@ func TestGetDetailsMergedGallery(t *testing.T) {
 		return &models.HotelSearchResult{Success: true, Count: 1, Hotels: []models.HotelResult{row}}, nil
 	}
 	text, search, failed := callTool(t, NewServer(), "search_hotels", map[string]any{
-		"location": "Cebu", "check_in": in, "check_out": out, "guests": 2, "rooms": 1,
+		"compact": false, "location": "Cebu", "check_in": in, "check_out": out, "guests": 2, "rooms": 1,
 	})
 	rows, _ := search["hotels"].([]any)
 	if failed || len(rows) != 1 {

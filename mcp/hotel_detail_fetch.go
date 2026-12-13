@@ -81,7 +81,7 @@ func hotelDetailSupported(ref models.SourceRef) bool {
 		case "opentravel", "OpenTravel":
 			return hasID
 		case "booking", "Booking.com":
-			return bookingPropertyURL(ref.URL)
+			return bookingPropertyURL(ref.URL) || !hasID && travelmcp.PriceWinSellerLink(ref.URL)
 		}
 	case "hotelscombined":
 		u, err := url.Parse(ref.URL)
@@ -229,6 +229,21 @@ func fetchHotelDetails(ctx context.Context, ref models.SourceRef, args map[strin
 	}
 	if err := checkHotelDetailIdentity(ref, details); err != nil {
 		return nil, err
+	}
+	if source == "pricewin" && travelmcp.PriceWinSellerLink(ref.URL) {
+		if details["found"] != true || details["ota"] != "booking" || !bookingPropertyURL(argString(details, "propertyUrl")) {
+			return nil, fmt.Errorf("PriceWin did not resolve the selected link to a Booking.com property")
+		}
+		property, _ := details["detail"].(map[string]any)
+		if raw := argString(property, "sourceUrl"); raw != "" {
+			want, _ := url.Parse(argString(details, "propertyUrl"))
+			actual, err := url.Parse(raw)
+			if err != nil || !bookingPropertyURL(raw) || strings.TrimSuffix(actual.Path, "/") != strings.TrimSuffix(want.Path, "/") {
+				return nil, fmt.Errorf("PriceWin returned a different Booking.com property for the selected link")
+			}
+		}
+		details["price_verified"], details["room_occupancy_verified"] = false, false
+		details["notice"] = "PriceWin resolved the Booking.com link. Room prices have no confirmed unit, occupancy or availability for this stay."
 	}
 	if kind == "cancellation_policy" && argString(details, "ratePlanId") != argString(args, "rate_plan_id") {
 		return nil, fmt.Errorf("PriceWin did not confirm the selected rate plan ID")

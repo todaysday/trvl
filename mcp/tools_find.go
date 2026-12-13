@@ -291,9 +291,9 @@ func findFareLabel(f models.FlightResult) string {
 		return "price unknown"
 	}
 	if code := strings.ToUpper(strings.TrimSpace(f.Currency)); code != "" {
-		return fmt.Sprintf("%s %.0f", code, f.Price)
+		return fmt.Sprintf("%s %s", code, summaryAmount(f.Price, code))
 	}
-	return fmt.Sprintf("%.0f (currency unknown)", f.Price)
+	return fmt.Sprintf("%s (currency unknown)", summaryAmount(f.Price, ""))
 }
 
 // formatFindSummary renders a one-paragraph human-readable summary of the
@@ -378,7 +378,7 @@ func findOutputSchema() interface{} {
 			"trip_type":         schemaString(),
 			"origins":           schemaStringArray(),
 			"pre_filter_count":  schemaInt(),
-			"provider_statuses": schemaArrayDesc("Per-provider outcome of the flight search; failed entries carry error and reason.", flightProviderStatusSchema()),
+			"provider_statuses": schemaArrayDesc("Per-provider outcome of the flight search; failed entries carry error and reason.", searchProviderStatusSchema()),
 			"completeness": map[string]interface{}{
 				"type":        "object",
 				"description": "complete, partial or blocked. Anything but complete means the bundles are not the full market.",

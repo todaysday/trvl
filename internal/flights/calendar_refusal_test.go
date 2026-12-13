@@ -162,6 +162,9 @@ func assertCalendarDoesNotScan(t *testing.T, status int, body []byte, want strin
 	if other.Load() != 0 {
 		t.Fatalf("%s made %d unexpected calls", want, other.Load())
 	}
+	if (status == 429 || status == 503 || batchexec.QuotaRefusal(status, body)) && !strings.Contains(err.Error(), "Retry Google Flights after ") {
+		t.Fatalf("%s missing retry time: %v", want, err)
+	}
 	if !errors.Is(err, models.ErrRateLimited) || !strings.Contains(err.Error(), want) {
 		t.Fatalf("%s err = %v", want, err)
 	}

@@ -266,11 +266,15 @@ func (s *Server) wrapHandler(name string, inner ToolHandler) ToolHandler {
 		var err error
 		var capture *searchCapture
 		if category := searchCategory(name); category != "" {
-			compact, ok := args["compact"].(bool)
-			if _, present := args["compact"]; present && !ok {
-				return nil, nil, fmt.Errorf("compact must be a boolean")
+			compact := supportsCompact(name)
+			if value, present := args["compact"]; present {
+				enabled, ok := value.(bool)
+				if !ok {
+					return nil, nil, fmt.Errorf("compact must be a boolean")
+				}
+				compact = compact && enabled
 			}
-			capture = &searchCapture{category: category, server: s, tool: name, compact: compact && supportsCompact(name)}
+			capture = &searchCapture{category: category, server: s, tool: name, compact: compact}
 			ctx = context.WithValue(ctx, captureKey{}, capture)
 			ctx = travelmcp.WithGoogleHealth(ctx)
 		}
