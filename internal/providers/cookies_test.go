@@ -143,6 +143,10 @@ func withCookieSource(t *testing.T, fn cookieSourceFunc) {
 	t.Cleanup(func() { currentCookieSource = prev })
 }
 
+// Use the same address as publicTestLookup for stubbed openers that have
+// no resolver option. These tests capture the URL without opening it.
+const testOpenerOrigin = "https://93.184.216.34"
+
 // TestOpenURLInBrowser_EmptyURL verifies the top-level guard — an empty URL
 // short-circuits before any OS dispatch.
 func TestOpenURLInBrowser_EmptyURL(t *testing.T) {
@@ -181,19 +185,20 @@ func TestOpenURLInBrowser_BadOS(t *testing.T) {
 // TestOpenURLInBrowser_MacPreference verifies that on darwin we pass the
 // browser preference through to the opener.
 func TestOpenURLInBrowser_MacPreference(t *testing.T) {
+	const targetURL = testOpenerOrigin + "/challenge"
 	var gotGOOS, gotPref, gotURL string
 	withOpener(t, func(goos, pref, target string) error {
 		gotGOOS, gotPref, gotURL = goos, pref, target
 		return nil
 	})
-	if err := openURLInBrowser("https://example.com/challenge", "Firefox"); err != nil {
+	if err := openURLInBrowser(targetURL, "Firefox"); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	// gotGOOS reflects the real host, we only assert the other two passed
 	// through untouched.
 	_ = gotGOOS
-	if gotURL != "https://example.com/challenge" {
-		t.Errorf("target = %q, want example.com/challenge", gotURL)
+	if gotURL != targetURL {
+		t.Errorf("target = %q, want %q", gotURL, targetURL)
 	}
 	// On non-darwin hosts the preference is still forwarded — the production
 	// defaultOpenURL ignores it on Linux/Windows.

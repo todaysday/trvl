@@ -77,7 +77,7 @@ func TestResolveChallenge_NoBrowserFound(t *testing.T) {
 	fileExists = func(string) bool { return false }
 	defer func() { fileExists = prevExists }()
 
-	_, err := ResolveChallenge(context.Background(), "https://example.com/")
+	_, err := ResolveChallenge(context.Background(), "https://example.com/", withTier2Lookup(publicTestLookup))
 	if !errors.Is(err, ErrNoBrowserFound) {
 		t.Fatalf("err = %v, want ErrNoBrowserFound", err)
 	}
@@ -95,7 +95,7 @@ func TestResolveChallenge_RunnerError(t *testing.T) {
 	}
 	defer func() { cdpChallengeRunner = prevRunner }()
 
-	_, err := ResolveChallenge(context.Background(), "https://example.com/")
+	_, err := ResolveChallenge(context.Background(), "https://example.com/", withTier2Lookup(publicTestLookup))
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("err = %v, want boom", err)
 	}
@@ -128,7 +128,7 @@ func TestResolveChallenge_ClearedPersistsCookies(t *testing.T) {
 	defer func() { cdpChallengeRunner = prevRunner }()
 
 	target := "https://example.com/"
-	res, err := ResolveChallenge(context.Background(), target)
+	res, err := ResolveChallenge(context.Background(), target, withTier2Lookup(publicTestLookup))
 	if err != nil {
 		t.Fatalf("ResolveChallenge: %v", err)
 	}
@@ -175,7 +175,7 @@ func TestResolveChallenge_NeedsHumanDoesNotPersist(t *testing.T) {
 	defer func() { cdpChallengeRunner = prevRunner }()
 
 	target := "https://example.com/"
-	res, err := ResolveChallenge(context.Background(), target)
+	res, err := ResolveChallenge(context.Background(), target, withTier2Lookup(publicTestLookup))
 	if err != nil {
 		t.Fatalf("ResolveChallenge: %v", err)
 	}
@@ -264,7 +264,7 @@ func TestTryBrowserEscapeHatch_NeedsHuman_OpensVisibleOnce(t *testing.T) {
 		client:     &http.Client{Jar: jar},
 		authValues: make(map[string]string),
 	}
-	auth := &AuthConfig{PreflightURL: "https://example.com/page", BrowserEscapeHatch: true}
+	auth := &AuthConfig{PreflightURL: testOpenerOrigin + "/page", BrowserEscapeHatch: true}
 
 	withHeadlessResolve(t, func(ctx context.Context, targetURL string) (*ChallengeResult, error) {
 		return &ChallengeResult{Status: ChallengeNeedsHuman, Marker: "datadome"}, nil
@@ -301,7 +301,7 @@ func TestTryBrowserEscapeHatch_HeadlessUnresolved_FallsThrough(t *testing.T) {
 		client:     &http.Client{Jar: jar},
 		authValues: make(map[string]string),
 	}
-	auth := &AuthConfig{PreflightURL: "https://example.com/page", BrowserEscapeHatch: true}
+	auth := &AuthConfig{PreflightURL: testOpenerOrigin + "/page", BrowserEscapeHatch: true}
 
 	withHeadlessResolve(t, func(ctx context.Context, targetURL string) (*ChallengeResult, error) {
 		return nil, ErrNoBrowserFound

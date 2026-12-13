@@ -54,7 +54,7 @@ func TestOpenURLInBrowser_DefaultChromeOnDarwin(t *testing.T) {
 		return nil
 	})
 
-	if err := openURLInBrowser("https://example.com", ""); err != nil {
+	if err := openURLInBrowser(testOpenerOrigin, ""); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 

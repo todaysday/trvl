@@ -61,7 +61,7 @@ func TestRefreshCookiesViaCDP_NoBrowserFound(t *testing.T) {
 	fileExists = func(string) bool { return false }
 	defer func() { fileExists = prevExists }()
 
-	_, err := RefreshCookiesViaCDP(context.Background(), "https://example.com/")
+	_, err := RefreshCookiesViaCDP(context.Background(), "https://example.com/", withTier2Lookup(publicTestLookup))
 	if !errors.Is(err, ErrNoBrowserFound) {
 		t.Fatalf("err = %v, want ErrNoBrowserFound", err)
 	}
@@ -88,7 +88,7 @@ func TestRefreshCookiesViaCDP_HarvestsAndCaches(t *testing.T) {
 	defer func() { cdpRunner = prevRunner }()
 
 	target := "https://example.com/"
-	cookies, err := RefreshCookiesViaCDP(context.Background(), target)
+	cookies, err := RefreshCookiesViaCDP(context.Background(), target, withTier2Lookup(publicTestLookup))
 	if err != nil {
 		t.Fatalf("RefreshCookiesViaCDP: %v", err)
 	}
@@ -126,7 +126,7 @@ func TestRefreshCookiesViaCDP_RunnerError(t *testing.T) {
 	}
 	defer func() { cdpRunner = prevRunner }()
 
-	_, err := RefreshCookiesViaCDP(context.Background(), "https://example.com/")
+	_, err := RefreshCookiesViaCDP(context.Background(), "https://example.com/", withTier2Lookup(publicTestLookup))
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("err = %v, want boom", err)
 	}

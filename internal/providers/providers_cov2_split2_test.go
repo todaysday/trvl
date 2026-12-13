@@ -693,7 +693,7 @@ func TestOpenURLInBrowser_Exported(t *testing.T) {
 	}
 	t.Cleanup(func() { currentOpenURL = prev })
 
-	err := OpenURLInBrowser("https://example.com/test", "Firefox")
+	err := OpenURLInBrowser(testOpenerOrigin+"/test", "Firefox")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
