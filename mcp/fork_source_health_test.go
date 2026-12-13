@@ -47,10 +47,13 @@ func TestForkSourcesAppearInProviderHealth(t *testing.T) {
 	if err := json.Unmarshal(encoded, &result); err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Providers) != 6 {
-		t.Fatalf("expected 6 sources, got %d", len(result.Providers))
+	if len(result.Providers) != 8 {
+		t.Fatalf("expected 6 adapters and 2 native sources, got %d", len(result.Providers))
 	}
 	for _, p := range result.Providers {
+		if (p.Provider == "google_hotels" || p.Provider == "google_flights") && p.Configuration != "built_in" {
+			t.Fatalf("incorrect native configuration: %+v", p)
+		}
 		if p.Provider == "12go" {
 			if p.PartialCount != 1 || p.ErrorCount != 0 || p.TotalResults != 16 || p.LastResults != 9 || p.UsableRate != 1 ||
 				p.LastStatus != "partial" || p.LastOperation != "ground" || p.TotalCalls != 2 || p.Configuration != "not_configured" {

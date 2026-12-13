@@ -16,8 +16,8 @@ import (
 // transient noise instead of wire-format drift.
 func TestGoogleThrottleErrorsWrapSentinel(t *testing.T) {
 	cases := map[string]error{
-		"quota refusal code 13": googleWrbError(13),
-		"cooling down":          googleRequestError(batchexec.ErrRefused),
+		"RPC code 13":  googleWrbError(13),
+		"cooling down": googleRequestError(batchexec.ErrRefused),
 	}
 	for name, err := range cases {
 		if !errors.Is(err, models.ErrRateLimited) {
@@ -27,8 +27,8 @@ func TestGoogleThrottleErrorsWrapSentinel(t *testing.T) {
 			t.Errorf("%s: %v not classified transient by the probe gate", name, err)
 		}
 	}
-	if msg := googleWrbError(13).Error(); !strings.Contains(msg, "quota refusal (code 13)") {
-		t.Errorf("code 13 message changed: %q", msg)
+	if msg := googleWrbError(13).Error(); !strings.Contains(msg, "RPC code 13") || strings.Contains(msg, "quota refusal") {
+		t.Errorf("misleading RPC status: %q", msg)
 	}
 }
 

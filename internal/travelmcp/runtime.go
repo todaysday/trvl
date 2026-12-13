@@ -149,6 +149,10 @@ func providerStatus(source string, count int, err error) models.ProviderStatus {
 	if errors.Is(err, ErrDisabled) {
 		s.Status = models.StatusDisabled
 	}
+	if errors.Is(err, errVirailIncomplete) {
+		s.Status = models.StatusPartial
+		s.Reason = "completion_unknown"
+	}
 	if count > 0 {
 		s.Status = models.StatusPartial
 	}

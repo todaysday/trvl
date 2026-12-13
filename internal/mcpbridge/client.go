@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -205,7 +207,12 @@ func safeToolError(name string, content []mcp.Content) error {
 			continue
 		}
 		message := strings.ToLower(value.Text[:min(len(value.Text), 8192)])
+		if status := httpErrorStatus(message); status != 0 {
+			return fmt.Errorf("MCP tool %s failed (HTTP %d)", name, status)
+		}
 		switch {
+		case strings.Contains(message, "rate limited by virail"):
+			return fmt.Errorf("MCP tool %s failed: provider rate limit", name)
 		case strings.Contains(message, "eai_again"), strings.Contains(message, "enotfound"), strings.Contains(message, "no such host"):
 			return fmt.Errorf("MCP tool %s failed: DNS resolution failed", name)
 		case strings.Contains(message, "not allowed by robots.txt"), strings.Contains(message, "disallowed by robots.txt"), strings.Contains(message, "robots.txt disallows"):
@@ -256,6 +263,27 @@ func (b *boundedBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
+var explicitHTTPStatus = regexp.MustCompile(`(?:^|\s)(?:http(?: status)?|status(?: code)?)[ :=]+([45][0-9]{2})\b`)
+
+// The streamable SDK reports HTTP failures by status text alone. Accept
+// explicit numeric status messages too, without matching digits in URLs or
+// session IDs. Only a recognized status number may leave the bridge.
+func httpErrorStatus(message string) int {
+	message = strings.TrimSuffix(message, ": rejected by transport")
+	if match := explicitHTTPStatus.FindStringSubmatch(message); match != nil {
+		if code, err := strconv.Atoi(match[1]); err == nil && http.StatusText(code) != "" {
+			return code
+		}
+	}
+	for _, code := range []int{400, 401, 403, 404, 405, 406, 408, 409, 413, 422, 429, 500, 502, 503, 504} {
+		status := strings.ToLower(http.StatusText(code))
+		if message == status || strings.HasSuffix(message, ": "+status) || strings.HasSuffix(message, fmt.Sprintf("%d %s", code, status)) {
+			return code
+		}
+	}
+	return 0
+}
+
 // Do not expose URLs, response bodies, OAuth tokens or subprocess arguments in
 // provider_statuses. Preserve only actionable error classes and cancellation.
 func safeError(operation string, ctx context.Context, err error) error {
@@ -265,11 +293,22 @@ func safeError(operation string, ctx context.Context, err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Errorf("MCP %s: %w", operation, context.DeadlineExceeded)
 	}
+	if errors.Is(err, mcp.ErrSessionMissing) {
+		return fmt.Errorf("MCP %s failed: session no longer available", operation)
+	}
 	message := strings.ToLower(err.Error())
-	for _, status := range []string{"401", "403", "429", "502", "503"} {
-		if strings.Contains(message, status) {
-			return fmt.Errorf("MCP %s failed (HTTP %s)", operation, status)
-		}
+	if status := httpErrorStatus(message); status != 0 {
+		return fmt.Errorf("MCP %s failed (HTTP %d)", operation, status)
+	}
+	switch {
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), strings.HasSuffix(message, ": eof"):
+		return fmt.Errorf("MCP %s failed: unexpected EOF", operation)
+	case strings.Contains(message, "invalid params"), strings.Contains(message, "invalid arguments"):
+		return fmt.Errorf("MCP %s failed: invalid arguments", operation)
+	case strings.Contains(message, "no such host"):
+		return fmt.Errorf("MCP %s failed: DNS resolution failed", operation)
+	case strings.Contains(message, "connection reset"):
+		return fmt.Errorf("MCP %s failed: connection reset", operation)
 	}
 	return fmt.Errorf("MCP %s failed; check source configuration and connectivity", operation)
 }

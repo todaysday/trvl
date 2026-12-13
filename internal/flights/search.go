@@ -21,6 +21,7 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/searchctx"
 	"github.com/MikkoParkkola/trvl/internal/sources"
+	"github.com/MikkoParkkola/trvl/internal/travelmcp"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -240,8 +241,9 @@ func searchFlightsWithClient(ctx context.Context, client *batchexec.Client, orig
 	// Speculative prefetch: warm the cache for the likely next query (return leg
 	// and +/-1 day around this date). Best-effort and non-blocking — it never
 	// affects the result we just computed. Disabled inside prefetch-spawned and
-	// round-trip leg calls so it cannot recurse.
-	if err == nil && result != nil && !googleUnavailable(result.ProviderStatuses) {
+	// round-trip leg calls so it cannot recurse. External adapters use live
+	// sessions, so speculative requests can't populate a reusable cache.
+	if err == nil && result != nil && !googleUnavailable(result.ProviderStatuses) && !usedFlightBridge(result.ProviderStatuses) {
 		maybePrefetchFlights(ctx, client, origin, destination, date, opts)
 	}
 
@@ -721,12 +723,20 @@ func googleUpstreamStatusError(status int) error {
 	return nil
 }
 
-func searchGoogleFlightsWithClient(ctx context.Context, client *batchexec.Client, origin, destination, date string, opts SearchOptions) (*models.FlightSearchResult, error) {
+func searchGoogleFlightsWithClient(ctx context.Context, client *batchexec.Client, origin, destination, date string, opts SearchOptions) (result *models.FlightSearchResult, searchErr error) {
 	if err := sources.Require(ctx, "google_flights"); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithDeadline(ctx, googleFlightDeadline(ctx))
 	defer cancel()
+	ctx, recordGoogle := travelmcp.ObserveGoogleSearch(ctx, "google_flights", "flights")
+	defer func() {
+		if searchErr != nil {
+			recordGoogle(models.ProviderStatus{Status: models.ClassifyProviderError(searchErr)})
+		} else if result != nil {
+			recordGoogle(models.ProviderStatus{Status: okOrNoHit(len(result.Flights)), Results: len(result.Flights)})
+		}
+	}()
 	if err := ctx.Err(); err != nil {
 		return &models.FlightSearchResult{Error: err.Error()}, err
 	}

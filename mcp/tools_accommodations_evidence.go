@@ -104,6 +104,7 @@ func accommodationOfferEvidence(need models.AccommodationNeed, hotel models.Hote
 		VerifiedTotalPrice:   offer.TotalPrice,
 		TaxesAndFees:         offer.TaxesAndFees,
 		TaxesFeesIncluded:    offer.TaxesFeesIncluded,
+		ChargeStatus:         offer.ChargeStatus,
 		Currency:             offer.Currency,
 		PriceBasis:           offer.PriceBasis,
 		PriceConfidence:      offer.PriceConfidence,

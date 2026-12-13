@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/MikkoParkkola/trvl/internal/batchexec"
@@ -50,19 +51,8 @@ func fetchGoogleHotelPage(ctx context.Context, client *batchexec.Client, query s
 	var key string
 	if cache {
 		key = googlePageKey(query, opts, offset, order)
-		policy := googleListPolicy(ctx, opts)
-		if data, ok := client.CachedHotelPage(key); ok && !policy.ForceRefresh && policy.MaxAge > 0 {
-			var hit cachedGooglePage
-			if json.Unmarshal(data, &hit) == nil && policy.Fresh(hit.Observed, time.Now()) && len(hit.Page.Hotels) > 0 {
-				hit.Page.cached, hit.Page.rpc = true, hit.RPC
-				for i := range hit.Page.Hotels {
-					for j := range hit.Page.Hotels[i].Sources {
-						q := &hit.Page.Hotels[i].Sources[j]
-						q.Warnings = append(q.Warnings, models.PriceWarningCachedSearch)
-					}
-				}
-				return hit.Page, nil
-			}
+		if hit := cachedGoogleList(ctx, client, key, opts); hit.cached {
+			return hit, nil
 		}
 	}
 
@@ -89,6 +79,42 @@ func fetchGoogleHotelPage(ctx context.Context, client *batchexec.Client, query s
 		return parseResult{}, err
 	}
 
+	stampGoogleList(&page)
+	if offset == 0 {
+		supplementGoogleList(ctx, client, query, opts, order, &page)
+	}
+	if err := ctx.Err(); err != nil {
+		return parseResult{}, err
+	}
+	if cache {
+		saveGoogleList(client, key, page)
+	}
+	return page, nil
+}
+
+func cachedGoogleList(ctx context.Context, client *batchexec.Client, key string, opts HotelSearchOptions) parseResult {
+	policy := googleListPolicy(ctx, opts)
+	if policy.ForceRefresh || policy.MaxAge <= 0 {
+		return parseResult{}
+	}
+	data, ok := client.CachedHotelPage(key)
+	var hit cachedGooglePage
+	if !ok || json.Unmarshal(data, &hit) != nil || !policy.Fresh(hit.Observed, time.Now()) || len(hit.Page.Hotels) == 0 {
+		return parseResult{}
+	}
+	hit.Page.cached, hit.Page.rpc = true, hit.RPC
+	for i := range hit.Page.Hotels {
+		for j := range hit.Page.Hotels[i].Sources {
+			q := &hit.Page.Hotels[i].Sources[j]
+			if !slices.Contains(q.Warnings, models.PriceWarningCachedSearch) {
+				q.Warnings = append(q.Warnings, models.PriceWarningCachedSearch)
+			}
+		}
+	}
+	return hit.Page
+}
+
+func stampGoogleList(page *parseResult) {
 	observed := time.Now().UTC()
 	page.Hotels = tagHotelSource(page.Hotels, "google_hotels")
 	for i := range page.Hotels {
@@ -96,17 +122,23 @@ func fetchGoogleHotelPage(ctx context.Context, client *batchexec.Client, query s
 			q := &page.Hotels[i].Sources[j]
 			if q.RetrievedAt.IsZero() {
 				q.RetrievedAt = observed
-			} else if q.RetrievedAt.Before(observed) {
+			}
+		}
+	}
+}
+
+func saveGoogleList(client *batchexec.Client, key string, page parseResult) {
+	observed := time.Now().UTC()
+	for _, h := range page.Hotels {
+		for _, q := range h.Sources {
+			if q.RetrievedAt.Before(observed) {
 				observed = q.RetrievedAt
 			}
 		}
 	}
-	if cache {
-		// Cap an individual entry as well as the client's global item count.
-		data, err := json.Marshal(cachedGooglePage{Observed: observed, RPC: page.rpc, Page: page})
-		if err == nil && len(data) <= 128<<10 {
-			client.StoreHotelPage(key, data)
-		}
+	// Cap an individual entry as well as the client's global item count.
+	data, err := json.Marshal(cachedGooglePage{Observed: observed, RPC: page.rpc, Page: page})
+	if err == nil && len(data) <= 128<<10 {
+		client.StoreHotelPage(key, data)
 	}
-	return page, nil
 }

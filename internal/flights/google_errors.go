@@ -17,6 +17,8 @@ const (
 	googleDeclinedCode = "GOOGLE_DECLINED"
 )
 
+var errGoogleRPC13 = fmt.Errorf("Google Flights returned RPC code 13. Applying a cooldown: %w", models.ErrRateLimited)
+
 // The transport already honors Retry-After and coordinates all Google calls.
 // Surface the actual gate even on the first refusal, without issuing a probe.
 func googleFlightFailure(client *batchexec.Client, id, name string, err error) models.ProviderStatus {
@@ -35,6 +37,12 @@ func googleFlightFailure(client *batchexec.Client, id, name string, err error) m
 		// Round up so a client following the hint cannot arrive too early.
 		retry := until.UTC().Add(time.Second - 1).Truncate(time.Second)
 		st.FixHint = "Retry Google Flights after " + retry.Format(time.RFC3339)
+		if errors.Is(err, errGoogleRPC13) && client.GoogleCooldownUntil().IsZero() {
+			// A bare RPC status does not specify the reason or a retry
+			// interval. Keep the typed backoff while identifying its scope.
+			st.Error = "Google Flights returned RPC code 13. The local Flights cooldown lasts until " + retry.Format(time.RFC3339) + "."
+			st.Reason = models.ReasonRateLimited
+		}
 	}
 	return st
 }
@@ -81,6 +89,9 @@ func GoogleSearchAlternatives(statuses []models.ProviderStatus, opts SearchOptio
 	if travelmcp.Enabled("pricewin") {
 		choices = append(choices, "pricewin")
 	}
+	if travelmcp.Enabled("go2trip") {
+		choices = append(choices, "go2trip")
+	}
 	return choices
 }
 
@@ -116,11 +127,11 @@ func googleNonFlightError(body []byte) error {
 }
 
 // googleWrbError describes a Google Flights rejection carried as a wrb.fr
-// status. Status 13 is the quota refusal and is named as one, so the provider
-// reason reads rate_limited; any other code is a plain rejection.
+// status. Bare code 13 triggers a local backoff but does not establish that
+// Google signaled a quota violation. Preserve the typed retryable error.
 func googleWrbError(code int) error {
 	if code == 13 {
-		return fmt.Errorf("google flights quota refusal (code %d): %w", code, models.ErrRateLimited)
+		return errGoogleRPC13
 	}
 	return fmt.Errorf("google flights declined the request (code %d): %w", code, models.ErrRateLimited)
 }

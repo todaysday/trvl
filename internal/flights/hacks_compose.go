@@ -85,6 +85,19 @@ func attachFlightHackSaving(ctx context.Context, result *models.FlightSearchResu
 	if searchctx.SavingsOff(ctx, opts.NoHacks) {
 		return
 	}
+	// Each speculative route can start another external MCP session and
+	// poll it for a different date. A composed return already has both
+	// one-way prices, so compare those without any further route queries.
+	if googleUnavailable(result.ProviderStatuses) {
+		return
+	}
+	startPass := searchctx.StartSavingsPass
+	if usedFlightBridge(result.ProviderStatuses) {
+		if opts.ReturnDate == "" {
+			return
+		}
+		startPass = searchctx.StartSeededSavingsPass
+	}
 	opts.defaults()
 	currency := flightHackCurrency(result.Flights, opts.Currency)
 	naive := cheapestFlightPrice(result.Flights, currency)
@@ -113,7 +126,7 @@ func attachFlightHackSaving(ctx context.Context, result *models.FlightSearchResu
 		input = inputs[0]
 	}
 	scope := flightSavingsScope{client: input.client, origin: origin, destination: destination, date: date, opts: opts}
-	hctx := searchctx.StartSavingsPass(context.WithValue(tctx, flightSavingsScopeKey{}, scope))
+	hctx := startPass(context.WithValue(tctx, flightSavingsScopeKey{}, scope))
 	// The memo owns snapshots. Detectors may finish after the caller has
 	// attached savings or started applying display filters to the originals.
 	seed := func(from, to, depart string, options SearchOptions, rows *models.FlightSearchResult) {

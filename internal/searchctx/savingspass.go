@@ -2,6 +2,7 @@ package searchctx
 
 import (
 	"context"
+	"errors"
 	"sync"
 )
 
@@ -14,6 +15,7 @@ import (
 // value is the running pass, or nil when the context is only suppressed (for
 // example a round-trip leg search outside any pass).
 type savingsPassKey struct{}
+type seededOnlyKey struct{}
 
 type savingsPass struct {
 	ctx     context.Context // the pass's own context: shared calls run under it
@@ -35,6 +37,13 @@ func StartSavingsPass(ctx context.Context) context.Context {
 	pass := &savingsPass{entries: map[string]*memoEntry{}}
 	pass.ctx = context.WithValue(ctx, savingsPassKey{}, pass)
 	return pass.ctx
+}
+
+// StartSeededSavingsPass lets detectors compare existing tickets without
+// launching additional flight or ground queries for dates or routes that
+// weren't part of the original search.
+func StartSeededSavingsPass(ctx context.Context) context.Context {
+	return StartSavingsPass(context.WithValue(ctx, seededOnlyKey{}, true))
 }
 
 // SuppressSavingsPass marks ctx so no savings pass starts in it. Inside a
@@ -99,6 +108,11 @@ func Memo[T any](ctx context.Context, key string, fn func(context.Context) (T, e
 	pass.mu.Lock()
 	e, ok := pass.entries[key]
 	if !ok {
+		if pass.ctx.Value(seededOnlyKey{}) == true {
+			pass.mu.Unlock()
+			var zero T
+			return zero, errors.New("no existing result for this savings comparison")
+		}
 		e = &memoEntry{done: make(chan struct{})}
 		pass.entries[key] = e
 		go func() {

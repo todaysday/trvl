@@ -141,11 +141,30 @@ func WithRequestCache(ctx context.Context) context.Context {
 	return context.WithValue(ctx, requestCacheKey{}, &requestCache{entries: map[string]*cachedPayload{}})
 }
 
+var errVirailIncomplete = errors.New("Virail did not confirm search completion. Availability is unknown.")
+
+// Virail accepts city or station names. Normalize before forming the shared
+// cache key so that an air and ground lookup use the same request.
+func virailPlace(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "CEB" {
+		return "Cebu"
+	}
+	if models.IsIATACode(raw) {
+		return models.ResolveAirportCity(raw)
+	}
+	return raw
+}
+
 func virailTrips(ctx context.Context, req GroundRequest) ([]any, error) {
 	if req.ReturnDate != "" {
 		return nil, fmt.Errorf("%w: Virail only supports one date per query", ErrUnsupported)
 	}
-	args := map[string]any{"departure": req.From, "arrival": req.To, "date": req.Date, "adults": req.Adults, "currency": req.Currency, "locale": "en", "tld": "com"}
+	if req.Adults > 9 {
+		return nil, fmt.Errorf("%w: Virail supports at most nine adults", ErrUnsupported)
+	}
+	from, to := virailPlace(req.From), virailPlace(req.To)
+	args := map[string]any{"departure": from, "arrival": to, "date": req.Date, "adults": req.Adults, "currency": req.Currency, "locale": "en", "tld": "com"}
 	run := func() ([]any, error) {
 		ctx, c, close, err := connect(ctx, "virail")
 		if err != nil {
@@ -156,24 +175,7 @@ func virailTrips(ctx context.Context, req GroundRequest) ([]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if len(r.Data) == 0 && strings.HasPrefix(r.Text, "No connections found from ") {
-			return nil, errors.New("Virail omitted structured completion status for an empty response; availability is unknown")
-		}
-		m, err := payload(r)
-		if err != nil {
-			if rows, parseErr := requireArray(m, "trips"); parseErr == nil {
-				return rows, err
-			}
-			return nil, err
-		}
-		rows, err := requireArray(m, "trips")
-		if err != nil {
-			return nil, err
-		}
-		if text(m, "status") != "success" {
-			return rows, errors.New("Virail search is partial or has unknown completion")
-		}
-		return rows, nil
+		return decodeVirailTrips(r, from, to, req.Date)
 	}
 	cache, _ := ctx.Value(requestCacheKey{}).(*requestCache)
 	if cache == nil {
@@ -199,6 +201,46 @@ func virailTrips(ctx context.Context, req GroundRequest) ([]any, error) {
 	entry.rows, entry.err = run()
 	close(entry.done)
 	return entry.rows, entry.err
+}
+
+func decodeVirailTrips(r mcpbridge.Result, from, to, date string) ([]any, error) {
+	if len(r.Data) == 0 {
+		// viraildev/virail-mcp src/index.ts emits the same text for empty
+		// partial and complete searches. Never infer a definitive no-hit.
+		route := fmt.Sprintf("from %s to %s on %s", from, to, date)
+		body := strings.TrimSpace(strings.ReplaceAll(r.Text, "\r\n", "\n"))
+		if body == "No connections found "+route+"." {
+			return nil, errVirailIncomplete
+		}
+		// Some transports omit structuredContent. Only accept the official
+		// header plus an array with the matching route, date and count.
+		header, data, ok := strings.Cut(body, "\n\n")
+		var rows []any
+		if !ok || json.Unmarshal([]byte(data), &rows) != nil || len(rows) == 0 {
+			return nil, models.ErrParseFailed
+		}
+		expected := fmt.Sprintf("Found %d option(s) %s", len(rows), route)
+		switch header {
+		case expected + ":":
+			return rows, nil
+		case expected + " (search was still in progress when this returned — results may be incomplete):":
+			return rows, errVirailIncomplete
+		default:
+			return nil, models.ErrParseFailed
+		}
+	}
+	m, err := payload(r)
+	rows, parseErr := requireArray(m, "trips")
+	if err != nil {
+		return rows, err
+	}
+	if parseErr != nil {
+		return nil, parseErr
+	}
+	if text(m, "status") != "success" {
+		return rows, errVirailIncomplete
+	}
+	return rows, nil
 }
 
 func transportMode(raw string) string {
@@ -301,6 +343,9 @@ func mapVirailFlights(rows []any, req FlightRequest) []models.FlightResult {
 		q := quote("virail", text(m, "carrier"), text(m, "id"), link(m["bookingUrl"]), number(m["price"]), text(m, "currency"), "group_total")
 		q.Passengers = ptr(req.Adults)
 		q.Warnings = []string{"provider_summary_without_segments", "cabin_and_baggage_unknown"}
+		if virailPlace(req.Origin) != req.Origin || virailPlace(req.Destination) != req.Destination {
+			q.Warnings = append(q.Warnings, "airport_pair_unverified")
+		}
 		q.Provenance = models.PriceLive
 		if number(m["transfers"]) > 0 {
 			q.Provenance = models.PriceEstimated

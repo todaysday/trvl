@@ -91,6 +91,7 @@ func (c *searchCapture) storePages(body, params map[string]any, now string) (str
 			attachMonthlyDetailParams(map[string]any{list.section: rows}, params)
 		}
 		size := 0
+		first := len(pages)
 		for _, raw := range rows {
 			row, ok := raw.(map[string]any)
 			if !ok {
@@ -124,6 +125,11 @@ func (c *searchCapture) storePages(body, params map[string]any, now string) (str
 			size += cost
 			last.Rows = append(last.Rows, row)
 		}
+		// The greedy split minimizes pages in rank order. If its last page
+		// is sparse, share the final two within the original byte budget.
+		if len(pages)-first >= 2 {
+			balanceSavedPages(pages[len(pages)-2].Value.(*resultPage), last)
+		}
 	}
 	if len(pages) == 0 {
 		return "", true
@@ -134,6 +140,27 @@ func (c *searchCapture) storePages(body, params map[string]any, now string) (str
 		}
 	}
 	return pages[0].Key, true
+}
+
+func balanceSavedPages(left, right *resultPage) {
+	if left.Section != right.Section || len(right.Rows)*2 >= len(left.Rows) {
+		return
+	}
+	space := replyBudget - 1600 - encodedSize(right) - len(right.Rows)*detailIDBytes
+	cut := len(left.Rows)
+	target := (cut + len(right.Rows) + 1) / 2
+	for cut > target {
+		cost := encodedSize(left.Rows[cut-1]) + detailIDBytes + 2
+		if cost > space {
+			break
+		}
+		space -= cost
+		cut--
+	}
+	if cut < len(left.Rows) {
+		right.Rows = append(left.Rows[cut:len(left.Rows):len(left.Rows)], right.Rows...)
+		left.Rows = left.Rows[:cut:cut]
+	}
 }
 
 func (s *Server) readSearchPage(ctx context.Context, args map[string]any, _ ElicitFunc, _ SamplingFunc, _ ProgressFunc) ([]ContentBlock, any, error) {

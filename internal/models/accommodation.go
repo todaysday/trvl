@@ -102,6 +102,7 @@ type AccommodationOffer struct {
 	PriceDerived          string               `json:"price_derived,omitempty"`
 	TaxesAndFees          float64              `json:"taxes_and_fees,omitempty"`
 	TaxesFeesIncluded     *bool                `json:"taxes_fees_included,omitempty"`
+	ChargeStatus          StayChargeStatus     `json:"charge_status,omitzero"`
 	Currency              string               `json:"currency,omitempty"`
 	PriceBasis            string               `json:"price_basis,omitempty"`
 	PriceConfidence       string               `json:"price_confidence,omitempty"`
@@ -134,28 +135,29 @@ type RoomInventoryQuote struct {
 	RateID           string `json:"rate_id,omitempty"`
 	MatchConfidence  string `json:"match_confidence,omitempty"`
 	// LeadInPrice is an advertised amount without a verified night/stay unit.
-	LeadInPrice        float64   `json:"lead_in_price,omitempty"`
-	NightlyPrice       float64   `json:"nightly_price,omitempty"`
-	TotalPrice         float64   `json:"total_price,omitempty"`
-	PriceScope         string    `json:"price_scope,omitempty"`
-	PriceDerived       string    `json:"price_derived,omitempty"`
-	TaxesAndFees       float64   `json:"taxes_and_fees,omitempty"`
-	TaxesFeesIncluded  *bool     `json:"taxes_fees_included,omitempty"`
-	Currency           string    `json:"currency,omitempty"`
-	Refundable         *bool     `json:"refundable,omitempty"`
-	FreeCancellation   *bool     `json:"free_cancellation,omitempty"`
-	CancellationPolicy string    `json:"cancellation_policy,omitempty"`
-	Board              string    `json:"board,omitempty"`
-	BreakfastIncluded  *bool     `json:"breakfast_included,omitempty"`
-	OccupancyAdults    int       `json:"occupancy_adults,omitempty"`
-	OccupancyChildren  []int     `json:"occupancy_children,omitempty"`
-	Rooms              int       `json:"rooms,omitempty"`
-	PriceBasis         string    `json:"price_basis,omitempty"`
-	PriceConfidence    string    `json:"price_confidence,omitempty"`
-	CheckedAt          time.Time `json:"checked_at,omitempty"`
-	ExpiresAt          time.Time `json:"expires_at,omitempty"`
-	Freshness          string    `json:"freshness,omitempty"`
-	Warnings           []string  `json:"warnings,omitempty"`
+	LeadInPrice        float64          `json:"lead_in_price,omitempty"`
+	NightlyPrice       float64          `json:"nightly_price,omitempty"`
+	TotalPrice         float64          `json:"total_price,omitempty"`
+	PriceScope         string           `json:"price_scope,omitempty"`
+	PriceDerived       string           `json:"price_derived,omitempty"`
+	TaxesAndFees       float64          `json:"taxes_and_fees,omitempty"`
+	TaxesFeesIncluded  *bool            `json:"taxes_fees_included,omitempty"`
+	ChargeStatus       StayChargeStatus `json:"charge_status,omitzero"`
+	Currency           string           `json:"currency,omitempty"`
+	Refundable         *bool            `json:"refundable,omitempty"`
+	FreeCancellation   *bool            `json:"free_cancellation,omitempty"`
+	CancellationPolicy string           `json:"cancellation_policy,omitempty"`
+	Board              string           `json:"board,omitempty"`
+	BreakfastIncluded  *bool            `json:"breakfast_included,omitempty"`
+	OccupancyAdults    int              `json:"occupancy_adults,omitempty"`
+	OccupancyChildren  []int            `json:"occupancy_children,omitempty"`
+	Rooms              int              `json:"rooms,omitempty"`
+	PriceBasis         string           `json:"price_basis,omitempty"`
+	PriceConfidence    string           `json:"price_confidence,omitempty"`
+	CheckedAt          time.Time        `json:"checked_at,omitempty"`
+	ExpiresAt          time.Time        `json:"expires_at,omitempty"`
+	Freshness          string           `json:"freshness,omitempty"`
+	Warnings           []string         `json:"warnings,omitempty"`
 }
 
 // AccommodationEvidence records the machine-readable proof behind an
@@ -182,6 +184,7 @@ type AccommodationEvidence struct {
 	VerifiedTotalPrice   float64           `json:"verified_total_price,omitempty"`
 	TaxesAndFees         float64           `json:"taxes_and_fees,omitempty"`
 	TaxesFeesIncluded    *bool             `json:"taxes_fees_included,omitempty"`
+	ChargeStatus         StayChargeStatus  `json:"charge_status,omitzero"`
 	Currency             string            `json:"currency,omitempty"`
 	PriceBasis           string            `json:"price_basis,omitempty"`
 	PriceConfidence      string            `json:"price_confidence,omitempty"`
@@ -340,7 +343,9 @@ func EvaluateAccommodationOffer(need AccommodationNeed, offer AccommodationOffer
 	if offer.PriceBasis == PriceBasisLeadIn || offer.PriceConfidence == PriceConfidenceUnverified {
 		offer.Warnings = appendUniqueString(offer.Warnings, AccommodationWarningLeadInOnly)
 	}
-	if offer.TotalPrice > 0 && offer.TaxesFeesIncluded == nil {
+	if offer.TotalPrice > 0 && offer.ChargeStatus != (StayChargeStatus{}) {
+		offer.Warnings = offer.ChargeStatus.addWarnings(offer.Warnings)
+	} else if offer.TotalPrice > 0 && offer.TaxesFeesIncluded == nil {
 		offer.Warnings = appendUniqueString(offer.Warnings, AccommodationWarningTaxStatusUnknown)
 	}
 
@@ -382,6 +387,11 @@ func (o AccommodationOffer) FinalTripCostReady() bool {
 		o.PriceScope == "per_room" && o.Rooms > 1 ||
 		o.PriceScope == "per_person" && (o.OccupancyAdults != 1 || len(o.OccupancyChildren) > 0) {
 		return false
+	}
+	// A quote with excluded fees or tax is not a final total. OpenBNB
+	// publishes no separate, verified amount for every excluded charge.
+	if o.Source == "openbnb" || o.ChargeStatus != (StayChargeStatus{}) {
+		return truthyBoolPtr(o.TaxesFeesIncluded) && o.ChargeStatus.AllIncluded()
 	}
 	return o.TaxesFeesIncluded != nil
 }

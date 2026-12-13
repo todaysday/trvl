@@ -134,7 +134,8 @@ func splitOpenBNB(h models.HotelResult, need models.AccommodationNeed, opts hote
 			s.TaxesAndFees = *q.TaxesAndFees
 		}
 		s.Cancellation, s.Refundable = q.CancellationPolicy, q.Refundable
-		s.Confirmed = q.Availability == "available" && q.PriceConfidence == models.PriceConfidenceRoomLevel && q.TaxesFeesIncluded != nil && *q.TaxesFeesIncluded
+		s.Confirmed = q.Availability == "available" && q.PriceConfidence == models.PriceConfidenceRoomLevel &&
+			q.TaxesFeesIncluded != nil && *q.TaxesFeesIncluded && q.ChargeStatus.AllIncluded()
 		out = append(out, s)
 	}
 	return out

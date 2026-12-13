@@ -1,5 +1,26 @@
 # TravelMCP 2.0 verification record
 
+## 2.0.0-travelmcp.9
+
+The hybrid hotel fixtures use both list formats. They check identity
+conflicts, dated amounts, currency, missing references, cached quote age,
+deadlines and refusals. Flight and ground fixtures check bounded polling,
+partial responses, transport diagnostics, and reuse of earlier searches.
+Accommodation fixtures distinguish fees from taxes and verify uncertainty
+for split stays. Health tests separate dispatched requests from cache hits.
+Saved-page tests check ordering, reply size and distinct source references.
+
+Run the focused offline checks with
+
+```sh
+go test -short -count=1 ./internal/{flights,hotels,ground,searchctx,mcpbridge,travelmcp} ./mcp \
+  -run 'GoogleHealth|GoogleHybrid|GoogleCode13|FlightBridge|NativeReturnVariantsReuseEveryQuery|MCPTransportDiagnostics|Virail|PriceWinFlight|OpenBNBCharge|SavedPageDensity|CompactHotelReferences|ProviderHealthSurfaces|SavingsPass'
+```
+
+Live Google coverage, Virail completion rates and PriceWin elapsed times
+depend on the deployment and the upstream responses. Inspect provider
+health and gateway timings after deploying the paired gateway release.
+
 ## 2.0.0-travelmcp.8
 
 The offline Google tests compare RPC request payloads with the original

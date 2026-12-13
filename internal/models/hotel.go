@@ -91,6 +91,7 @@ type PriceSource struct {
 	Cabin               string           `json:"cabin,omitempty"`
 	TaxesAndFees        *float64         `json:"taxes_and_fees,omitempty"`
 	TaxesFeesIncluded   *bool            `json:"taxes_fees_included,omitempty"`
+	ChargeStatus        StayChargeStatus `json:"charge_status,omitzero"`
 	Refundable          *bool            `json:"refundable,omitempty"`
 	CancellationPolicy  string           `json:"cancellation_policy,omitempty"`
 	Board               string           `json:"board,omitempty"`
@@ -123,17 +124,18 @@ type PriceSource struct {
 // which rates are shown. Rich room data enables LLM reasoning about
 // room selection ("which room has a balcony?", "cheapest with breakfast?").
 type Room struct {
-	Name              string  `json:"name"`            // e.g. "Standard Double Room", "Superior Suite"
-	Price             float64 `json:"price,omitempty"` // price for this room type (for the searched guest count)
-	NightlyPrice      float64 `json:"nightly_price,omitempty"`
-	TotalPrice        float64 `json:"total_price,omitempty"`
-	PriceScope        string  `json:"price_scope,omitempty"`
-	PriceDerived      string  `json:"price_derived,omitempty"`
-	TaxesAndFees      float64 `json:"taxes_and_fees,omitempty"`
-	TaxesFeesIncluded *bool   `json:"taxes_fees_included,omitempty"`
-	Currency          string  `json:"currency,omitempty"`
-	Provider          string  `json:"provider,omitempty"`
-	ProviderURL       string  `json:"provider_url,omitempty"`
+	Name              string           `json:"name"`            // e.g. "Standard Double Room", "Superior Suite"
+	Price             float64          `json:"price,omitempty"` // price for this room type (for the searched guest count)
+	NightlyPrice      float64          `json:"nightly_price,omitempty"`
+	TotalPrice        float64          `json:"total_price,omitempty"`
+	PriceScope        string           `json:"price_scope,omitempty"`
+	PriceDerived      string           `json:"price_derived,omitempty"`
+	TaxesAndFees      float64          `json:"taxes_and_fees,omitempty"`
+	TaxesFeesIncluded *bool            `json:"taxes_fees_included,omitempty"`
+	ChargeStatus      StayChargeStatus `json:"charge_status,omitzero"`
+	Currency          string           `json:"currency,omitempty"`
+	Provider          string           `json:"provider,omitempty"`
+	ProviderURL       string           `json:"provider_url,omitempty"`
 	// Source is the channel that fetched this room; Provider is its seller.
 	Source             string               `json:"source,omitempty"`
 	SourceRefs         []SourceRef          `json:"source_refs,omitempty"`

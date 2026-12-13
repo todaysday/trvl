@@ -11,6 +11,7 @@ import (
 
 	"github.com/MikkoParkkola/trvl/internal/sources"
 	"github.com/MikkoParkkola/trvl/internal/telemetry"
+	"github.com/MikkoParkkola/trvl/internal/travelmcp"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 )
@@ -267,6 +268,7 @@ func (s *Server) wrapHandler(name string, inner ToolHandler) ToolHandler {
 		if category := searchCategory(name); category != "" {
 			capture = &searchCapture{category: category, server: s, tool: name}
 			ctx = context.WithValue(ctx, captureKey{}, capture)
+			ctx = travelmcp.WithGoogleHealth(ctx)
 		}
 		func() {
 			defer func() {

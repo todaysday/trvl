@@ -82,7 +82,7 @@ func TestSearchGoogleFlights_Code13OneUpstreamCall(t *testing.T) {
 	if !errors.Is(err, models.ErrRateLimited) {
 		t.Fatalf("first err = %v, want rate limited", err)
 	}
-	if !strings.Contains(err.Error(), "quota refusal (code 13)") {
+	if !strings.Contains(err.Error(), "RPC code 13") || strings.Contains(err.Error(), "quota refusal") {
 		t.Fatalf("first err = %q, want the wrb code", err)
 	}
 

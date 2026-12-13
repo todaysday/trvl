@@ -173,7 +173,7 @@ When Google Flights refuses a search with code 13, check
 may still limit requests at that time. Code 9 produces `GOOGLE_DECLINED`
 without an assumed retry time. Either refusal suppresses background searches
 for adjacent dates. A mixed search keeps the other providers' results.
-For a Google-only search, `suggestions` can offer a separate Kiwi or PriceWin
+For a Google-only search, `suggestions` can offer a separate Kiwi, PriceWin or Go2Trip
 query with the same trip and filters. The caller decides whether to run it.
 
 ## Discovering providers, sellers and filters
@@ -311,14 +311,24 @@ There is one provider status and one seller inventory for Google Hotels.
 
 | Request | Google search behavior |
 | --- | --- |
-| Compatible single-room discovery without an explicit price sort | One AtySUc RPC batch. A display price without a confirmed unit cannot establish a nightly or full-stay total. |
-| Ordinary discovery with explicit price sorting, price bounds, room enrichment or multiple pages | HTML search. The default is one page. Request additional coverage with `max_pages`. |
+| Compatible single-room discovery without an explicit price sort | One AtySUc RPC batch. When prices lack a unit, a complementary HTML page can supply dated nightly estimates. |
+| Ordinary discovery with explicit price sorting, price bounds, room enrichment or multiple pages | HTML search. A compatible single-page search may use one RPC batch to recover missing property references. Request additional coverage with `max_pages`. |
 | One room with supported amenities, `brands`, `special_offers: true`, vacation rentals or `sort: "review_count"` | One filtered RPC batch even with a higher `max_pages`. Results carry `partial` with reason `google_filtered_batch`. |
 | Multiple rooms | Ordinary search. Google brand families and special offers require one room. |
 
 The RPC-only filters take precedence over ordinary discovery. One returned
 RPC batch is marked partial. Only an incompatible response shape on an
 ordinary RPC permits one HTML fallback. A refusal stops Google requests.
+
+For compatible single-room searches, the complementary list has up to
+four seconds inside the original deadline. Results keep their primary
+order. The join requires an unambiguous match in both directions by
+property ID or by exact name and coordinates within 25 metres. The amount
+comes from a dated HTML quote in the requested currency. Look for
+`google_html_nightly_estimate` and a derived total. A display amount with
+unknown units stays provisional. A failed supplement preserves the primary
+results. Filtered RPC-only searches keep their original filters.
+
 Google Hotels discovery and Google Flights searches each use a 20-second
 budget within the caller's deadline. Verification and other providers have
 their own budgets. An RPC code 13 without a quota signal pauses the affected
@@ -349,6 +359,13 @@ Use `list_amenities` to see which amenities Google accepts.
 
 The MCP inputs mirror the [community branch of the Airbnb fork](https://github.com/todaysday/mcp-server-airbnb/tree/fae6bfd60d65b534cce1be4119799908f3206363).
 Use `search_hotels` for discovery or `search_accommodations` for room offers.
+
+OpenBNB quotes carry `charge_status`. Read `taxes` and `fees` independently
+as `included`, `excluded` or `unknown`. The corresponding evidence fields
+show how the adapter reached each conclusion. A notice about fees alone
+leaves tax inclusion unknown. Conflicting indications, an approximate total
+or an unconfirmed charge prevent `final_trip_cost_ready` for the stay,
+including an itinerary with a move.
 The following request explores up to two additional windows if moving is possible.
 
 ```json
@@ -907,6 +924,15 @@ becoming room-level prices. Google seller minima remain provisional.
 PriceWin Booking envelopes without a published normalized room schema are
 retained in `source_details` without manufacturing room-level fields.
 
+PriceWin flight searches share a 20-second provider budget across startup,
+polling and pages. A session-only reply starts polling immediately. Pages
+request up to 100 rows and advance by the number received. A later timeout
+can return the last available snapshot as partial. Searches using flight
+bridges avoid speculative lookups for savings on other dates and routes.
+
+Virail receives city names for recognized airport codes. A text-only list
+must match the requested route, date and count. A text-only empty answer
+lacks a completion signal, so availability remains unknown.
 Virail does not select a flight cabin or price a round trip in one request.
 Its connecting summaries lack full segments and cannot establish through-ticket
 or mixed-currency certainty. PriceWin's two one-way directions use trvl's
@@ -926,6 +952,9 @@ Read the list indicated by `result.section` and follow `result.next_page_token`
 until absent. A page contains one section, with its original `captured_at`,
 `from_snapshot: true` and `page_count` for this page. Keep the original
 coverage and price warnings. Reading a saved page never contacts providers.
+Discovery rows omit repeated links and identical nested references. The
+final two saved pages of a section can share rows to avoid a sparse tail.
+The order and distinct reference IDs are preserved.
 Provider cursors request new results separately. A page can expire or be
 evicted. On `status: "expired"` repeat the search. On `page_unavailable: true`
 narrow it. A search saves up to 64 extra pages within the shared disk limit.
@@ -973,6 +1002,10 @@ array alone does not establish that no transport or accommodation exists.
 
 `provider_health` reports complete successes in `success_rate` and includes
 partial calls with results in `usable_rate`. Check `partial_count` separately.
+Native `google_hotels` and `google_flights` rows count dispatched searches.
+An optional complementary hotel page counts with its primary search. Local
+cache hits and cooldown skips do not count as new attempts. Each direction
+of a composed flight search can have its own attempt.
 Retired `ghotels` history stays on disk and is excluded from active reports.
 Two slots serve local catalog and saved-page reads even when all four
 search slots are in use.

@@ -46,7 +46,7 @@ func TestGoogleDiscoveryDefaultAndDatedPriceCache(t *testing.T) {
 			var calls atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
-				if rpc {
+				if rpc && r.Method == "POST" {
 					if r.Method != "POST" || !strings.Contains(r.FormValue("f.req"), "AtySUc") {
 						t.Errorf("wrong RPC request %v", r.URL)
 					}
@@ -69,6 +69,11 @@ func TestGoogleDiscoveryDefaultAndDatedPriceCache(t *testing.T) {
 			run := func(ctx context.Context, options HotelSearchOptions, expected int32, cached bool) models.HotelResult {
 				t.Helper()
 				res, call, err := searchHotelsCall(ctx, client, "Test", options)
+				// Ordinary RPC discovery also asks for one dated HTML page.
+				// The fixture's unrelated HTML row must not change the RPC price.
+				if rpc {
+					expected *= 2
+				}
 				if err != nil || res == nil || len(res.Hotels) != 1 || calls.Load() != expected {
 					t.Fatalf("result=%+v err=%v count=%d expected %d", res, err, calls.Load(), expected)
 				}

@@ -199,10 +199,7 @@ func mapOpenBNB(m map[string]any, req HotelRequest) (models.HotelResult, bool) {
 	q.AvailabilityLabel = text(availability, "label")
 	q.CoveredRequestedNights = optionalInt(availability["coveredRequestedNights"])
 	q.SourceRefs = []models.SourceRef{sourceRef("openbnb", "airbnb", id, u)}
-	taxes, fees := boolean(pricing["taxesIncluded"]), boolean(pricing["feesIncluded"])
-	if taxes != nil && fees != nil {
-		q.TaxesFeesIncluded = ptr(*taxes && *fees)
-	}
+	q.ChargeStatus, q.TaxesFeesIncluded = openBNBCharges(pricing)
 	q.Warnings = stringsList(pricing["notes"])
 	if q.CheckIn != req.CheckIn || q.CheckOut != req.CheckOut || q.Availability != "exact_dates" {
 		q.Warnings = append(q.Warnings, "quote_does_not_confirm_full_requested_stay")

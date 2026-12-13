@@ -17,6 +17,7 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/providers"
 	"github.com/MikkoParkkola/trvl/internal/searchctx"
 	"github.com/MikkoParkkola/trvl/internal/sources"
+	"github.com/MikkoParkkola/trvl/internal/travelmcp"
 )
 
 var (
@@ -301,6 +302,7 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 	// any compatible parse fallback. Other providers keep the parent context.
 	googleCtx, cancelGoogle := context.WithTimeout(ctx, googleDiscoveryTimeout)
 	defer cancelGoogle()
+	googleCtx, recordGoogle := travelmcp.ObserveGoogleSearch(googleCtx, "google_hotels", "hotels")
 	var useGoogleRPC bool
 	if !sources.Allows(opts.Sources, "google_hotels") {
 		sortOrders = nil
@@ -331,6 +333,12 @@ googleSearch:
 			if !current.cached {
 				call.note(0, err)
 			}
+			if current.supplemented {
+				call.note(0, current.supplementErr)
+				if current.supplementErr == nil {
+					HotelRateManager.RecordRequest("google")
+				}
+			}
 			if err != nil {
 				if sortIdx == 0 && page == 0 {
 					googlePrimaryErr = err
@@ -350,6 +358,10 @@ googleSearch:
 				break
 			}
 			rawBatches = append(rawBatches, tagHotelSource(current.Hotels, "google_hotels"))
+			if current.supplementErr != nil {
+				googlePageErr = current.supplementErr
+				break googleSearch
+			}
 			if opts.googleLookup && opts.Scope == SearchScopeProperty && page+1 < pageLimit {
 				if match := findBestNameMatch(current.Hotels, googleLocation); match != nil && hotelIDIsGooglePlaceID(match.HotelID) {
 					break
@@ -400,6 +412,12 @@ googleSearch:
 		})
 	default:
 		addProviderStatus(hotelProviderStatusFromResults("google_hotels", "Google Hotels", googleRows))
+	}
+
+	// Only the Google status has been appended at this point. Bridge
+	// outcomes are collected separately below.
+	if len(providerStatuses) > 0 && providerStatuses[0].ID == "google_hotels" {
+		recordGoogle(providerStatuses[0])
 	}
 
 	// Run parallel searches against Trivago, optional Booking.com, and

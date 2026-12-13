@@ -18,6 +18,8 @@ type parseResult struct {
 	rpc            bool  // actual list route, including a possible fallback
 	cached         bool  // a cache hit is not a fresh provider response
 	fallbackErr    error // failed RPC before a successful or failed HTML attempt
+	supplemented   bool  // made a second live request for prices or references
+	supplementErr  error
 }
 
 // parseHotelsFromPage extracts hotel data from a Google Travel Hotels HTML page.
@@ -236,6 +238,15 @@ func extractOrganicHotels(data any, currency string) []models.HotelResult {
 			}
 
 			hotel := parseOrganicHotel(hotelEntry, currency)
+			// Only dated organic HTML rows can supply a nightly price to
+			// another list. Keep echoed dates separate from requested dates.
+			if hotel.Price > 0 && googleRPCText(hotelEntry, 6, 1, 3) != "" && googleRPCAt(hotelEntry, 6, 1, 4) != nil {
+				hotel.Sources = []models.PriceSource{{
+					Provider: "google_hotels", Price: hotel.Price, Currency: hotel.Currency,
+					CheckIn:  googleRPCDate(googleRPCAt(hotelEntry, 6, 1, 4, 0)),
+					CheckOut: googleRPCDate(googleRPCAt(hotelEntry, 6, 1, 4, 1)),
+				}}
+			}
 			// Only fall back to an opaque key on a card with no native ID.
 			// Existing HTML cards keep their price and review detail route.
 			if hotel.HotelID == "" && ValidGoogleEntityKey(googleRPCText(hotelEntry, 20)) {
@@ -477,6 +488,9 @@ func extractSponsoredHotels(data any, currency string) []models.HotelResult {
 //	[20] = [?, ?, null, exact_price, ...]
 func parseSponsoredHotel(entry []any, currency string) models.HotelResult {
 	h := models.HotelResult{Currency: currency}
+	if key := sponsoredEntity(googleRPCText(entry, 1)); key != "" {
+		h.SourceRefs = []models.SourceRef{{Source: "google_hotels", Namespace: GoogleEntityNamespace, ID: key}}
+	}
 
 	// [0] = hotel name
 	if len(entry) > 0 {

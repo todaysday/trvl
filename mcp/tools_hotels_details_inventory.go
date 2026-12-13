@@ -58,6 +58,7 @@ func accommodationOffersFromRooms(hotel models.HotelResult, rooms []hotels.RoomT
 				PriceScope:        selectedQuote.PriceScope, PriceDerived: selectedQuote.PriceDerived,
 				TaxesAndFees:      selectedQuote.TaxesAndFees,
 				TaxesFeesIncluded: selectedQuote.TaxesFeesIncluded,
+				ChargeStatus:      selectedQuote.ChargeStatus,
 				Currency:          selectedQuote.Currency,
 				PriceBasis:        basis,
 				PriceConfidence:   confidence,

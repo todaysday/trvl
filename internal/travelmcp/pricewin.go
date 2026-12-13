@@ -17,6 +17,18 @@ import (
 
 const priceWinPageSize = 50
 
+// A typical domestic search has more than 50 flight rows. Request a larger
+// bounded snapshot and still honor short pages and totalOutbound.
+const priceWinFlightPageSize = 100
+
+func priceWinFlightLimit(schema any) int {
+	properties := object(object(schema)["properties"])
+	if upper := optionalInt(object(properties["limit"])["maximum"]); upper != nil && *upper > 0 {
+		return min(*upper, priceWinFlightPageSize)
+	}
+	return priceWinFlightPageSize
+}
+
 // PriceWin may return fewer rows than requested, including on the initial
 // snapshot. Advance by raw rows, before parsing, merging or local filtering.
 // A repeated page is a partial result, not evidence that pagination finished.
@@ -321,6 +333,11 @@ func searchPriceWinFlights(ctx context.Context, c *mcpbridge.Client, req FlightR
 	session := text(m, "sessionId")
 	var flights []models.FlightResult
 	var parseErr error
+	limit := priceWinFlightPageSize
+	if poll := c.Tools()["poll_flight_results"]; poll != nil {
+		limit = priceWinFlightLimit(poll.InputSchema)
+	}
+	firstPoll := true
 	for {
 		if _, ok := m["outboundFlights"]; ok {
 			items, e := mapPriceWinFlights(m, req)
@@ -328,7 +345,9 @@ func searchPriceWinFlights(ctx context.Context, c *mcpbridge.Client, req FlightR
 				// Preserve earlier offers even when the terminal failure has
 				// an empty or incomplete snapshot.
 				flights = append(flights, items...)
-			} else {
+			} else if len(items) > 0 || settled(m) {
+				// A processing poll can be empty while the next sites load.
+				// Keep the previous snapshot for a subsequent timeout.
 				flights = items
 			}
 			parseErr = e
@@ -339,10 +358,15 @@ func searchPriceWinFlights(ctx context.Context, c *mcpbridge.Client, req FlightR
 		if session == "" {
 			return flights, errors.New("PriceWin flight search has no session ID")
 		}
-		if err := pausePoll(ctx); err != nil {
-			return flights, err
+		// Ask for the initial snapshot immediately when the start response
+		// was only a session ID. Keep the normal cadence between polls.
+		if !firstPoll || len(flights) > 0 {
+			if err := pausePoll(ctx); err != nil {
+				return flights, err
+			}
 		}
-		r, err = c.Call(ctx, "poll_flight_results", map[string]any{"sessionId": session, "offset": 0, "limit": priceWinPageSize})
+		firstPoll = false
+		r, err = c.Call(ctx, "poll_flight_results", map[string]any{"sessionId": session, "offset": 0, "limit": limit})
 		if err != nil {
 			return flights, err
 		}
@@ -362,7 +386,7 @@ func searchPriceWinFlights(ctx context.Context, c *mcpbridge.Client, req FlightR
 		if session == "" {
 			return flights, errors.New("PriceWin flight pagination requires its session ID")
 		}
-		r, err = c.Call(ctx, "poll_flight_results", map[string]any{"sessionId": session, "offset": pager.offset, "limit": priceWinPageSize})
+		r, err = c.Call(ctx, "poll_flight_results", map[string]any{"sessionId": session, "offset": pager.offset, "limit": limit})
 		if err != nil {
 			return flights, err
 		}

@@ -7,6 +7,24 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/models"
 )
 
+// A merged listing can carry both an identified property and the same
+// channel's bare link. Keep every distinct ID, namespace and quote kind.
+func compactHotelRefs(refs []models.SourceRef) []models.SourceRef {
+	if len(refs) < 2 {
+		return refs
+	}
+	type link struct{ source, url string }
+	identified := make(map[link]bool)
+	for _, r := range refs {
+		if r.Kind == "" && r.ID != "" && r.URL != "" {
+			identified[link{r.Source, r.URL}] = true
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(refs), func(r models.SourceRef) bool {
+		return r.ID == "" && r.Kind == "" && r.Namespace == "" && identified[link{r.Source, r.URL}]
+	})
+}
+
 // Compact the display copy only. Keep the original provider evidence for
 // captureHotels, price verification, comparisons and detail lookups.
 func discoveryRows(hotels []models.HotelResult, rooms bool) []models.HotelResult {
@@ -16,6 +34,7 @@ func discoveryRows(hotels []models.HotelResult, rooms bool) []models.HotelResult
 		if len(h.SourceRefs) == 0 {
 			continue
 		}
+		h.SourceRefs = compactHotelRefs(h.SourceRefs)
 		// Galleries and raw provider responses belong to individual details.
 		// Preserve rating scales and any indication that filters were relaxed.
 		details := make([]models.HotelSourceDetails, 0, len(h.SourceDetails))
@@ -36,7 +55,8 @@ func discoveryRows(hotels []models.HotelResult, rooms bool) []models.HotelResult
 			if s.BookingURL == h.BookingURL {
 				s.BookingURL = ""
 			}
-			if reflect.DeepEqual(s.SourceRefs, h.SourceRefs) {
+			s.SourceRefs = compactHotelRefs(s.SourceRefs)
+			if slices.Equal(s.SourceRefs, h.SourceRefs) {
 				s.SourceRefs = nil
 			}
 		}

@@ -284,7 +284,7 @@ func providerHealthTool() ToolDef {
 	return ToolDef{
 		Name:        "provider_health",
 		Title:       "Provider Health Summary",
-		Description: "Shows per-provider health statistics aggregated from the local health log (~/.trvl/health.jsonl): completed and partial calls, usable responses, result counts, average latency and last error. Use this to diagnose which external providers are failing or slow.",
+		Description: "Shows local health statistics for native Google searches, adapters and external providers. Includes complete and partial calls, usable responses, result counts, average latency and last error. Google cache hits and cooldown skips do not count as requests.",
 		InputSchema: InputSchema{
 			Type:       "object",
 			Properties: map[string]Property{},
@@ -359,6 +359,9 @@ func handleProviderHealth(_ context.Context, _ map[string]any, _ ElicitFunc, _ S
 	fork := map[string]map[string]any{}
 	for _, entry := range listForkSources() {
 		fork[entry["id"].(string)] = entry
+	}
+	for id, name := range map[string]string{"google_hotels": "Google Hotels", "google_flights": "Google Flights"} {
+		fork[id] = map[string]any{"name": name, "type": "native", "configuration_status": "built_in"}
 	}
 
 	type row struct {

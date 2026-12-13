@@ -260,6 +260,16 @@ func hotelVerifiedRateSchema() map[string]interface{} {
 	}
 }
 
+func stayChargeStatusSchema() map[string]interface{} {
+	return map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+		"taxes":          schemaStringDesc("Tax inclusion in this quote. One of included, excluded or unknown."),
+		"fees":           schemaStringDesc("Fee inclusion in this quote. One of included, excluded or unknown."),
+		"taxes_evidence": schemaString(), "fees_evidence": schemaString(),
+		"total_source": schemaStringDesc("Origin of the stay total, such as breakdown or display."),
+		"approximate":  schemaBoolDesc("A rounded or otherwise approximate stay total cannot confirm final cost."),
+	}}
+}
+
 func accommodationOfferSchema() map[string]interface{} {
 	return map[string]interface{}{
 		"type": "object",
@@ -292,6 +302,7 @@ func accommodationOfferSchema() map[string]interface{} {
 			"total_price":            schemaNum(),
 			"taxes_and_fees":         schemaNum(),
 			"taxes_fees_included":    schemaBoolDesc("Whether taxes and fees are included in total_price when known."),
+			"charge_status":          stayChargeStatusSchema(),
 			"currency":               schemaString(),
 			"price_basis":            schemaStringDesc("room_nightly, room_total, tax_inclusive_total, or lead_in."),
 			"price_confidence":       schemaStringDesc("room_level, verified, or unverified."),
@@ -329,6 +340,7 @@ func roomInventoryQuoteSchema() map[string]interface{} {
 			"total_price":         schemaNum(),
 			"taxes_and_fees":      schemaNum(),
 			"taxes_fees_included": schemaBoolDesc("Whether taxes and fees are included in total_price when known."),
+			"charge_status":       stayChargeStatusSchema(),
 			"currency":            schemaString(),
 			"refundable":          schemaBoolDesc("Whether the provider rate is refundable when known."),
 			"free_cancellation":   schemaBoolDesc("Whether the provider rate has free cancellation when known."),
@@ -602,6 +614,7 @@ func roomTypeFromSearchRoom(hotel models.HotelResult, room models.Room, need mod
 			TotalPrice:         total,
 			TaxesAndFees:       room.TaxesAndFees,
 			TaxesFeesIncluded:  room.TaxesFeesIncluded,
+			ChargeStatus:       room.ChargeStatus,
 			Currency:           strings.ToUpper(strings.TrimSpace(room.Currency)),
 			Refundable:         refundable,
 			FreeCancellation:   freeCancellation,
@@ -706,7 +719,7 @@ func propertyLevelRoomsFromHotelSources(hotel models.HotelResult, need models.Ac
 				Source:           source.Provider, RateID: source.RateID,
 				NightlyPrice: nightly, TotalPrice: total, LeadInPrice: lead,
 				PriceDerived: derived, PriceScope: source.PriceScope,
-				TaxesAndFees: taxes, TaxesFeesIncluded: source.TaxesFeesIncluded,
+				TaxesAndFees: taxes, TaxesFeesIncluded: source.TaxesFeesIncluded, ChargeStatus: source.ChargeStatus,
 				Refundable: source.Refundable, CancellationPolicy: source.CancellationPolicy, Board: source.Board,
 				OccupancyChildren: append([]int(nil), source.ChildrenAges...),
 				Warnings:          append([]string(nil), source.Warnings...),

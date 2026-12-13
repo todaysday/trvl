@@ -1,0 +1,270 @@
+package hotels
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/MikkoParkkola/trvl/internal/batchexec"
+	"github.com/MikkoParkkola/trvl/internal/models"
+)
+
+func hybridHTML(t *testing.T, entries ...map[string]any) []byte {
+	t.Helper()
+	var list []any
+	for _, e := range entries {
+		list = append(list, []any{nil, e})
+	}
+	body, err := json.Marshal([]any{[]any{[]any{[]any{nil, list}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []byte(strings.Repeat(" ", 1024) + "AF_initDataCallback({key:'ds:0', data:" + string(body) + "});")
+}
+
+func TestGoogleHybridDatedPriceAndCache(t *testing.T) {
+	var posts, gets atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodPost {
+			posts.Add(1)
+			writeDiscoveryRPC(t, w, []any{googleRPCExample()})
+			return
+		}
+		gets.Add(1)
+		q := req.URL.Query()
+		if q.Get("sort") != "8" || q.Get("dates") != "2027-09-10,2027-09-13" ||
+			q.Get("adults") != "2" || q.Get("rooms") != "1" || q.Get("currency") != "USD" {
+			t.Errorf("incorrect HTML query: %v", q)
+		}
+		entry := googleRPCExample()
+		googleRPCAt(entry, 6, 2, 1).([]any)[4] = 112.0
+		other := googleRPCExample()
+		other[1], other[9] = "Other", "/g/different"
+		_, _ = w.Write(hybridHTML(t, map[string]any{"397419284": []any{entry}}, map[string]any{"397419284": []any{other}}))
+	}))
+	defer srv.Close()
+	client, closeCache := batchexec.NewCachedTestClient(srv.URL)
+	defer closeCache()
+	opts := discoveryOptions()
+	opts.Sort, opts.DefaultSort = "price", true
+	fetch := func(cached bool) models.HotelResult {
+		t.Helper()
+		res, call, err := searchHotelsCall(context.Background(), client, "Example", opts)
+		if err != nil || len(res.Hotels) != 1 || cached == call.answered() || !cached && len(call.events) != 2 {
+			t.Fatalf("err=%v result=%+v events=%+v", err, res, call.events)
+		}
+		h := res.Hotels[0]
+		if h.Price != 112 || h.NightlyPrice != 112 || h.TotalPrice != 336 || h.PriceDerived != "total_price" ||
+			h.PriceBasis != models.PriceBasisLeadIn || h.PriceConfidence != models.PriceConfidenceUnverified ||
+			len(h.SourceRefs) < 2 || h.SourceRefs[0].ID != googleRPCExampleKey ||
+			slices.Contains(h.PriceWarnings, models.PriceWarningUnknownHotelUnit) ||
+			!slices.Contains(h.PriceWarnings, "google_html_nightly_estimate") ||
+			slices.Contains(h.PriceWarnings, models.PriceWarningCachedSearch) != cached {
+			t.Fatalf("unexpected quote %+v", h)
+		}
+		return h
+	}
+	first, second := fetch(false), fetch(true)
+	if !second.RetrievedAt.Equal(first.RetrievedAt) {
+		t.Fatal("cache lost original observation")
+	}
+	opts.DefaultSort = false
+	list, call, err := searchHotelsCall(context.Background(), client, "Example", opts)
+	if err != nil || call.answered() || len(list.Hotels) != 2 || posts.Load() != 1 || gets.Load() != 1 {
+		t.Fatalf("reusing the accompanying HTML page changed coverage or repeated a request: %+v %v", list, err)
+	}
+	opts.DefaultSort, opts.ForceRefresh = true, true
+	fetch(false)
+	if posts.Load() != 2 || gets.Load() != 2 {
+		t.Fatal("force refresh must bypass both list caches")
+	}
+}
+
+func TestGoogleHybridHTMLPrimaryRestoresUniqueReference(t *testing.T) {
+	var count atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		count.Add(1)
+		if req.Method == http.MethodPost {
+			writeDiscoveryRPC(t, w, []any{googleRPCExample()})
+			return
+		}
+		ad := make([]any, 21)
+		ad[0], ad[2], ad[16] = "Example Hotel", "USD 110", []any{40.70001, -73.9}
+		_, _ = w.Write(hybridHTML(t, map[string]any{"300000000": []any{nil, nil, []any{ad}}}))
+	}))
+	defer srv.Close()
+	opts := discoveryOptions()
+	opts.Sort = "price"
+	res, call, err := searchHotelsCall(context.Background(), batchexec.NewTestClient(srv.URL), "Test", opts)
+	if err != nil || count.Load() != 2 || len(call.events) != 2 || len(res.Hotels) != 1 {
+		t.Fatalf("HTML result %+v err %v calls %d", res, err, count.Load())
+	}
+	h := res.Hotels[0]
+	if h.Price != 110 || len(h.SourceRefs) < 2 || h.SourceRefs[0].ID != googleRPCExampleKey || h.HotelID != googleRPCExample()[9] {
+		t.Fatalf("lost HTML quote or RPC references: %+v", h)
+	}
+}
+
+func TestGoogleHybridRejectsUncertainMatches(t *testing.T) {
+	opts := discoveryOptions()
+	for _, name := range []string{"ambiguous RPC", "ambiguous HTML", "date mismatch", "currency mismatch", "missing dates", "conflicting ID", "different location", "name alone"} {
+		t.Run(name, func(t *testing.T) {
+			rpc := []models.HotelResult{googleRPCRow(googleRPCExample(), opts)}
+			html := []models.HotelResult{{Name: rpc[0].Name, Lat: rpc[0].Lat, Lon: rpc[0].Lon, Price: 112, Currency: "USD", Sources: []models.PriceSource{{
+				Price: 112, Currency: "USD", CheckIn: opts.CheckIn, CheckOut: opts.CheckOut,
+			}}}}
+			switch name {
+			case "ambiguous RPC":
+				rpc = append(rpc, rpc[0])
+			case "ambiguous HTML":
+				html = append(html, html[0])
+			case "date mismatch":
+				html[0].Sources[0].CheckOut = "2027-09-17"
+			case "currency mismatch":
+				html[0].Sources[0].Currency = "EUR"
+			case "missing dates":
+				html[0].Sources[0].CheckIn = ""
+			case "conflicting ID":
+				html[0].HotelID = "/g/conflict"
+			case "different location":
+				html[0].Lat += 0.1
+			case "name alone":
+				html[0].Lat = 0
+			}
+			joinGoogleLists(rpc, html, opts)
+			if rpc[0].Price != 90 || !slices.Contains(rpc[0].Sources[0].Warnings, models.PriceWarningUnknownHotelUnit) {
+				t.Fatal("changed an unverified amount")
+			}
+			if name != "date mismatch" && name != "currency mismatch" && name != "missing dates" && len(html[0].SourceRefs) > 0 {
+				t.Fatal("gave an ID to an ambiguous row")
+			}
+		})
+	}
+}
+
+func TestGoogleHybridStopsOnRefusalAndBoundsWait(t *testing.T) {
+	for _, mode := range []string{"limited", "deadline", "filter"} {
+		t.Run(mode, func(t *testing.T) {
+			freshRateManager(t)
+			var count atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				count.Add(1)
+				if r.Method == http.MethodPost {
+					writeDiscoveryRPC(t, w, []any{googleRPCExample()})
+					return
+				}
+				if mode == "deadline" {
+					select {
+					case <-r.Context().Done():
+					case <-time.After(2 * time.Second):
+					}
+				}
+				w.WriteHeader(http.StatusTooManyRequests)
+			}))
+			defer srv.Close()
+			opts := discoveryOptions()
+			opts.SpecialOffers = mode == "filter"
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			defer cancel()
+			page, err := fetchGoogleHotelPage(ctx, batchexec.NewTestClient(srv.URL), "Test", opts, 0, "")
+			if err != nil || len(page.Hotels) != 1 || ctx.Err() != nil || page.Hotels[0].Price != 90 {
+				t.Fatalf("lost original RPC page: %v %+v", err, page)
+			}
+			if mode == "filter" {
+				if count.Load() != 1 || page.supplemented {
+					t.Fatal("broadened RPC-only filter")
+				}
+				return
+			}
+			want := models.ErrRateLimited
+			if mode == "deadline" {
+				want = context.DeadlineExceeded
+			}
+			if count.Load() != 2 || !page.supplemented || !errors.Is(page.supplementErr, want) {
+				t.Fatalf("err=%v calls=%d", page.supplementErr, count.Load())
+			}
+		})
+	}
+}
+
+func TestGoogleHybridDirectSponsoredLink(t *testing.T) {
+	path := "/travel/hotels/entity/" + googleRPCExampleKey
+	for _, u := range []string{path, "https://www.google.com" + path + "/prices?foo=1"} {
+		h := parseSponsoredHotel([]any{"Test", u}, "USD")
+		if !googleHasDetailRef(h) || h.SourceRefs[0].ID != googleRPCExampleKey {
+			t.Fatalf("missing direct link %s", u)
+		}
+	}
+	for _, u := range []string{"https://example.org" + path, "https://www.google.com/url?url=" + path, "https://www.google.com/travel/hotels/entity/invalid", "https://google.com@example.com" + path, "//example.com" + path} {
+		if sponsoredEntity(u) != "" {
+			t.Fatal("trusted non-entity link")
+		}
+	}
+}
+
+func TestGoogleHybridSupplementRefusalPreservesPrimary(t *testing.T) {
+	freshRateManager(t)
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method == http.MethodPost {
+			writeDiscoveryRPC(t, w, []any{googleRPCExample()})
+			return
+		}
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	client, closeCache := batchexec.NewCachedTestClient(srv.URL)
+	defer closeCache()
+	ctx := WithHotelSearchCache(t.Context())
+	res, call, err := searchHotelsCall(ctx, client, "Test", discoveryOptions())
+	if err != nil || len(res.Hotels) != 1 || !call.answered() || !errors.Is(call.refusal(), models.ErrRateLimited) ||
+		!errors.Is(googleListRefusal(ctx), models.ErrRateLimited) || res.Hotels[0].TotalPrice != 0 {
+		t.Fatalf("lost original quote or rate limit, got %+v, err=%v, call=%+v", res, err, call)
+	}
+	if row := googleRowOf(t, res.ProviderStatuses); row.Status != models.StatusRateLimited || row.Results != 1 {
+		t.Fatalf("lost refusal status %+v", row)
+	}
+	cached, call, err := searchHotelsCall(ctx, client, "Test", discoveryOptions())
+	if err != nil || len(cached.Hotels) != 1 || call.answered() || calls.Load() != 2 {
+		t.Fatalf("repeated requests after refusal: %+v %v calls=%d", cached, err, calls.Load())
+	}
+}
+
+func TestGoogleHybridReusesDatedHTMLWithoutRedating(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method == http.MethodPost {
+			writeDiscoveryRPC(t, w, []any{googleRPCExample()})
+			return
+		}
+		_, _ = w.Write(hybridHTML(t, map[string]any{"397419284": []any{googleRPCExample()}}))
+	}))
+	defer srv.Close()
+	client, closeCache := batchexec.NewCachedTestClient(srv.URL)
+	defer closeCache()
+	opts := discoveryOptions()
+	opts.Sort = "price"
+	first, _, err := searchHotelsCall(t.Context(), client, "Test", opts)
+	if err != nil || len(first.Hotels) != 1 || calls.Load() != 1 {
+		t.Fatal("a dated HTML row with a native ID needs no additional lookup")
+	}
+	opts.DefaultSort = true
+	second, _, err := searchHotelsCall(t.Context(), client, "Test", opts)
+	if err != nil || len(second.Hotels) != 1 || calls.Load() != 2 {
+		t.Fatalf("err=%v second=%+v calls=%d", err, second, calls.Load())
+	}
+	h := second.Hotels[0]
+	if !h.RetrievedAt.Equal(first.Hotels[0].RetrievedAt) || h.TotalPrice != 270 || h.Freshness != models.FreshnessRecent ||
+		!slices.Contains(h.PriceWarnings, models.PriceWarningCachedSearch) {
+		t.Fatalf("cached price must preserve origin and age: %+v", h)
+	}
+}

@@ -101,7 +101,7 @@ func enrichOpenBNB(h models.HotelResult, m map[string]any, req HotelRequest) (mo
 		return h, nil
 	}
 	pricing := object(booking["pricing"])
-	if text(booking, "pricingStatus") != "quoted" || text(pricing, "checkin") != req.CheckIn || text(pricing, "checkout") != req.CheckOut {
+	if text(booking, "pricingStatus") != "quoted" || pricing["datesMatchPrice"] == false || text(pricing, "checkin") != req.CheckIn || text(pricing, "checkout") != req.CheckOut {
 		h.PriceWarnings = append(h.PriceWarnings, "openbnb_quote_has_no_matching_price")
 		return h, nil
 	}
@@ -123,16 +123,13 @@ func enrichOpenBNB(h models.HotelResult, m map[string]any, req HotelRequest) (mo
 	if checked, err := time.Parse(time.RFC3339Nano, text(booking, "checkedAt")); err == nil {
 		q.RetrievedAt = checked
 	}
-	taxes, fees := boolean(pricing["taxesIncluded"]), boolean(pricing["feesIncluded"])
-	if taxes != nil && fees != nil {
-		q.TaxesFeesIncluded = ptr(*taxes && *fees)
-	}
+	q.ChargeStatus, q.TaxesFeesIncluded = openBNBCharges(pricing)
 	h.Sources = append(h.Sources, q)
 	room := models.Room{Name: first(text(listing, "title"), h.Name), Source: "openbnb", Provider: "Airbnb", ProviderURL: u, SourceRefs: refs,
 		Price: amount, Currency: q.Currency, PriceBasis: basis, PriceConfidence: q.PriceConfidence, MaxGuests: int(number(listing["personCapacity"])),
 		CheckIn: q.CheckIn, CheckOut: q.CheckOut, RequestedCheckIn: q.RequestedCheckIn, RequestedCheckOut: q.RequestedCheckOut,
 		Adults: q.Adults, ChildrenAges: q.ChildrenAges, Rooms: q.Rooms, TaxesFeesIncluded: q.TaxesFeesIncluded, CancellationPolicy: q.CancellationPolicy,
-		Description: detail.Description, Amenities: amenities}
+		ChargeStatus: q.ChargeStatus, Description: detail.Description, Amenities: amenities}
 	room.NightlyPrice, room.TotalPrice, room.PriceScope, room.PriceDerived = q.NightlyPrice, q.TotalPrice, q.PriceScope, q.PriceDerived
 	h.RoomTypes = append(h.RoomTypes, room)
 	return h, nil

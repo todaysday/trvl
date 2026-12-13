@@ -3,6 +3,7 @@ package flights
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/MikkoParkkola/trvl/internal/destinations"
@@ -12,6 +13,20 @@ import (
 )
 
 const bridgeResultGrace = time.Second
+
+func usedFlightBridge(statuses []models.ProviderStatus) bool {
+	for _, status := range statuses {
+		if status.Status == models.StatusSkipped || status.Status == models.StatusDisabled || status.Status == models.StatusNotConfigured {
+			continue
+		}
+		// Composed returns prefix both outbound and inbound status IDs.
+		switch status.ID[strings.LastIndexByte(status.ID, ':')+1:] {
+		case "pricewin", "virail", "go2trip":
+			return true
+		}
+	}
+	return false
+}
 
 // Independent MCP polling starts before native discovery so its source
 // deadlines do not queue behind Google's I/O. Results keep declaration order.
@@ -64,7 +79,13 @@ func bridgeFlightTasks(origin, destination, date string, opts SearchOptions) []p
 		if !sources.Allows(opts.Sources, id) || (len(opts.Sources) == 0 && !travelmcp.Enabled(id)) {
 			continue
 		}
-		tasks = append(tasks, providerTask{name: id, timeout: 90 * time.Second, run: func(ctx context.Context) providerOutcome {
+		budget := 90 * time.Second
+		if id == "pricewin" {
+			// Include initialization, live polling and any extra result pages.
+			// runProviderTasks keeps a final partial snapshot on timeout.
+			budget = perProviderTimeout
+		}
+		tasks = append(tasks, providerTask{name: id, timeout: budget, run: func(ctx context.Context) providerOutcome {
 			rows, status := travelmcp.SearchFlights(ctx, id, bridgeFlightRequest(origin, destination, date, opts))
 			return bridgeFlightOutcome(rows, status)
 		}})

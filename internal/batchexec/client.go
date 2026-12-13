@@ -380,6 +380,7 @@ func (c *Client) doWithRetryVia(ctx context.Context, httpClient *http.Client, bu
 		slog.Debug("request", "method", req.Method, "url", logredact.URL(req.URL.String()), "payload_len", req.ContentLength)
 		start := time.Now()
 
+		markDispatch(ctx)
 		resp, err := httpClient.Do(req)
 		if err != nil {
 			lastErr = err

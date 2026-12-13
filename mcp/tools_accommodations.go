@@ -263,6 +263,7 @@ func accommodationEvidenceSchema() map[string]interface{} {
 			"verified_total_price":   schemaNumDesc("Room-level total stay price when exposed."),
 			"taxes_and_fees":         schemaNum(),
 			"taxes_fees_included":    schemaBoolDesc("Whether taxes and fees are included in verified_total_price when known."),
+			"charge_status":          stayChargeStatusSchema(),
 			"currency":               schemaString(),
 			"price_basis":            schemaString(),
 			"price_confidence":       schemaString(),

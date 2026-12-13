@@ -189,6 +189,9 @@ func runProviderTasks(ctx context.Context, tasks []providerTask, limit int, perT
 func recordBreakerOutcome(ctx context.Context, name string, out providerOutcome) {
 	switch {
 	case !outcomeLive(out), ctx.Err() != nil:
+	case out.status.Status == models.StatusPartial && len(out.flights) == 0:
+		// An unfinished search without fares is inconclusive. Surface the
+		// error to the caller without counting a failure or a recovery.
 	case outcomeFailed(out):
 		flightBreaker.RecordFailure(name)
 	default:
