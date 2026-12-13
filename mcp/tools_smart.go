@@ -420,6 +420,10 @@ func (s *Server) handleTravel(ctx context.Context, args map[string]any, elicit E
 		UnrecognizedParams: unrecognized,
 		Result:             structured,
 	}
+	if target == "get_details" && (params["items"] != nil || params["detail_ids"] != nil) {
+		// The batch already preserves the ordering. Do not duplicate large links.
+		result.Params = nil
+	}
 	if err != nil {
 		// tools/call keeps only the error text on failure, so the notes ride in
 		// the error itself or the agent never sees them.

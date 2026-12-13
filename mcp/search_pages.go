@@ -36,6 +36,7 @@ func keepResults[T any](ctx context.Context, section string, rows []T) {
 }
 
 type resultPage struct {
+	Compact  bool             `json:"compact,omitempty"`
 	Tool     string           `json:"search_tool"`
 	Section  string           `json:"section"`
 	Captured string           `json:"captured_at"`
@@ -115,7 +116,7 @@ func (c *searchCapture) storePages(body, params map[string]any, now string) (str
 				if last != nil {
 					last.Next = key
 				}
-				last = &resultPage{Tool: c.tool, Section: list.section, Captured: now, Params: params, Location: c.location}
+				last = &resultPage{Compact: c.compact, Tool: c.tool, Section: list.section, Captured: now, Params: params, Location: c.location}
 				size = encodedSize(last)
 				pages = append(pages, detailcache.Item{Key: key, Value: last})
 			}
@@ -172,6 +173,10 @@ func (s *Server) readSearchPage(ctx context.Context, args map[string]any, _ Elic
 	if !detailcache.Get(token, &p) || len(p.Rows) == 0 || searchCategory(p.Tool) == "" {
 		return annotated("Saved page expired or is unavailable. Repeat the original search.", map[string]any{"status": "expired"})
 	}
+	original := p
+	if p.Compact {
+		p.mergeCompactPages()
+	}
 	entries := make([]map[string]any, len(p.Rows))
 	for i, row := range p.Rows {
 		params := p.Params
@@ -192,7 +197,21 @@ func (s *Server) readSearchPage(ctx context.Context, args map[string]any, _ Elic
 			partial = true
 		}
 	}
+	if p.Compact {
+		if partial {
+			// The unmerged page fits with all standalone references.
+			p = original
+			p.Compact = false
+		} else {
+			for i, row := range p.Rows {
+				p.Rows[i] = compactSearchRow(row, p.Params)
+			}
+		}
+	}
 	out := map[string]any{"status": "ok", "search_tool": p.Tool, "section": p.Section, p.Section: p.Rows, "page_count": len(p.Rows), "detail_params": p.Params, "captured_at": p.Captured, "from_snapshot": true}
+	if p.Compact {
+		out["compact"] = true
+	}
 	if p.Next != "" {
 		out["next_page_token"] = p.Next
 	}

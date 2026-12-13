@@ -56,7 +56,7 @@ func TestGoogleDiscoveryDefaultAndDatedPriceCache(t *testing.T) {
 				if r.Method != "GET" || r.URL.Query().Get("sort") != "8" {
 					t.Errorf("wrong HTML request %v", r.URL)
 				}
-				_, _ = w.Write(fakeHotelPageWithPrices(hotelWithPrice{"Test", 90}))
+				_, _ = w.Write(fakeHotelPageForStay("USD", "2027-09-10", "2027-09-13", hotelWithPrice{"Test", 90}))
 			}))
 			defer srv.Close()
 			client, closeCache := batchexec.NewCachedTestClient(srv.URL)
@@ -141,7 +141,7 @@ func TestGoogleDiscoveryFallbackRetainsFiltersAndStopsOnRefusal(t *testing.T) {
 					if tc.wantCalls != 2 {
 						t.Errorf("unexpected fallback on %s", tc.name)
 					}
-					_, _ = w.Write(fakeHotelPageWithPrices(hotelWithPrice{"Test", 90}))
+					_, _ = w.Write(fakeHotelPageForStay("USD", "2027-09-10", "2027-09-13", hotelWithPrice{"Test", 90}))
 					return
 				}
 				if tc.status != 200 {

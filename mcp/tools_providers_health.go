@@ -284,7 +284,7 @@ func providerHealthTool() ToolDef {
 	return ToolDef{
 		Name:        "provider_health",
 		Title:       "Provider Health Summary",
-		Description: "Shows local health statistics for native Google searches, adapters and external providers. Includes complete and partial calls, usable responses, result counts, average latency and last error. Google cache hits and cooldown skips do not count as requests.",
+		Description: "Shows local health statistics for native Google searches, adapters and external providers. Includes complete and partial calls, usable responses, result counts, average latency and last error. Timeouts with and without results include partial calls. timeout_count counts only final timeout statuses. Google cache hits and cooldown skips do not count as requests.",
 		InputSchema: InputSchema{
 			Type:       "object",
 			Properties: map[string]Property{},
@@ -310,6 +310,9 @@ func providerHealthTool() ToolDef {
 						"usable_rate":    schemaNum(),
 						"avg_latency_ms": schemaInt(),
 						"last_error":     schemaString(),
+
+						"timeout_with_results_count":    schemaInt(),
+						"timeout_without_results_count": schemaInt(),
 					},
 				}),
 				"trvl_update_available": map[string]interface{}{
@@ -443,8 +446,11 @@ func handleProviderHealth(_ context.Context, _ map[string]any, _ ElicitFunc, _ S
 		if r.Configuration != "" {
 			line += fmt.Sprintf(", configuration %s", r.Configuration)
 		}
-		if r.ErrorCount > 0 || r.TimeoutCount > 0 {
-			line += fmt.Sprintf(", %d errors, %d timeouts", r.ErrorCount, r.TimeoutCount)
+		if r.ErrorCount > 0 {
+			line += fmt.Sprintf(", %d errors", r.ErrorCount)
+		}
+		if r.TimeoutWithResultsCount > 0 || r.TimeoutWithoutResultsCount > 0 {
+			line += fmt.Sprintf(", timeouts (%d with results, %d without results)", r.TimeoutWithResultsCount, r.TimeoutWithoutResultsCount)
 		}
 		if r.LastErrorClass != "" {
 			line += fmt.Sprintf(", class %s", r.LastErrorClass)

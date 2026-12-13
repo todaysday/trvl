@@ -37,7 +37,9 @@ func googleListPolicy(ctx context.Context, opts HotelSearchOptions) detailcache.
 func googlePageKey(query string, opts HotelSearchOptions, offset int, order string) string {
 	// A forced refresh replaces the ordinary entry for this exact search.
 	opts.ForceRefresh, opts.MaxPriceAge = false, nil
-	return fmt.Sprintf("%d|%s|%s", offset, order, hotelSearchKey(query, opts))
+	// Older HTML pages lack the explicit stay and can carry undated rates
+	// without a warning. RPC pages can also contain HTML estimates.
+	return fmt.Sprintf("ts1|%d|%s|%s", offset, order, hotelSearchKey(query, opts))
 }
 
 func fetchGoogleHotelPage(ctx context.Context, client *batchexec.Client, query string, opts HotelSearchOptions, offset int, order string) (parseResult, error) {

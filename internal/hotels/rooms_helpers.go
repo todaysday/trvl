@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"net/url"
+	"slices"
 	"sort"
 	"strings"
 
@@ -219,8 +221,8 @@ func tryEntityPage(ctx context.Context, opts RoomSearchOptions) ([]RoomType, str
 		return nil, "", "", err
 	}
 	rooms, hotelName := parseRoomsFromPage(page, opts.Currency)
-	// The entity page receives only dates and currency. Its default room
-	// rates cannot answer a different party, but the city hint still helps.
+	// The inline parser cannot confirm that Google honoured a non-default
+	// party. Keep the location hint, but require a separate quote.
 	if opts.Rooms > 1 || len(opts.ChildrenAges) > 0 || opts.adults() != 2 {
 		rooms = nil
 	}
@@ -235,10 +237,8 @@ func tryEntityPage(ctx context.Context, opts RoomSearchOptions) ([]RoomType, str
 // googleEntityPage performs only the request for this specific entity.
 func googleEntityPage(ctx context.Context, opts RoomSearchOptions) (string, error) {
 	client := DefaultClient()
-	entityURL := fmt.Sprintf(
-		"https://www.google.com/travel/hotels/entity/%s?q=&dates=%s,%s&hl=en&currency=%s",
-		opts.HotelID, opts.CheckIn, opts.CheckOut, opts.Currency,
-	)
+	query := googleHTMLQuery("", roomFallbackSearchOptions(opts))
+	entityURL := "https://www.google.com/travel/hotels/entity/" + url.PathEscape(opts.HotelID) + "?" + query.Encode()
 
 	status, body, err := client.Get(ctx, entityURL)
 	if err != nil {
@@ -439,7 +439,7 @@ func searchPageRooms(hotel *models.HotelResult, defaultCurrency string) []RoomTy
 	// preferred when present; otherwise the cheapest partner price (which is
 	// where the real search-page price usually lives) is promoted instead.
 	roomLevelEmitted := false
-	if hotel.Price > 0 {
+	if hotel.Price > 0 && (headlineSource(hotel) != "google_hotels" || !slices.Contains(hotel.PriceWarnings, models.PriceWarningUnknownHotelUnit)) {
 		currency := hotel.Currency
 		if currency == "" {
 			currency = defaultCurrency
@@ -469,7 +469,7 @@ func searchPageRooms(hotel *models.HotelResult, defaultCurrency string) []RoomTy
 	cheapestIdx := -1
 	if !roomLevelEmitted {
 		for i, src := range hotel.Sources {
-			if src.Price > 0 && (cheapestIdx == -1 || src.Price < hotel.Sources[cheapestIdx].Price) {
+			if usableRoomSource(src) && (cheapestIdx == -1 || src.Price < hotel.Sources[cheapestIdx].Price) {
 				cheapestIdx = i
 			}
 		}
@@ -480,7 +480,7 @@ func searchPageRooms(hotel *models.HotelResult, defaultCurrency string) []RoomTy
 	// partner URL, and promoting more than one identity-less price trips the
 	// completeness re-block).
 	for i, src := range hotel.Sources {
-		if src.Price > 0 && src.Price != hotel.Price {
+		if usableRoomSource(src) && src.Price != hotel.Price {
 			currency := src.Currency
 			if currency == "" {
 				currency = defaultCurrency
@@ -511,10 +511,17 @@ func searchPageRooms(hotel *models.HotelResult, defaultCurrency string) []RoomTy
 	return rooms
 }
 
+// Never turn a Google display amount or a quote for a different stay into
+// a room for the requested dates, even when it is the only alternative.
+func usableRoomSource(src models.PriceSource) bool {
+	return src.Price > 0 && (src.MatchesRequest == nil || *src.MatchesRequest) &&
+		(src.Provider != "google_hotels" || !slices.Contains(src.Warnings, models.PriceWarningUnknownHotelUnit))
+}
+
 // googlePriced reports whether a search row carries a price from Google.
 func googlePriced(h models.HotelResult) bool {
 	for _, src := range h.Sources {
-		if src.Provider == "google_hotels" && src.Price > 0 {
+		if src.Provider == "google_hotels" && usableRoomSource(src) {
 			return true
 		}
 	}

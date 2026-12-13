@@ -25,7 +25,15 @@ func TestGoogleRoomPartyAcrossPriceAndSearchFallbacks(t *testing.T) {
 		searchCalls.Add(1)
 		noSacherPage(w, r)
 	}
-	roomLookupWorld(t, googleRoutes{shortEntity, priceLog.handler().ServeHTTP, checkSearch}, false)
+	checkEntity := func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("ts") == "" || q.Get("curr") != "USD" || q.Get("dates") != "2099-07-01,2099-07-03" ||
+			q.Get("adults") != "3" || q.Get("rooms") != wantRooms || q.Get("children_ages") != "0,13" {
+			t.Errorf("entity page lost the requested stay: %v", q)
+		}
+		shortEntity(w, r)
+	}
+	roomLookupWorld(t, googleRoutes{checkEntity, priceLog.handler().ServeHTTP, checkSearch}, false)
 	ctx, _ := sources.With(context.Background(), []string{"google_hotels"})
 	opts := RoomSearchOptions{HotelID: sacherPlaceIDRooms, Location: "Vienna", CheckIn: "2099-07-01", CheckOut: "2099-07-03", Currency: "USD", Guests: 5, ChildrenAges: []int{0, 13}, Rooms: 1}
 	wantRooms = "1"

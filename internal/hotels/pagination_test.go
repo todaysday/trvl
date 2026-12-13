@@ -118,6 +118,16 @@ func fakeHotelPageWithPrices(hotels ...hotelWithPrice) []byte {
 // fakeHotelPageInCurrency is fakeHotelPageWithPrices with the page currency
 // (the [6][1][3] search param) chosen by the caller.
 func fakeHotelPageInCurrency(currency string, hotels ...hotelWithPrice) []byte {
+	return fakeHotelPageForStay(currency, "", "", hotels...)
+}
+
+func fakeHotelPageForStay(currency, checkIn, checkOut string, hotels ...hotelWithPrice) []byte {
+	params := []any{nil, nil, nil, currency}
+	if checkIn != "" {
+		in, _ := parseDateArray(checkIn)
+		out, _ := parseDateArray(checkOut)
+		params = append(params, []any{in, out})
+	}
 	var entries []any
 	for _, hp := range hotels {
 		offset := nameOffset(hp.name)
@@ -129,7 +139,7 @@ func fakeHotelPageInCurrency(currency string, hotels ...hotelWithPrice) []byte {
 		// Price block: [null, [params..., currency], [null, [formatted, null, exact, null, rounded]]]
 		hotel[6] = []any{
 			nil,
-			[]any{nil, nil, nil, currency},
+			params,
 			[]any{nil, []any{fmt.Sprintf("$%.0f", hp.price), nil, hp.price, nil, hp.price}},
 		}
 		hotel[9] = fmt.Sprintf("/g/hotel_%s", strings.ReplaceAll(strings.ToLower(hp.name), " ", "_"))

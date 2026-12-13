@@ -2,6 +2,7 @@ package hotels
 
 import (
 	"context"
+	"net/url"
 	"sort"
 	"strings"
 	"testing"
@@ -239,7 +240,7 @@ func TestParseDateArray_InvalidDate(t *testing.T) {
 // --- buildHotelBookingURL ---
 
 func TestBuildHotelBookingURL_Basic(t *testing.T) {
-	url := buildHotelBookingURL("Helsinki", "2026-06-15", "2026-06-18")
+	url := buildHotelBookingURL("Helsinki", HotelSearchOptions{CheckIn: "2026-06-15", CheckOut: "2026-06-18"})
 	if url == "" {
 		t.Fatal("expected non-empty URL")
 	}
@@ -258,14 +259,16 @@ func TestBuildHotelBookingURL_Basic(t *testing.T) {
 }
 
 func TestBuildHotelBookingURL_Format(t *testing.T) {
-	url := buildHotelBookingURL("Tokyo", "2026-07-01", "2026-07-05")
-	if !strings.Contains(url, "dates=2026-07-01,2026-07-05") {
-		t.Errorf("URL date format incorrect: %s", url)
+	link := buildHotelBookingURL("Tokyo", HotelSearchOptions{CheckIn: "2026-07-01", CheckOut: "2026-07-05", Currency: "JPY", Guests: 3})
+	u, err := url.Parse(link)
+	if err != nil || u.Query().Get("dates") != "2026-07-01,2026-07-05" || u.Query().Get("curr") != "JPY" ||
+		u.Query().Get("adults") != "3" || u.Query().Get("ts") == "" {
+		t.Errorf("URL stay incorrect: %s", link)
 	}
 }
 
 func TestBuildHotelBookingURL_SpecialChars(t *testing.T) {
-	url := buildHotelBookingURL("New York City", "2026-12-25", "2026-12-28")
+	url := buildHotelBookingURL("New York City", HotelSearchOptions{CheckIn: "2026-12-25", CheckOut: "2026-12-28"})
 	// URL should contain escaped location.
 	if !strings.Contains(url, "New") {
 		t.Errorf("URL missing location parts: %s", url)
@@ -285,7 +288,7 @@ func TestBuildHotelBookingURL_DifferentLocations(t *testing.T) {
 		{"Singapore", "2027-01-01", "2027-01-03"},
 	}
 	for _, tt := range tests {
-		url := buildHotelBookingURL(tt.location, tt.checkIn, tt.checkOut)
+		url := buildHotelBookingURL(tt.location, HotelSearchOptions{CheckIn: tt.checkIn, CheckOut: tt.checkOut})
 		if !strings.Contains(url, tt.location) {
 			t.Errorf("URL for %s missing location: %s", tt.location, url)
 		}

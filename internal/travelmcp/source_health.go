@@ -36,7 +36,9 @@ func sourceHealthEntry(source, operation string, elapsed time.Duration, result *
 		LatencyMs: elapsed.Milliseconds(), Results: result.Results,
 		Error: result.Error,
 	}
-	if status != models.StatusOK && status != models.StatusPartial {
+	if status == models.StatusPartial && result.EffectiveReason() == models.ReasonTimeout {
+		entry.ErrorClass = models.StatusTimeout
+	} else if status != models.StatusOK && status != models.StatusPartial {
 		entry.ErrorClass = result.Status
 	}
 	return entry, true

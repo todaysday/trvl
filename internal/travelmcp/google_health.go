@@ -28,6 +28,11 @@ func ObserveGoogleSearch(ctx context.Context, source, operation string) (context
 		if !sent() || ctx.Err() == context.Canceled {
 			return
 		}
+		// Keep the timeout cause across partial-result normalization and
+		// redaction. Other partials include ordinary page limits.
+		if st.Status == models.StatusTimeout || st.Status == models.StatusPartial && st.EffectiveReason() == models.ReasonTimeout {
+			st.Reason = models.ReasonTimeout
+		}
 		switch st.Status {
 		case models.StatusCheckedHit, models.StatusCheckedNoHit:
 			st.Status = models.StatusOK

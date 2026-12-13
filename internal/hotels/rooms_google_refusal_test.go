@@ -317,7 +317,7 @@ func TestSearchHotelByName_LaterGoogleAnswerClearsAnEarlierBlock(t *testing.T) {
 // entity page was blocked, but the search fallback then priced the hotel from
 // Google itself. Google withheld nothing, so the notice must not say so.
 func TestGetRoomAvailability_NoGoogleClauseWhenFallbackPricedFromGoogle(t *testing.T) {
-	sacherPage := page(fakeHotelPageWithPrices(hotelWithPrice{"Hotel Sacher", 300}))
+	sacherPage := page(fakeHotelPageForStay("USD", lookupCheckIn, lookupCheckOut, hotelWithPrice{"Hotel Sacher", 300}))
 	// Both Google calls before the fallback are blocked (403: refusal-class,
 	// no cooldown), so only the fallback's own Google answer can clear them.
 	roomLookupWorld(t, googleRoutes{answer(http.StatusForbidden), answer(http.StatusForbidden), sacherPage}, false)

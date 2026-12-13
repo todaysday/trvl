@@ -138,6 +138,10 @@ func providerStatus(source string, count int, err error) models.ProviderStatus {
 	}
 	s.Error = err.Error()
 	s.Status = models.ClassifyProviderError(err)
+	if s.Status == models.StatusTimeout {
+		// Retain the cause even when a usable snapshot changes the outcome.
+		s.Reason = models.ReasonTimeout
+	}
 	if errors.Is(err, ErrNotConfigured) {
 		s.Status = models.StatusNotConfigured
 		s.FixHint = "Configure this source in TRVL_MCP_CONFIG."

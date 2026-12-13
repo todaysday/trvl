@@ -97,7 +97,7 @@ func joinGoogleLists(rpc, html []models.HotelResult, opts HotelSearchOptions) {
 			continue
 		}
 		dst, src := &r.Sources[0], h.Sources[0]
-		if !slices.Contains(dst.Warnings, models.PriceWarningUnknownHotelUnit) || src.Price <= 0 ||
+		if !slices.Contains(dst.Warnings, models.PriceWarningUnknownHotelUnit) || !usableRoomSource(src) ||
 			src.Currency == "" || src.Currency != dst.Currency || src.Currency != opts.Currency ||
 			src.CheckIn != opts.CheckIn || src.CheckOut != opts.CheckOut ||
 			(dst.CheckIn != "" && dst.CheckIn != opts.CheckIn) || (dst.CheckOut != "" && dst.CheckOut != opts.CheckOut) {

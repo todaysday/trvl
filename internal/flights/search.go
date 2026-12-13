@@ -345,7 +345,7 @@ func init() {
 // immediately; warming runs in the background where a prefetch failure (panic
 // included) can never affect the primary search.
 func maybePrefetchFlights(ctx context.Context, client *batchexec.Client, origin, destination, date string, opts SearchOptions) {
-	if !flightPrefetchEnabled() || prefetchDisabled(ctx) || opts.ReturnDate != "" {
+	if existingFareSavings(ctx) || !flightPrefetchEnabled() || prefetchDisabled(ctx) || opts.ReturnDate != "" {
 		return
 	}
 	targets := flightPrefetchTargets(origin, destination, date)

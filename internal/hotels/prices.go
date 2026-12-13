@@ -210,18 +210,14 @@ func tryPriceFallback(ctx context.Context, opts HotelPriceOpts) (*models.HotelPr
 			if err == nil && len(r.Hotels) > 0 {
 				result = r
 				hotel := searchPageFallbackHotel(result, opts)
-				google.merge(call, hotel != nil && hotel.Price > 0)
+				google.merge(call, hotel != nil && hotel.NightlyPrice > 0)
 				break
 			}
 			google.merge(call, false)
 		}
 		if result != nil && len(result.Hotels) > 0 {
 			hotel := searchPageFallbackHotel(result, opts)
-			if hotel != nil && hotel.Price > 0 {
-				cur := opts.Currency
-				if cur == "" {
-					cur = hotel.Currency
-				}
+			if hotel != nil && hotel.NightlyPrice > 0 && hotel.Currency != "" {
 				return &models.HotelPriceResult{
 					Success:  true,
 					HotelID:  opts.HotelID,
@@ -231,8 +227,8 @@ func tryPriceFallback(ctx context.Context, opts HotelPriceOpts) (*models.HotelPr
 						{
 							Provider:        "Google Hotels",
 							Price:           hotel.Price,
-							NightlyPrice:    hotel.Price,
-							Currency:        cur,
+							NightlyPrice:    hotel.NightlyPrice,
+							Currency:        hotel.Currency,
 							ProviderURL:     hotel.BookingURL,
 							PriceBasis:      models.PriceBasisLeadIn,
 							PriceConfidence: models.PriceConfidenceUnverified,

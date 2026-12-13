@@ -139,6 +139,6 @@ func flightQueryKey(ctx context.Context, client *batchexec.Client, origin, desti
 // one-way Skiplagged or a prefetch spawned it. Searches that differ in any of
 // these never share an in-flight call or a memo entry.
 func callerFlagsKey(ctx context.Context, opts SearchOptions) string {
-	return fmt.Sprintf("|savingsoff=%v|skip1w=%v|prefetch=%v",
-		searchctx.SavingsOff(ctx, opts.NoHacks), skiplaggedOneWayDisabled(ctx), prefetchDisabled(ctx))
+	return fmt.Sprintf("|savingsoff=%v|skip1w=%v|prefetch=%v|existingfares=%v",
+		searchctx.SavingsOff(ctx, opts.NoHacks), skiplaggedOneWayDisabled(ctx), prefetchDisabled(ctx), existingFareSavings(ctx))
 }

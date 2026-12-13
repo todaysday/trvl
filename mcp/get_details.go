@@ -22,8 +22,10 @@ import (
 func getDetailsTool() ToolDef {
 	return ToolDef{
 		Name: "get_details", Title: "Inspect a search result",
-		Description: "Inspect one result using its detail_id or its source_refs and detail_params. Set compare_providers to look up the same property across booking channels. Prefer the selected row's detail_params over the search response's, especially for full-month alternatives or partial stays. For OpenBNB use source_ref with source=openbnb and its numeric id or full Airbnb /rooms/ URL. Dates and guests in the Airbnb URL apply unless overridden. For PriceWin direct hotels use source=pricewin, namespace=opentravel and id=propertyId. Omit both dates for static OpenBNB, OpenTravel or rental information. Dated rental lookups retrieve source calendars, quotes, estimates or published lease terms where available; inspect availability, occupancy and quote verification flags. HousingAnywhere and Wunderflats estimates keep known charges, unknown costs and deposits separate. Uniplaces can verify public dated payment schedules after reconciliation. Original numeric Agoda property IDs provide static information, photos and review scores, without availability or dated prices. Use rate_plan_id for one OpenTravel plan's cancellation terms or compare_url to compare a hotel link via PriceWin. After 10 minutes of inactivity or eviction, retry an expired ID with the original references and trip parameters. By default request available details including offers, policies, photos and review samples. Restrict sources to inspect a particular channel. search_snapshot records the original result only. Transitous and Swiss Transport references refresh the original trip's schedules and stops without fares or seat inventory; Swiss occupancy is a forecast. RegioJet original route-and-station references refresh one REGULAR adult's class fares, seat availability and terms, with surcharges separate. Preserve source_refs URLs for the service date, segment and currency. 12Go can recheck the same departure and fare using complete original trip references. Other transport sources without a verified detail endpoint return unsupported and never repeat a broad search.",
+		Description: "Inspect one result using detail_id or its source_refs and detail_params. For 1-10 results pass detail_ids, or items with one lookup per object. Batch items retain input order and independent statuses. An item marked truncated can be requested individually. Set compare_providers to look up the same property across booking channels. Prefer the selected row's detail_params over the search response's, especially for full-month alternatives or partial stays. For OpenBNB use source_ref with source=openbnb and its numeric id or full Airbnb /rooms/ URL. Dates and guests in the Airbnb URL apply unless overridden. For PriceWin direct hotels use source=pricewin, namespace=opentravel and id=propertyId. Omit both dates for static OpenBNB, OpenTravel or rental information. Dated rental lookups retrieve source calendars, quotes, estimates or published lease terms where available; inspect availability, occupancy and quote verification flags. HousingAnywhere and Wunderflats estimates keep known charges, unknown costs and deposits separate. Uniplaces can verify public dated payment schedules after reconciliation. Original numeric Agoda property IDs provide static information, photos and review scores, without availability or dated prices. Use rate_plan_id for one OpenTravel plan's cancellation terms or compare_url to compare a hotel link via PriceWin. After 10 minutes of inactivity or eviction, retry an expired ID with the original references and trip parameters. By default request available details including offers, policies, photos and review samples. Restrict sources to inspect a particular channel. search_snapshot records the original result only. Transitous and Swiss Transport references refresh the original trip's schedules and stops without fares or seat inventory; Swiss occupancy is a forecast. RegioJet original route-and-station references refresh one REGULAR adult's class fares, seat availability and terms, with surcharges separate. Preserve source_refs URLs for the service date, segment and currency. 12Go can recheck the same departure and fare using complete original trip references. Other transport sources without a verified detail endpoint return unsupported and never repeat a broad search.",
 		InputSchema: InputSchema{Type: "object", Properties: map[string]Property{
+			"detail_ids":          {Type: "array", Items: &Property{Type: "string"}, Description: "1-10 detail IDs. Share optional sources and price freshness controls. Each item keeps its own dates and party."},
+			"items":               {Type: "array", Items: &Property{Type: "object"}, Description: "1-10 individual get_details argument objects. Pass one detail_id or one property's references with that row's own trip parameters in each. No nested batches."},
 			"detail_id":           {Type: "string", Description: "Opaque short-lived ID from one search result. Can be combined with sources, price freshness controls or rate_plan_id."},
 			"force_refresh":       {Type: "boolean", Description: "Bypass cached prices. The original detail_id still resolves its references. Provider lookups other than HotelsCombined search offers already run on every call."},
 			"max_price_age":       {Type: "integer", Description: "Maximum age in seconds of cached HotelsCombined search offers from the original observation (default 600, 0 always refreshes). Reading the card does not reset price age."},
@@ -48,6 +50,7 @@ func getDetailsTool() ToolDef {
 			"children_ages":       {Type: "array", Items: &Property{Type: "integer"}, Description: "Child ages, one per child."},
 		}},
 		OutputSchema: map[string]any{"type": "object", "properties": map[string]any{
+			"items": schemaArray(schemaObject()), "count": schemaInt(), "ok_count": schemaInt(), "unique_count": schemaInt(),
 			"status":  schemaStringDesc("ok, partial, error, unsupported, ambiguous or expired"),
 			"message": schemaString(), "detail_params": schemaObject(), "source_refs": schemaArray(sourceReferenceSchema()),
 			"search_snapshot": schemaObject(), "captured_at": schemaStringDesc("Original search time, not a quote refresh."),
@@ -268,6 +271,16 @@ func detailTargets(refs []models.SourceRef) ([]models.SourceRef, bool) {
 }
 
 func (s *Server) handleGetDetails(ctx context.Context, args map[string]any, _ ElicitFunc, _ SamplingFunc, _ ProgressFunc) ([]ContentBlock, any, error) {
+	if _, ids := args["detail_ids"]; ids {
+		return s.batchDetails(ctx, args)
+	}
+	if _, items := args["items"]; items {
+		return s.batchDetails(ctx, args)
+	}
+	return s.oneDetail(ctx, args)
+}
+
+func (s *Server) oneDetail(ctx context.Context, args map[string]any) ([]ContentBlock, any, error) {
 	ctx = sources.WithUSDQuotes(ctx)
 	ctx, err := detailcache.WithPricePolicy(ctx, args)
 	if err != nil {

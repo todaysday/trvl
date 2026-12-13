@@ -73,6 +73,11 @@ func dispatchFlightSearch(ctx context.Context, args map[string]any, origin, dest
 		return nil, err
 	}
 	opts.Sources = selected
+	// An ordinary MCP flight request only covers the requested route and
+	// dates. Keep explicit detector sweeps and standalone CLI calls separate.
+	if sources.Allows(selected, "google_flights") {
+		ctx = flights.WithExistingFareSavings(ctx)
+	}
 
 	// origin/dest are validated, possibly comma-separated multi-airport lists.
 	// Split them so a search spanning >1 airport on either side fans out via

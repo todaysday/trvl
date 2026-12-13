@@ -66,12 +66,10 @@ func enrichOpenBNB(h models.HotelResult, m map[string]any, req HotelRequest) (mo
 		h.PropertyType = typ
 	}
 	booking := object(listing["booking"])
-	guests := object(booking["guests"])
 	verified := boolean(booking["datesVerified"])
 	validContext := text(booking, "source") == "airbnb_dated_quote" && text(booking, "quoteStatus") == "checked" && verified != nil && *verified &&
 		text(booking, "requestedCheckin") == req.CheckIn && text(booking, "requestedCheckout") == req.CheckOut &&
-		int(number(guests["adults"])) == req.Adults && int(number(guests["children"])) == len(req.ChildrenAges) &&
-		number(guests["infants"]) == float64(req.Infants) && number(guests["pets"]) == float64(req.Pets)
+		openBNBStayMatches(booking, req)
 	if !validContext {
 		h.PriceWarnings = append(h.PriceWarnings, "openbnb_dated_quote_not_verified")
 		return h, nil
@@ -105,15 +103,22 @@ func enrichOpenBNB(h models.HotelResult, m map[string]any, req HotelRequest) (mo
 		h.PriceWarnings = append(h.PriceWarnings, "openbnb_quote_has_no_matching_price")
 		return h, nil
 	}
+	currency := text(pricing, "currency")
+	for _, code := range []string{req.Currency, text(booking, "currency"), text(booking, "requestedCurrency"), text(pricing, "requestedCurrency")} {
+		if pricing["currencyMatchesRequest"] == false || (code != "" && code != currency) {
+			h.PriceWarnings = append(h.PriceWarnings, "openbnb_quote_currency_mismatch")
+			return h, nil
+		}
+	}
 	amount, basis := number(pricing["stayTotal"]), models.PriceBasisRoomTotal
 	if amount <= 0 {
 		amount, basis = number(pricing["displayedNightlyRate"]), models.PriceBasisRoomNightly
 	}
-	if amount <= 0 || text(pricing, "currency") == "" {
+	if amount <= 0 || currency == "" {
 		h.PriceWarnings = append(h.PriceWarnings, "openbnb_quote_has_no_usable_price")
 		return h, nil
 	}
-	q := quote("openbnb", "Airbnb", id, u, amount, text(pricing, "currency"), basis)
+	q := quote("openbnb", "Airbnb", id, u, amount, currency, basis)
 	datedQuote(&q, req)
 	q.Infants, q.Pets = req.Infants, req.Pets
 	completeHotelOffer(&q, "entire_party", number(pricing["displayedNightlyRate"]), number(pricing["stayTotal"]))

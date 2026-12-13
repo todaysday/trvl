@@ -214,6 +214,9 @@ func TestGoogleSortOrders(t *testing.T) {
 // defaultOpts returns valid HotelSearchOptions for testing.
 
 func TestSearchHotelsWithClient_FiltersApplyAfterPagination(t *testing.T) {
+	opts := defaultOpts()
+	opts.MinPrice = 100
+	opts.MaxPrice = 400
 	var reqCount atomic.Int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		page := reqCount.Add(1)
@@ -222,12 +225,12 @@ func TestSearchHotelsWithClient_FiltersApplyAfterPagination(t *testing.T) {
 		// Build hotels with prices: page1 has cheap+expensive, page2 has mid.
 		switch page {
 		case 1:
-			_, _ = w.Write(fakeHotelPageWithPrices(
+			_, _ = w.Write(fakeHotelPageForStay(opts.Currency, opts.CheckIn, opts.CheckOut,
 				hotelWithPrice{"Cheap Hotel", 50},
 				hotelWithPrice{"Expensive Hotel", 500},
 			))
 		case 2:
-			_, _ = w.Write(fakeHotelPageWithPrices(
+			_, _ = w.Write(fakeHotelPageForStay(opts.Currency, opts.CheckIn, opts.CheckOut,
 				hotelWithPrice{"Mid Hotel", 150},
 			))
 		default:
@@ -238,10 +241,6 @@ func TestSearchHotelsWithClient_FiltersApplyAfterPagination(t *testing.T) {
 
 	client := newTestClient(ts.URL)
 	client.SetNoCache(true)
-
-	opts := defaultOpts()
-	opts.MinPrice = 100
-	opts.MaxPrice = 400
 
 	result, err := SearchHotelsWithClient(context.Background(), client, "Helsinki", opts)
 	if err != nil {

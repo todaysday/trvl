@@ -1,5 +1,23 @@
 # TravelMCP 2.0 verification record
 
+## 2.0.0-travelmcp.10
+
+The local HTML server checks the encoded stay, currency, mismatched replies
+and cache isolation. A simulated March request receives a December price
+in EUR. The result retains the mismatch warning. This test does not
+establish which currency a live Google server will return.
+
+The Google Flights fixture counts one outbound request and three for a
+return including its two one-way segments. The PriceWin timeout fixture
+retains 53 results and distinguishes a timed-out page from a page limit.
+OpenBNB tests cover exact totals and incomplete evidence. Batch and compact
+tests check ordering, cancellation, repeated IDs, partial errors, payload
+size, pagination and access to the original search cards.
+
+```sh
+go test -short ./internal/flights ./internal/hotels ./internal/providers ./internal/travelmcp ./mcp -run 'GoogleHTMLStay|MCPGoogleSavings|ProviderTimeoutBreakdown|OpenBNBFinalQuote|OpenBNBCharge|BatchDetails|CompactMode'
+```
+
 ## 2.0.0-travelmcp.9
 
 The hybrid hotel fixtures use both list formats. They check identity

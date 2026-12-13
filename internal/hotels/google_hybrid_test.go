@@ -40,6 +40,7 @@ func TestGoogleHybridDatedPriceAndCache(t *testing.T) {
 		gets.Add(1)
 		q := req.URL.Query()
 		if q.Get("sort") != "8" || q.Get("dates") != "2027-09-10,2027-09-13" ||
+			q.Get("curr") != "USD" || q.Get("ts") == "" ||
 			q.Get("adults") != "2" || q.Get("rooms") != "1" || q.Get("currency") != "USD" {
 			t.Errorf("incorrect HTML query: %v", q)
 		}
@@ -109,6 +110,10 @@ func TestGoogleHybridHTMLPrimaryRestoresUniqueReference(t *testing.T) {
 	h := res.Hotels[0]
 	if h.Price != 110 || len(h.SourceRefs) < 2 || h.SourceRefs[0].ID != googleRPCExampleKey || h.HotelID != googleRPCExample()[9] {
 		t.Fatalf("lost HTML quote or RPC references: %+v", h)
+	}
+	if h.NightlyPrice != 0 || h.TotalPrice != 0 || h.PriceConfidence != models.PriceConfidenceUnverified ||
+		!slices.Contains(h.PriceWarnings, models.PriceWarningUnknownHotelUnit) || len(searchPageRooms(&h, "USD")) != 0 {
+		t.Fatalf("undated ad became a dated room quote: %+v", h)
 	}
 }
 

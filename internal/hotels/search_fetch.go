@@ -219,6 +219,16 @@ func fetchHotelPageFull(ctx context.Context, client *batchexec.Client, location 
 	}
 
 	pr := parseHotelsFromPageFull(string(body), opts.Currency)
+	for i := range pr.Hotels {
+		for j := range pr.Hotels[i].Sources {
+			q := &pr.Hotels[i].Sources[j]
+			// Only compare echoed dates. An ad with no dates can remain a
+			// display-only lead-in, with neither nightly nor stay totals.
+			if q.CheckIn != "" || q.CheckOut != "" {
+				q.RequestedCheckIn, q.RequestedCheckOut = opts.CheckIn, opts.CheckOut
+			}
+		}
+	}
 	if perr := hotelParseFailure(len(pr.Hotels), pr.TotalAvailable); perr != nil {
 		// Google's own metadata claims hotels exist but the decoder produced
 		// none — the entry shape rotated. Surface a typed parse failure so
@@ -236,30 +246,16 @@ func fetchHotelPageFull(ctx context.Context, client *batchexec.Client, location 
 	return pr, nil
 }
 
-// buildHotelBookingURL constructs a Google Hotels deep link for a location and dates.
-func buildHotelBookingURL(location, checkIn, checkOut string) string {
-	encoded := url.PathEscape(location)
-	return "https://www.google.com/travel/hotels/" + encoded + "?q=" + url.QueryEscape(location) + "+hotels&dates=" + checkIn + "," + checkOut
+// buildHotelBookingURL opens the same stay without discovery-only filters.
+func buildHotelBookingURL(location string, opts HotelSearchOptions) string {
+	query := googleHTMLQuery(location+" hotels", opts)
+	return "https://www.google.com/travel/hotels/" + url.PathEscape(location) + "?" + query.Encode()
 }
 
 // buildTravelURL constructs the Google Travel Hotels search URL.
-//
-// Format: https://www.google.com/travel/hotels/{location}?q={location}&dates={checkin},{checkout}&adults={n}&hl=en-US&currency={cur}
 func buildTravelURL(location string, opts HotelSearchOptions) string {
 	encoded := url.PathEscape(location)
-	query := url.Values{}
-	query.Set("q", location)
-	query.Set("dates", opts.CheckIn+","+opts.CheckOut)
-	query.Set("adults", strconv.Itoa(hotelAdults(opts)))
-	if len(opts.ChildrenAges) > 0 {
-		query.Set("children", strconv.Itoa(len(opts.ChildrenAges)))
-		query.Set("children_ages", joinInts(opts.ChildrenAges, ","))
-	}
-	if opts.Rooms > 0 {
-		query.Set("rooms", strconv.Itoa(opts.Rooms))
-	}
-	query.Set("hl", "en")
-	query.Set("currency", opts.Currency)
+	query := googleHTMLQuery(location, opts)
 
 	// Server-side filters — let Google do the heavy lifting.
 	// Client-side filterHotels() remains as a safety net.

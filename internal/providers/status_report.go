@@ -39,6 +39,9 @@ type StatusRow struct {
 	CircuitReason      string  `json:"circuit_reason,omitempty"`
 	CircuitNextRetryAt string  `json:"circuit_next_retry_at,omitempty"`
 	FixHint            string  `json:"fix_hint,omitempty"`
+
+	TimeoutWithResultsCount    int `json:"timeout_with_results_count"`
+	TimeoutWithoutResultsCount int `json:"timeout_without_results_count"`
 }
 
 // IsHealthy reports whether the provider is currently usable: circuit closed
@@ -141,6 +144,9 @@ func BuildStatusReport(reg *Registry, dir string, now time.Time) []StatusRow {
 			CircuitReason:      circuit.Reason,
 			CircuitNextRetryAt: circuit.NextRetryAt,
 			FixHint:            circuit.FixHint,
+
+			TimeoutWithResultsCount:    h.TimeoutWithResultsCount,
+			TimeoutWithoutResultsCount: h.TimeoutWithoutResultsCount,
 		})
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Provider < rows[j].Provider })

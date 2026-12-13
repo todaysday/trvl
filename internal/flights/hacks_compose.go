@@ -15,6 +15,18 @@ import (
 // by the time this runs; if the budget is exceeded we simply surface no saving.
 const hackComposeTimeout = 12 * time.Second
 
+type existingFareSavingsKey struct{}
+
+// WithExistingFareSavings limits automatic savings to the fares collected
+// for the requested itinerary and suppresses speculative date prefetching.
+func WithExistingFareSavings(ctx context.Context) context.Context {
+	return context.WithValue(ctx, existingFareSavingsKey{}, true)
+}
+
+func existingFareSavings(ctx context.Context) bool {
+	return ctx.Value(existingFareSavingsKey{}) == true
+}
+
 // HackComposeRequest is the route/baseline the savings engine evaluates. It is
 // deliberately built from primitives + models types so the flights package does
 // not depend on the hacks package (the hacks detectors import flights, so the
@@ -85,14 +97,13 @@ func attachFlightHackSaving(ctx context.Context, result *models.FlightSearchResu
 	if searchctx.SavingsOff(ctx, opts.NoHacks) {
 		return
 	}
-	// Each speculative route can start another external MCP session and
-	// poll it for a different date. A composed return already has both
-	// one-way prices, so compare those without any further route queries.
 	if googleUnavailable(result.ProviderStatuses) {
 		return
 	}
+	// Composed returns already have both one-way fares. For bounded
+	// searches and live adapters compare those without extra requests.
 	startPass := searchctx.StartSavingsPass
-	if usedFlightBridge(result.ProviderStatuses) {
+	if existingFareSavings(ctx) || usedFlightBridge(result.ProviderStatuses) {
 		if opts.ReturnDate == "" {
 			return
 		}

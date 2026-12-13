@@ -116,11 +116,11 @@ func parseHotelsFromPageFull(page string, currency string) parseResult {
 	// too (the row stays and gains the place ID); an organic row keeps its
 	// own.
 	detail, isDetail := extractDetailViewHotel(hotelData, currency)
-	if isDetail {
-		for i := range sponsored {
-			if strings.EqualFold(sponsored[i].Name, detail.Name) {
-				sponsored[i].Price = 0
-			}
+	for i := range sponsored {
+		if isDetail && strings.EqualFold(sponsored[i].Name, detail.Name) {
+			sponsored[i].Price = 0
+		} else {
+			setGoogleHTMLQuote(&sponsored[i], "", "")
 		}
 	}
 	hotels = append(hotels, sponsored...)
@@ -189,6 +189,22 @@ func extractCallbacks(page string) []any {
 	return results
 }
 
+// The URL is a request, never proof of what Google priced. Preserve a
+// display-only amount without deriving nightly or total prices from it.
+func setGoogleHTMLQuote(h *models.HotelResult, checkIn, checkOut string) {
+	if h.Price <= 0 {
+		return
+	}
+	q := models.PriceSource{
+		Provider: "google_hotels", Price: h.Price, Currency: h.Currency, BookingURL: h.BookingURL,
+		CheckIn: checkIn, CheckOut: checkOut,
+	}
+	if q.Currency == "" || checkIn == "" || checkOut <= checkIn {
+		q.Warnings = []string{models.PriceWarningUnknownHotelUnit}
+	}
+	h.Sources = []models.PriceSource{q}
+}
+
 // extractOrganicHotels extracts organic (non-sponsored) hotel entries from
 // the parsed hotel data.
 //
@@ -238,14 +254,12 @@ func extractOrganicHotels(data any, currency string) []models.HotelResult {
 			}
 
 			hotel := parseOrganicHotel(hotelEntry, currency)
-			// Only dated organic HTML rows can supply a nightly price to
-			// another list. Keep echoed dates separate from requested dates.
-			if hotel.Price > 0 && googleRPCText(hotelEntry, 6, 1, 3) != "" && googleRPCAt(hotelEntry, 6, 1, 4) != nil {
-				hotel.Sources = []models.PriceSource{{
-					Provider: "google_hotels", Price: hotel.Price, Currency: hotel.Currency,
-					CheckIn:  googleRPCDate(googleRPCAt(hotelEntry, 6, 1, 4, 0)),
-					CheckOut: googleRPCDate(googleRPCAt(hotelEntry, 6, 1, 4, 1)),
-				}}
+			if hotel.Price > 0 {
+				// A missing currency must not inherit the requested ISO code.
+				hotel.Currency = googleRPCText(hotelEntry, 6, 1, 3)
+				setGoogleHTMLQuote(&hotel,
+					googleRPCDate(googleRPCAt(hotelEntry, 6, 1, 4, 0)),
+					googleRPCDate(googleRPCAt(hotelEntry, 6, 1, 4, 1)))
 			}
 			// Only fall back to an opaque key on a card with no native ID.
 			// Existing HTML cards keep their price and review detail route.
@@ -487,7 +501,7 @@ func extractSponsoredHotels(data any, currency string) []models.HotelResult {
 //	[16] = [lat, lon]
 //	[20] = [?, ?, null, exact_price, ...]
 func parseSponsoredHotel(entry []any, currency string) models.HotelResult {
-	h := models.HotelResult{Currency: currency}
+	var h models.HotelResult
 	if key := sponsoredEntity(googleRPCText(entry, 1)); key != "" {
 		h.SourceRefs = []models.SourceRef{{Source: "google_hotels", Namespace: GoogleEntityNamespace, ID: key}}
 	}
@@ -504,8 +518,9 @@ func parseSponsoredHotel(entry []any, currency string) models.HotelResult {
 			if price > 0 {
 				h.Price = price
 			}
-			if cur != "" {
-				h.Currency = cur
+			h.Currency = cur
+			if cur == "" && strings.Contains(priceStr, "€") {
+				h.Currency = "EUR"
 			}
 		}
 	}
@@ -559,6 +574,9 @@ func parseSponsoredHotel(entry []any, currency string) models.HotelResult {
 		}
 	}
 
+	if h.Price == 0 && h.Currency == "" {
+		h.Currency = currency
+	}
 	return h
 }
 

@@ -8,6 +8,71 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/models"
 )
 
+func TestOpenBNBFinalQuoteContext(t *testing.T) {
+	for _, tc := range []struct {
+		name, target, key string
+		value             any
+	}{
+		{"exact", "", "", nil},
+		{"approximate", "pricing", "stayTotalIsApproximate", true},
+		{"different adults", "guests", "adults", 2.5},
+		{"different children", "guests", "children", 0},
+		{"invalid pet count", "guests", "pets", "zero"},
+		{"different selected nights", "booking", "selectedNights", 3},
+		{"different priced nights", "pricing", "nights", 5},
+		{"mismatched currency", "pricing", "currencyMatchesRequest", false},
+		{"different booking currency", "booking", "currency", "EUR"},
+		{"different price currency", "pricing", "currency", "PHP"},
+		{"multiple rooms", "request", "rooms", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := hotelRequest()
+			req.ChildrenAges = []int{8}
+			guests := map[string]any{"adults": 2, "children": 1, "infants": 0, "pets": 0}
+			pricing := map[string]any{
+				"checkin": req.CheckIn, "checkout": req.CheckOut, "nights": 4,
+				"stayTotal": 907.93, "stayTotalSource": "breakdown", "currency": "USD",
+				"feesIncluded": true, "feesEvidence": "fee_inclusive_notice", "taxesIncluded": true, "taxesEvidence": "price_label",
+			}
+			booking := map[string]any{
+				"source": "airbnb_dated_quote", "quoteStatus": "checked", "datesVerified": true,
+				"requestedCheckin": req.CheckIn, "requestedCheckout": req.CheckOut, "selectedNights": 4,
+				"guests": guests, "currency": "USD", "available": true, "pricingStatus": "quoted", "pricing": pricing,
+			}
+			switch tc.target {
+			case "request":
+				req.Rooms = tc.value.(int)
+			case "guests":
+				guests[tc.key] = tc.value
+			case "booking":
+				booking[tc.key] = tc.value
+			case "pricing":
+				pricing[tc.key] = tc.value
+			}
+			env := map[string]any{"listingId": "101", "listing": map[string]any{"booking": booking}}
+			h := models.HotelResult{SourceRefs: []models.SourceRef{{Source: "openbnb", ID: "101"}}}
+			got, err := enrichOpenBNB(h, env, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.name != "exact" && tc.name != "approximate" {
+				if len(got.RoomTypes) != 0 || len(got.Sources) != 0 || len(got.PriceWarnings) == 0 || len(got.SourceDetails) == 0 {
+					t.Fatalf("invalid quote accepted or listing lost: %+v", got)
+				}
+				return
+			}
+			if len(got.RoomTypes) != 1 || len(got.Sources) != 1 {
+				t.Fatalf("lost dated quote: %+v", got.PriceWarnings)
+			}
+			room := got.RoomTypes[0]
+			if room.TotalPrice != 907.93 || room.TaxesFeesIncluded == nil || !*room.TaxesFeesIncluded ||
+				room.ChargeStatus.Approximate != (tc.name == "approximate") || room.ChargeStatus != got.Sources[0].ChargeStatus {
+				t.Fatalf("incorrect quote: %+v", room)
+			}
+		})
+	}
+}
+
 func TestOpenBNBChargeEvidence(t *testing.T) {
 	req := hotelRequest()
 	pricing := map[string]any{"checkin": req.CheckIn, "checkout": req.CheckOut, "currency": "USD", "stayTotal": 175,

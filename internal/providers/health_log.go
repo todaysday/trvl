@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -53,6 +54,29 @@ func (e HealthEntry) observedStatus() string {
 	return e.Status
 }
 
+// timedOut is independent of the final outcome. Older partial observations
+// may have only a deadline or a sanitized MCP tool error. Do not guess
+// from the result count, a generic TLS hint or a redacted page limit.
+func (e HealthEntry) timedOut(status string) bool {
+	if status != "partial" {
+		return status == "timeout"
+	}
+	switch healthErrorClass(e) {
+	case "timeout":
+		return true
+	case "", "partial":
+		msg := strings.TrimSpace(e.Error)
+		switch msg {
+		case "timeout", "deadline exceeded", "context deadline exceeded", "provider timeout":
+			return true
+		}
+		return strings.HasSuffix(msg, ": context deadline exceeded") ||
+			(strings.HasPrefix(msg, "MCP tool ") && strings.HasSuffix(msg, " failed: provider timeout"))
+	default:
+		return false
+	}
+}
+
 // ProviderHealth is the per-provider aggregate computed by HealthSummary.
 type ProviderHealth struct {
 	Provider       string  `json:"provider"`
@@ -76,6 +100,11 @@ type ProviderHealth struct {
 	LastError      string  `json:"last_error,omitempty"`
 	LastErrorClass string  `json:"last_error_class,omitempty"`
 	LastHintCode   string  `json:"last_hint_code,omitempty"` // most recent root-cause code for failures
+
+	// These counts span the timeout and partial outcomes. TimeoutCount
+	// above continues to count only calls with a final timeout status.
+	TimeoutWithResultsCount    int `json:"timeout_with_results_count"`
+	TimeoutWithoutResultsCount int `json:"timeout_without_results_count"`
 }
 
 // healthWriter is the package-level singleton that owns the write goroutine.
@@ -271,6 +300,9 @@ func ReadHealthSummary(dir string) (map[string]ProviderHealth, error) {
 		lastErr        string
 		lastErrorClass string
 		lastHintCode   string
+
+		timeoutsWithResults    int
+		timeoutsWithoutResults int
 	}
 	m := make(map[string]*agg)
 
@@ -287,6 +319,13 @@ func ReadHealthSummary(dir string) (map[string]ProviderHealth, error) {
 		a.latSum += e.LatencyMs
 		ts, hasTS := parseHealthTimestamp(e.Timestamp)
 		status := e.observedStatus()
+		if e.timedOut(status) {
+			if e.Results > 0 {
+				a.timeoutsWithResults++
+			} else {
+				a.timeoutsWithoutResults++
+			}
+		}
 		if !ts.Before(a.lastSeen) {
 			a.lastSeen = ts
 			a.lastStatus = status
@@ -362,6 +401,9 @@ func ReadHealthSummary(dir string) (map[string]ProviderHealth, error) {
 			LastError:      a.lastErr,
 			LastErrorClass: a.lastErrorClass,
 			LastHintCode:   a.lastHintCode,
+
+			TimeoutWithResultsCount:    a.timeoutsWithResults,
+			TimeoutWithoutResultsCount: a.timeoutsWithoutResults,
 		}
 	}
 	return result, nil

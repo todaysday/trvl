@@ -70,30 +70,45 @@ func pausePoll(ctx context.Context) error {
 	}
 }
 
+func priceWinFailed(m map[string]any) bool {
+	switch text(m, "status") {
+	case "error", "failed", "timeout":
+		return true
+	}
+	return false
+}
+
 func settled(m map[string]any) bool {
-	return text(m, "status") == "completed" || text(m, "status") == "failed" || text(m, "status") == "error"
+	return text(m, "status") == "completed" || priceWinFailed(m)
 }
 
 // A terminal failure can carry usable partial rows. Defer that error until
 // the mapper has preserved those rows, then report partial completeness.
 func priceWinPayload(r mcpbridge.Result) (map[string]any, error) {
 	m, err := payload(r)
-	if m != nil && (text(m, "status") == "failed" || text(m, "status") == "error") {
+	if m != nil && priceWinFailed(m) {
 		return m, nil
 	}
 	return m, err
 }
 
-func sourceFailures(m map[string]any) bool {
+// A completed PriceWin page may include a failed supplier. Preserve an
+// explicit timeout across pages even when another supplier also failed.
+func sourceFailures(m map[string]any, prior error) error {
 	for key, value := range m {
-		if strings.HasSuffix(strings.ToLower(key), "status") {
-			s := strings.ToLower(stringValue(value))
-			if s == "error" || s == "failed" || s == "timeout" {
-				return true
+		if !strings.HasSuffix(strings.ToLower(key), "status") {
+			continue
+		}
+		switch strings.ToLower(stringValue(value)) {
+		case "timeout":
+			return errors.New("PriceWin upstream timeout")
+		case "error", "failed":
+			if prior == nil {
+				prior = errors.New("some PriceWin upstream sources failed")
 			}
 		}
 	}
-	return false
+	return prior
 }
 
 func searchPriceWinHotels(ctx context.Context, c *mcpbridge.Client, req HotelRequest) ([]models.HotelResult, error) {
@@ -141,7 +156,7 @@ func searchPriceWinHotels(ctx context.Context, c *mcpbridge.Client, req HotelReq
 	for {
 		if _, ok := m["hotels"]; ok {
 			items, e := mapPriceWinHotels(m, req)
-			if text(m, "status") == "failed" || text(m, "status") == "error" {
+			if priceWinFailed(m) {
 				// A failure snapshot can omit rows already received. Keep both
 				// batches; the existing hotel pipeline owns deduplication.
 				results = append(results, items...)
@@ -171,9 +186,9 @@ func searchPriceWinHotels(ctx context.Context, c *mcpbridge.Client, req HotelReq
 	if m == nil {
 		return results, models.ErrParseFailed
 	}
-	failed := sourceFailures(m)
-	if text(m, "status") == "failed" || text(m, "status") == "error" {
-		return results, errors.New("some PriceWin upstream sources failed; results are partial")
+	failure := sourceFailures(m, nil)
+	if priceWinFailed(m) {
+		return results, failure
 	}
 	var pager priceWinPager
 	pager.advance(m, "hotels")
@@ -194,7 +209,11 @@ func searchPriceWinHotels(ctx context.Context, c *mcpbridge.Client, req HotelReq
 		if e != nil {
 			return results, e
 		}
+		failure = sourceFailures(next, failure)
 		if !pager.advance(next, "hotels") {
+			if failure != nil {
+				return results, failure
+			}
 			return results, errors.New("PriceWin hotel pagination stalled; ranked only the received results")
 		}
 		// Direct listings may be repeated on every page. Keep them once.
@@ -205,8 +224,10 @@ func searchPriceWinHotels(ctx context.Context, c *mcpbridge.Client, req HotelReq
 			parseErr = e
 		}
 		results = append(results, items...)
-		failed = failed || sourceFailures(next)
-		if text(next, "status") == "failed" || text(next, "status") == "error" || !settled(next) {
+		if priceWinFailed(next) {
+			return results, failure
+		}
+		if !settled(next) {
 			return results, errors.New("PriceWin pagination returned an incomplete page")
 		}
 		more, _ = next["hasMore"].(bool)
@@ -214,8 +235,8 @@ func searchPriceWinHotels(ctx context.Context, c *mcpbridge.Client, req HotelReq
 	if more {
 		return results, errors.New("PriceWin hotel pagination limit reached; ranked only the received results")
 	}
-	if failed {
-		return results, errors.New("some PriceWin upstream sources failed; results are partial")
+	if failure != nil {
+		return results, failure
 	}
 	return results, parseErr
 }
@@ -341,7 +362,7 @@ func searchPriceWinFlights(ctx context.Context, c *mcpbridge.Client, req FlightR
 	for {
 		if _, ok := m["outboundFlights"]; ok {
 			items, e := mapPriceWinFlights(m, req)
-			if text(m, "status") == "failed" || text(m, "status") == "error" {
+			if priceWinFailed(m) {
 				// Preserve earlier offers even when the terminal failure has
 				// an empty or incomplete snapshot.
 				flights = append(flights, items...)
@@ -375,9 +396,9 @@ func searchPriceWinFlights(ctx context.Context, c *mcpbridge.Client, req FlightR
 			return flights, err
 		}
 	}
-	failed := sourceFailures(m)
-	if text(m, "status") == "failed" || text(m, "status") == "error" {
-		return flights, errors.New("some PriceWin flight sources failed")
+	failure := sourceFailures(m, nil)
+	if priceWinFailed(m) {
+		return flights, failure
 	}
 	total := int(number(m["totalOutbound"]))
 	var pager priceWinPager
@@ -394,7 +415,11 @@ func searchPriceWinFlights(ctx context.Context, c *mcpbridge.Client, req FlightR
 		if e != nil {
 			return flights, e
 		}
+		failure = sourceFailures(next, failure)
 		if !pager.advance(next, "outboundFlights") {
+			if failure != nil {
+				return flights, failure
+			}
 			return flights, errors.New("PriceWin flight pagination stalled; ranked only the received results")
 		}
 		total = max(total, int(number(next["totalOutbound"])))
@@ -403,16 +428,18 @@ func searchPriceWinFlights(ctx context.Context, c *mcpbridge.Client, req FlightR
 			parseErr = e
 		}
 		flights = append(flights, items...)
-		failed = failed || sourceFailures(next)
-		if text(next, "status") == "failed" || text(next, "status") == "error" || !settled(next) {
+		if priceWinFailed(next) {
+			return flights, failure
+		}
+		if !settled(next) {
 			return flights, errors.New("PriceWin flight pagination returned an incomplete page")
 		}
 	}
 	if pager.offset < total {
 		return flights, errors.New("PriceWin flight pagination limit reached; ranked only the received results")
 	}
-	if failed {
-		return flights, errors.New("some PriceWin flight sources failed")
+	if failure != nil {
+		return flights, failure
 	}
 	return flights, parseErr
 }

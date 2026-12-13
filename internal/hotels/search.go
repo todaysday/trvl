@@ -853,9 +853,13 @@ googleSearch:
 
 	// Ensure every hotel has an openable booking URL without overwriting
 	// provider-specific URLs that were already attached during source merges.
+	var bookingURL string
 	for i := range hotels {
 		if hotels[i].BookingURL == "" && (len(hotels[i].SourceRefs) == 0 || NativeHotelID(hotels[i]) != "" || hotels[i].HeadlineProvider == "google_hotels") {
-			hotels[i].BookingURL = buildHotelBookingURL(googleLocation, opts.CheckIn, opts.CheckOut)
+			if bookingURL == "" {
+				bookingURL = buildHotelBookingURL(googleLocation, opts)
+			}
+			hotels[i].BookingURL = bookingURL
 		}
 	}
 

@@ -49,6 +49,42 @@ and arguments to `travel`, for example
 parameter detail, `{"intent":"get_weather","action":"describe"}` returns
 the full input schema without running a weather query.
 
+## Compare more results in one reply
+
+Set `compact: true` on `search_hotels`, `search_accommodations`,
+`search_flights`, `search_ground` or `search_cars`. The default is false.
+Compact rows retain their quoted price, basis, currency, trip overrides,
+route legs, warnings and charge status when supplied. A single seller can
+inherit duplicate fields from its parent row. Matching stay dates and party
+counts can be read from `detail_params`. Descriptions, images, amenities,
+links and repeated fields can be omitted. A saved page inherits this mode.
+This option does not request more results from any provider.
+
+For a shortlist pass one of these argument shapes to `get_details`.
+
+```json
+{"detail_ids":["<first detail_id>","<second detail_id>"]}
+```
+
+```json
+{"items":[{"detail_id":"<detail_id>"},{"source_ref":{"source":"openbnb","id":"123456"},"check_in":"2027-03-14","check_out":"2027-03-17","adults":2}]}
+```
+
+Supply 1–10 IDs or single-lookup objects. One batch uses at most three
+concurrent lookups with an 18-second limit per lookup within the request
+deadline. Identical arguments run once per batch. A shared `sources` list
+can only be narrowed inside an item. Supply price freshness controls at
+either level without repeating the same control. Keep each property's
+parameters together. Nested batches are invalid.
+
+Read `items` in input order. Each entry carries a zero-based `index` and its
+own `status`. Use `ok_count` for successful lookups and `unique_count` for
+distinct requests. Reopen a `truncated` item individually for more detail.
+An `unsupported` card may still have its original `search_snapshot`. Short IDs
+are subject to eviction and expire after ten minutes of inactivity. Repeat
+the original search if an ID expires and you did not save the references.
+If storage fails, the server can return standard rows instead.
+
 ## Sources
 
 | Source ID | Search | Details | Transport |
@@ -316,6 +352,12 @@ There is one provider status and one seller inventory for Google Hotels.
 | One room with supported amenities, `brands`, `special_offers: true`, vacation rentals or `sort: "review_count"` | One filtered RPC batch even with a higher `max_pages`. Results carry `partial` with reason `google_filtered_batch`. |
 | Multiple rooms | Ordinary search. Google brand families and special offers require one room. |
 
+HTML searches, property pages and Google Hotels links carry the dates,
+party and currency in the encoded `ts` parameter as well as explicit query
+fields. The response must support the quoted dates and currency. Ads without
+dates cannot establish a comparable nightly rate. The page cache separates
+the new requests from older entries.
+
 The RPC-only filters take precedence over ordinary discovery. One returned
 RPC batch is marked partial. Only an incompatible response shape on an
 ordinary RPC permits one HTML fallback. A refusal stops Google requests.
@@ -328,6 +370,17 @@ comes from a dated HTML quote in the requested currency. Look for
 `google_html_nightly_estimate` and a derived total. A display amount with
 unknown units stays provisional. A failed supplement preserves the primary
 results. Filtered RPC-only searches keep their original filters.
+
+Ordinary MCP searches with Google Flights skip speculative date prefetch
+and extra savings probes. Round trips can compare the already collected
+outbound and inbound tickets. Explicit savings scans and standalone CLI
+queries retain their own settings.
+
+In `travel` with `intent: "provider_health"`, inspect
+`timeout_with_results_count` and `timeout_without_results_count` separately.
+These cover explicit timeouts across outcomes including partial results.
+The legacy `timeout_count` still counts final timeout statuses. Older partial
+records without timeout evidence remain unclassified.
 
 Google Hotels discovery and Google Flights searches each use a 20-second
 budget within the caller's deadline. Verification and other providers have
@@ -356,6 +409,8 @@ of a property name. Source-specific filters affect only supporting channels.
 Use `list_amenities` to see which amenities Google accepts.
 
 ## OpenBNB dates and search controls
+
+A dated OpenBNB quote may contain both an interim price and a precise final line. Check tax and fee evidence separately. Rounding, conflicting amounts, estimates or possible extra charges prevent a final cost claim even when the property is available.
 
 The MCP inputs mirror the [community branch of the Airbnb fork](https://github.com/todaysday/mcp-server-airbnb/tree/fae6bfd60d65b534cce1be4119799908f3206363).
 Use `search_hotels` for discovery or `search_accommodations` for room offers.

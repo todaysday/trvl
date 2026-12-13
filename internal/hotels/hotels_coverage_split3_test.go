@@ -284,7 +284,7 @@ func TestIsGoogleConsentPage_Negative(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestBuildHotelBookingURL(t *testing.T) {
-	url := buildHotelBookingURL("Paris", "2026-07-01", "2026-07-05")
+	url := buildHotelBookingURL("Paris", HotelSearchOptions{CheckIn: "2026-07-01", CheckOut: "2026-07-05"})
 	if !strings.Contains(url, "Paris") || !strings.Contains(url, "2026-07-01") {
 		t.Errorf("unexpected URL: %s", url)
 	}
