@@ -117,6 +117,129 @@ func TestGoogleHybridHTMLPrimaryRestoresUniqueReference(t *testing.T) {
 	}
 }
 
+func TestGoogleHybridRecoversMissingRPCQuote(t *testing.T) {
+	for _, reason := range []string{"google_price_missing", "google_currency_missing", "google_price_unparsed"} {
+		t.Run(reason, func(t *testing.T) {
+			opts := discoveryOptions()
+			rpc := googleRPCExample()
+			switch reason {
+			case "google_price_missing":
+				rpc[6].([]any)[2] = nil
+			case "google_currency_missing":
+				googleRPCAt(rpc, 6, 1).([]any)[3] = nil
+			case "google_price_unparsed":
+				googleRPCAt(rpc, 6, 2).([]any)[1] = "unrecognized"
+			}
+			if h := googleRPCRow(rpc, opts); h.Price != 0 || !slices.Contains(h.PriceWarnings, reason) {
+				t.Fatalf("missing RPC diagnostic: %+v", h)
+			}
+			card := googleRPCExample()
+			card[2] = nil // a shared identifier, without coordinates
+			googleRPCAt(card, 6, 2).([]any)[1] = []any{"$112", nil, 112.25, nil, 112}
+			body := strings.Repeat(" ", 1024) + directHTMLFixture(t, card)
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				calls.Add(1)
+				if req.Method == http.MethodPost {
+					writeDiscoveryRPC(t, w, []any{rpc})
+					return
+				}
+				_, _ = w.Write([]byte(body))
+			}))
+			defer srv.Close()
+			res, _, err := searchHotelsCall(t.Context(), batchexec.NewTestClient(srv.URL), "Example", opts)
+			if err != nil || res == nil || len(res.Hotels) != 1 || calls.Load() != 2 {
+				t.Fatalf("lookup: %+v err %v calls %d", res, err, calls.Load())
+			}
+			h := res.Hotels[0]
+			if h.Price != 112.25 || h.NightlyPrice != 112.25 || h.TotalPrice != 336.75 || h.Currency != opts.Currency ||
+				h.PriceBasis != models.PriceBasisLeadIn || h.PriceConfidence != models.PriceConfidenceUnverified ||
+				len(h.Sources) != 1 || h.Sources[0].CheckIn != opts.CheckIn || h.Sources[0].CheckOut != opts.CheckOut ||
+				h.Sources[0].RetrievedAt.IsZero() || h.HotelID != rpc[9] || len(h.Sources[0].SourceRefs) == 0 ||
+				!slices.Equal(h.PriceWarnings, []string{"google_html_nightly_estimate"}) {
+				t.Fatalf("invalid HTML recovery: %+v", h)
+			}
+		})
+	}
+}
+
+func TestGoogleHybridMissingRPCRejectsUncertainQuote(t *testing.T) {
+	opts := discoveryOptions()
+	for _, tc := range []string{"RPC dates", "RPC currency", "HTML dates", "HTML currency", "ad", "different ID", "ambiguous"} {
+		t.Run(tc, func(t *testing.T) {
+			entry := googleRPCExample()
+			entry[6].([]any)[2] = nil
+			card := googleRPCExample()
+			switch tc {
+			case "RPC dates":
+				googleRPCAt(entry, 6, 1, 4, 0).([]any)[2] = 8.0
+			case "RPC currency":
+				googleRPCAt(entry, 6, 1).([]any)[3] = "EUR"
+			case "HTML dates":
+				googleRPCAt(card, 6, 1, 4, 0).([]any)[2] = 8.0
+			case "HTML currency":
+				googleRPCAt(card, 6, 1).([]any)[3] = "EUR"
+			case "different ID":
+				card[9] = "/g/different"
+			}
+			rpc := parseResult{Hotels: []models.HotelResult{googleRPCRow(entry, opts)}}
+			stampGoogleList(&rpc)
+			page := parseHotelsFromPageFull(directHTMLFixture(t, card), opts.Currency)
+			if tc == "ad" {
+				ad := []any{"Example Hotel", "/travel/hotels/entity/" + googleRPCExampleKey, "USD 110", nil, nil, nil}
+				page = parseHotelsFromPageFull(string(hybridHTML(t, map[string]any{"300000000": []any{nil, nil, []any{ad}}})), opts.Currency)
+			}
+			if tc == "ambiguous" {
+				page.Hotels = append(page.Hotels, page.Hotels[0])
+			}
+			stampGoogleList(&page)
+			joinGoogleLists(rpc.Hotels, page.Hotels, opts)
+			h := rpc.Hotels[0]
+			if h.Price != 0 || h.Sources[0].Price != 0 || !slices.Contains(h.PriceWarnings, "google_price_missing") {
+				t.Fatalf("untrusted price: %+v", h)
+			}
+		})
+	}
+}
+
+func TestGoogleHybridSkipsIneligibleMissingRPC(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("unexpected supplemental lookup")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	client := batchexec.NewTestClient(srv.URL)
+	for _, tc := range []string{"RPC-only", "multiple pages", "no stay", "no currency", "no ID", "wrong dates", "wrong currency"} {
+		t.Run(tc, func(t *testing.T) {
+			opts := discoveryOptions()
+			row := googleRPCExample()
+			row[6].([]any)[2] = nil
+			switch tc {
+			case "RPC-only":
+				opts.SpecialOffers = true
+			case "multiple pages":
+				opts.MaxPages = 2
+			case "no stay":
+				opts.CheckIn, opts.CheckOut = "", ""
+			case "no currency":
+				opts.Currency = ""
+			case "no ID":
+				row[9], row[20] = nil, nil
+			case "wrong dates":
+				opts.CheckIn = "2027-09-09"
+			case "wrong currency":
+				opts.Currency = "EUR"
+			}
+			page := parseResult{rpc: true, Hotels: []models.HotelResult{googleRPCRow(row, opts)}}
+			stampGoogleList(&page)
+			supplementGoogleList(t.Context(), client, "Example", opts, "", &page)
+			if page.supplemented || page.supplementErr != nil {
+				t.Fatalf("unexpected supplemental lookup: %v", page.supplementErr)
+			}
+		})
+	}
+}
+
 func TestGoogleHybridRejectsUncertainMatches(t *testing.T) {
 	opts := discoveryOptions()
 	for _, name := range []string{"ambiguous RPC", "ambiguous HTML", "date mismatch", "currency mismatch", "missing dates", "conflicting ID", "different location", "name alone"} {

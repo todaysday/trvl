@@ -536,7 +536,17 @@ func hotelFartherNote(omitted int, capKm float64, statuses []models.ProviderStat
 }
 
 func hotelSummary(result *models.HotelSearchResult, location string) string {
-	return hotelSummaryText(result, location) + hotelMonthlyNote(result.MonthlyOmitted, result.Hotels)
+	return hotelSummaryText(result, location) + hotelUnpricedNote(result.UnpricedOmitted) + hotelMonthlyNote(result.MonthlyOmitted, result.Hotels)
+}
+
+func hotelUnpricedNote(omitted int) string {
+	if omitted == 0 {
+		return ""
+	}
+	if omitted == 1 {
+		return " The price filter excluded 1 listing without a usable nightly rate."
+	}
+	return fmt.Sprintf(" The price filter excluded %d listings without a usable nightly rate.", omitted)
 }
 
 // hotelMonthlyNote says how many monthly rentals the list left out, or

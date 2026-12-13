@@ -17,7 +17,7 @@ func hotelSearchOutputSchema() interface{} {
 					"rating":               schemaNum(),
 					"review_count":         schemaInt(),
 					"stars":                schemaInt(),
-					"price":                schemaNum(),
+					"price":                hotelPriceSchema(),
 					"nightly_price":        schemaNumDesc("Nightly amount for the requested party when the quote unit is known."),
 					"total_price":          schemaNumDesc("Amount for the dated stay. A calculated total does not confirm taxes, fees or availability."),
 					"price_scope":          schemaStringDesc("Which party the amount covers when known. Per-room prices are scaled once for the headline."),
@@ -50,7 +50,9 @@ func hotelSearchOutputSchema() interface{} {
 						"properties": map[string]interface{}{
 							"provider":         schemaString(),
 							"seller":           schemaStringDesc("Party offering this quote when it is not the provider that fetched it, e.g. Hotels.com in Google's partner list."),
-							"price":            schemaNum(),
+							"price":            hotelPriceSchema(),
+							"warnings":         schemaStringArray(),
+							"price_provenance": schemaStringDesc("unavailable for listings without a quote."),
 							"nightly_price":    schemaNumDesc("Nightly amount in the original quote currency and scope."),
 							"total_price":      schemaNumDesc("Stay amount in the original quote currency and scope."),
 							"price_scope":      schemaStringDesc("Original quote scope when known, entire_party, per_room or per_person."),
@@ -76,10 +78,11 @@ func hotelSearchOutputSchema() interface{} {
 					"params":      schemaObject(),
 				},
 			}),
-			"max_distance_km": schemaNumDesc("Distance cap applied around the city centre (25 by default; absent when none applied)."),
-			"monthly_omitted": schemaIntDesc("Monthly rentals left out: their prices are monthly rents, not nightly rates. Searches from 22 nights also consider a full calendar month when the listing minimum allows it."),
-			"farther_omitted": schemaIntDesc("Hotels trvl left out for being farther than max_distance_km. Below 25 km Google is also asked for that radius and withholds farther hotels itself, so the count then covers only what trvl removed."),
-			"budget_omitted":  budgetOmittedSchema(),
+			"max_distance_km":  schemaNumDesc("Distance cap applied around the city centre (25 by default; absent when none applied)."),
+			"monthly_omitted":  schemaIntDesc("Monthly rentals left out: their prices are monthly rents, not nightly rates. Searches from 22 nights also consider a full calendar month when the listing minimum allows it."),
+			"unpriced_omitted": schemaIntDesc("Hotels excluded because a requested nightly price limit requires a usable rate."),
+			"farther_omitted":  schemaIntDesc("Hotels trvl left out for being farther than max_distance_km. Below 25 km Google is also asked for that radius and withholds farther hotels itself, so the count then covers only what trvl removed."),
+			"budget_omitted":   budgetOmittedSchema(),
 			"provider_statuses": schemaArrayDesc("Per-provider outcome (Google Hotels / Trivago / Booking / Airbnb / Hostelworld / configured providers). Status may be checked_hit, checked_no_hit, timeout, failed, skipped, disabled, or circuit_broken.", map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -172,8 +175,8 @@ func hotelSearchInputProperties() map[string]Property {
 		"stars":                         {Type: "integer", Description: "Minimum star rating 1-5 (default: no filter)"},
 		"sort":                          {Type: "string", Description: "Rank by price (default), expensive, rating, distance, stars or recommended. Supported sources also accept newest (alias recent) and popularity; absent a comparable local field, unsupported source orders are retained with an explicit limitation. OpenBNB supports nightly_price, total_price (same dates), review_count and nights_covered on fetched results. Read ordering_by_source for ordering coverage and source price basis."},
 		"sort_order":                    {Type: "string", Description: "Direction asc or desc. Requires an explicit price, expensive, nightly_price, total_price, rating, review_count, nights_covered, newest or popularity sort. Native ordering varies by provider. Fallbacks only rank fetched results when a comparable field exists; they do not select better unseen rows."},
-		"min_price":                     {Type: "number", Description: "Minimum nightly price for the entire requested party and all rooms. No minimum by default."},
-		"max_price":                     {Type: "number", Description: "Maximum nightly price for the entire requested party and all rooms. No maximum by default."},
+		"min_price":                     {Type: "number", Description: "Minimum nightly price for the entire requested party and all rooms. A positive minimum excludes missing nightly rates."},
+		"max_price":                     {Type: "number", Description: "Maximum nightly price for the entire requested party and all rooms. A positive maximum excludes missing nightly rates."},
 		"max_total_price":               {Type: "number", Description: "OpenBNB maximum quoted USD total for the actual dates of each stay, including partial stays. Zero is a literal cap. Omit for no cap."},
 		"max_pages":                     {Type: "integer", Description: "Page caps and defaults by provider. Google Hotels defaults to one batch. Set max_pages to 2 or 3 for compatible paginated searches. HotelsCombined 3 (default 3), HousingAnywhere 3 (default 1), OpenBNB 5 (default 5), PriceWin 20 (default 20)."},
 		"target_results":                {Type: "integer", Description: "OpenBNB pagination target of 1–100 unique filtered results (default 100). Whole pages may exceed the target. Partial searches run separately."},
@@ -277,5 +280,12 @@ func hotelRoomsOutputSchema() interface{} {
 			"error":                     schemaString(),
 		},
 		"required": []string{"success"},
+	}
+}
+
+func hotelPriceSchema() map[string]any {
+	return map[string]any{
+		"type":        []string{"number", "null"},
+		"description": "Quoted amount, or null when no price is available. A missing quote never means a free stay.",
 	}
 }

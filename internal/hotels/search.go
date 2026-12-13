@@ -783,7 +783,7 @@ googleSearch:
 	}
 
 	// Apply post-filters.
-	hotels, farther := filterHotelsCounted(hotels, opts)
+	hotels, farther, unpriced := filterHotelRows(hotels, opts)
 	// The cap is only applied when the centre is known (same test as the filter).
 	appliedCapKm := 0.0
 	if opts.CenterLat != 0 || opts.CenterLon != 0 {
@@ -835,7 +835,9 @@ googleSearch:
 		ensureComparableInTargetCurrency(hotels, opts.Currency)
 		annotateMonthlyRows(hotels, opts)
 		// A new verified price can cross a requested budget boundary.
-		hotels, _ = filterHotelsCounted(hotels, opts)
+		var newlyUnpriced int
+		hotels, _, newlyUnpriced = filterHotelRows(hotels, opts)
+		unpriced += newlyUnpriced
 		sortHotelSearch(hotels, opts)
 	}
 
@@ -851,11 +853,13 @@ googleSearch:
 		}
 	}
 
-	// Ensure every hotel has an openable booking URL without overwriting
-	// provider-specific URLs that were already attached during source merges.
+	// A generic Google search is only a fallback for searches using Google.
+	// Never give an unpriced external listing a fabricated seller link.
 	var bookingURL string
 	for i := range hotels {
-		if hotels[i].BookingURL == "" && (len(hotels[i].SourceRefs) == 0 || NativeHotelID(hotels[i]) != "" || hotels[i].HeadlineProvider == "google_hotels") {
+		if hotels[i].BookingURL == "" && sources.Allows(opts.Sources, "google_hotels") &&
+			(NativeHotelID(hotels[i]) != "" || hotels[i].HeadlineProvider == "google_hotels" ||
+				(len(hotels[i].SourceRefs) == 0 && hotels[i].PriceProvenance != models.PriceUnavailable)) {
 			if bookingURL == "" {
 				bookingURL = buildHotelBookingURL(googleLocation, opts)
 			}
@@ -881,6 +885,7 @@ googleSearch:
 		TotalAvailable:   totalAvailable,
 		MaxDistanceKm:    appliedCapKm,
 		FartherOmitted:   farther,
+		UnpricedOmitted:  unpriced,
 		MonthlyOmitted:   monthlyOmitted,
 		Hotels:           hotels,
 		ProviderStatuses: providerStatuses,

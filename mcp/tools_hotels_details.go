@@ -19,14 +19,28 @@ var searchHotelByNameFunc = hotels.SearchHotelByName
 
 type hotelWithDetails struct {
 	models.HotelResult
+	hotelDetailsFields
+	RoomTypes []hotels.RoomType `json:"room_types,omitempty"`
+	// checkedAt lets a budget cut rebuild offers with their original timestamp.
+	checkedAt time.Time
+}
+
+// Combine the nullable hotel price with the enriched fields. Embedding
+// HotelResult alone would promote its marshaler and hide the room details.
+func (h hotelWithDetails) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		models.HotelJSON
+		hotelDetailsFields
+		RoomTypes []hotels.RoomType `json:"room_types,omitempty"`
+	}{h.HotelResult.JSONFields(), h.hotelDetailsFields, h.RoomTypes})
+}
+
+type hotelDetailsFields struct {
 	VerifiedRate        *hotelVerifiedRate          `json:"verified_rate,omitempty"`
 	AccommodationOffers []models.AccommodationOffer `json:"accommodation_offers,omitempty"`
-	RoomTypes           []hotels.RoomType           `json:"room_types,omitempty"`
 	DetailErrors        []hotelDetailError          `json:"detail_errors,omitempty"`
 	// RoomsOmitted counts rooms the 50 KB reply budget left out of this hotel.
 	RoomsOmitted int `json:"rooms_omitted,omitempty"`
-	// checkedAt lets a budget cut rebuild offers with their original timestamp.
-	checkedAt time.Time
 }
 
 type hotelVerifiedRate struct {
@@ -70,6 +84,7 @@ type hotelDetailsSearchResponse struct {
 	Completeness     models.Completeness     `json:"completeness,omitempty"`
 	Suggestions      []Suggestion            `json:"suggestions,omitempty"`
 	MaxDistanceKm    float64                 `json:"max_distance_km,omitempty"`
+	UnpricedOmitted  int                     `json:"unpriced_omitted,omitempty"`
 	FartherOmitted   int                     `json:"farther_omitted,omitempty"`
 	MonthlyOmitted   int                     `json:"monthly_omitted,omitempty"`
 	// BudgetOmitted counts hotels the 50 KB reply budget left out.
@@ -106,13 +121,14 @@ func hotelDetailsSearchOutputSchema() interface{} {
 	return map[string]interface{}{
 		"type": "object",
 		"properties": map[string]interface{}{
-			"success":         schemaBool(),
-			"count":           schemaIntDesc("Hotels in this response; budget_omitted counts the hotels the 50 KB result budget left out."),
-			"total_available": schemaInt(),
-			"max_distance_km": schemaNumDesc("Distance cap applied around the city centre (25 by default; absent when none applied)."),
-			"monthly_omitted": schemaIntDesc("Monthly rentals left out: their prices are monthly rents, not nightly rates. Searches from 22 nights also consider a full calendar month when the listing minimum allows it."),
-			"farther_omitted": schemaIntDesc("Hotels trvl left out for being farther than max_distance_km. Below 25 km Google is also asked for that radius and withholds farther hotels itself, so the count then covers only what trvl removed."),
-			"budget_omitted":  budgetOmittedSchema(),
+			"success":          schemaBool(),
+			"count":            schemaIntDesc("Hotels in this response; budget_omitted counts the hotels the 50 KB result budget left out."),
+			"total_available":  schemaInt(),
+			"max_distance_km":  schemaNumDesc("Distance cap applied around the city centre (25 by default; absent when none applied)."),
+			"monthly_omitted":  schemaIntDesc("Monthly rentals left out: their prices are monthly rents, not nightly rates. Searches from 22 nights also consider a full calendar month when the listing minimum allows it."),
+			"unpriced_omitted": schemaIntDesc("Hotels excluded because a requested nightly price limit requires a usable rate."),
+			"farther_omitted":  schemaIntDesc("Hotels trvl left out for being farther than max_distance_km. Below 25 km Google is also asked for that radius and withholds farther hotels itself, so the count then covers only what trvl removed."),
+			"budget_omitted":   budgetOmittedSchema(),
 			"hotels": schemaArray(map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -121,7 +137,7 @@ func hotelDetailsSearchOutputSchema() interface{} {
 					"rating":               schemaNum(),
 					"review_count":         schemaInt(),
 					"stars":                schemaInt(),
-					"price":                schemaNum(),
+					"price":                hotelPriceSchema(),
 					"currency":             schemaString(),
 					"address":              schemaString(),
 					"property_type":        schemaStringDesc("Inferred lodging type: hotel, hostel, apartment, vacation_rental, resort, bnb, villa, or unknown."),
@@ -152,7 +168,9 @@ func hotelDetailsSearchOutputSchema() interface{} {
 						"properties": map[string]interface{}{
 							"provider":         schemaString(),
 							"seller":           schemaStringDesc("Party offering this quote when it is not the provider that fetched it, e.g. Hotels.com in Google's partner list."),
-							"price":            schemaNum(),
+							"price":            hotelPriceSchema(),
+							"warnings":         schemaStringArray(),
+							"price_provenance": schemaStringDesc("unavailable for listings without a quote."),
 							"max_price":        schemaNum(),
 							"currency":         schemaString(),
 							"room_count":       schemaInt(),
@@ -198,7 +216,7 @@ func hotelRoomTypeSchema() map[string]interface{} {
 		"type": "object",
 		"properties": map[string]interface{}{
 			"name":                schemaString(),
-			"price":               schemaNumDesc("Original display price for backward-compatible clients."),
+			"price":               hotelPriceSchema(),
 			"price_basis":         schemaString(),
 			"price_confidence":    schemaString(),
 			"price_scope":         schemaStringDesc("Party covered by these amounts when known. Values include per_room, entire_party and per_person."),
@@ -877,7 +895,7 @@ func hotelDetailsLimit(requested, available int) int {
 }
 
 func hotelDetailsSummary(result hotelDetailsSearchResponse, location string) string {
-	return hotelDetailsSummaryText(result, location) + hotelFartherNote(result.FartherOmitted, result.MaxDistanceKm, result.ProviderStatuses) +
+	return hotelDetailsSummaryText(result, location) + hotelUnpricedNote(result.UnpricedOmitted) + hotelFartherNote(result.FartherOmitted, result.MaxDistanceKm, result.ProviderStatuses) +
 		hotelMonthlyNote(result.MonthlyOmitted, detailRows(result.Hotels))
 }
 

@@ -88,7 +88,7 @@ func compactSearchRow(row, params map[string]any) map[string]any {
 				}
 			}
 			for _, k := range []string{"price", "nightly_price", "total_price", "currency", "price_basis", "price_confidence", "price_scope", "price_derived", "comparable_price", "freshness", "price_provenance"} {
-				if _, exists := s[k]; len(list) == 1 && exists && reflect.DeepEqual(s[k], row[k]) {
+				if _, exists := s[k]; len(list) == 1 && exists && hasKey(row, k) && reflect.DeepEqual(s[k], row[k]) {
 					delete(s, k)
 				}
 			}

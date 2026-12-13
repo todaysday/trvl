@@ -347,7 +347,7 @@ There is one provider status and one seller inventory for Google Hotels.
 
 | Request | Google search behavior |
 | --- | --- |
-| Compatible single-room discovery without an explicit price sort | One AtySUc RPC batch. When prices lack a unit, a complementary HTML page can supply dated nightly estimates. |
+| Compatible single-room discovery without an explicit price sort | One AtySUc RPC batch. When a rate or its unit is missing, a complementary HTML page can supply a dated nightly estimate. |
 | Ordinary discovery with explicit price sorting, price bounds, room enrichment or multiple pages | HTML search. A compatible single-page search may use one RPC batch to recover missing property references. Request additional coverage with `max_pages`. |
 | One room with supported amenities, `brands`, `special_offers: true`, vacation rentals or `sort: "review_count"` | One filtered RPC batch even with a higher `max_pages`. Results carry `partial` with reason `google_filtered_batch`. |
 | Multiple rooms | Ordinary search. Google brand families and special offers require one room. |
@@ -396,6 +396,22 @@ page in memory for up to ten minutes. Cached quotes retain the original
 observation time and carry `cached_search_price`. Set `max_price_age` in
 seconds or use `force_refresh: true` or `max_price_age: 0` for a new
 observation. This cache does not supply property verification.
+
+Hotel discovery uses `price: null` and `price_provenance: "unavailable"`
+when no usable quote exists. Check `price_warnings` for the reason. An
+unpriced hotel can still have a property link or a PriceWin seller link.
+A room with a null price can carry individually priced `inventory_options`.
+Missing prices establish neither free accommodation nor a sold-out stay.
+
+A positive `min_price` or `max_price` excludes listings without a usable
+nightly rate. `unpriced_omitted` counts those exclusions in the local
+filter. Priced offers in currencies that could not be converted retain
+their original currency and stay outside the numeric comparison.
+
+With default sorting, `search_accommodations` checks room quotes before
+discovery estimates and puts missing prices last. It checks five properties
+first. If none matches, it can check up to three more within the same time
+budget. An explicit `max_candidates` sets a hard limit of at most eight.
 
 The filtered route accepts 1–12 adults and up to eight children. Google
 groups ages into 0–1, 2–12 and 13–17. The route can request ascending price

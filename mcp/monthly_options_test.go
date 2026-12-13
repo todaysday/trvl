@@ -210,7 +210,7 @@ func TestMonthlyOversizeListingPreservesVerifiedDetails(t *testing.T) {
 	monthly := testMonthlyComparison()
 	monthly.Name = strings.Repeat("X", replyBudget)
 	exact := models.HotelResult{Name: "Hotel", Price: 40}
-	rows := []hotelWithDetails{{HotelResult: monthly}, {HotelResult: exact, VerifiedRate: &hotelVerifiedRate{Price: 40}}}
+	rows := []hotelWithDetails{{HotelResult: monthly}, {HotelResult: exact, hotelDetailsFields: hotelDetailsFields{VerifiedRate: &hotelVerifiedRate{Price: 40}}}}
 	_, structured, err := fitHotelDetailsReply(hotelSearchRequest{}, &models.HotelSearchResult{Success: true, Count: 2}, models.AccommodationNeed{}, rows)
 	if err != nil {
 		t.Fatal(err)

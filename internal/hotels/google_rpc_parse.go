@@ -260,6 +260,19 @@ func googleRPCRow(entry []any, opts HotelSearchOptions) models.HotelResult {
 	// Only [6][2][1] belongs to this hotel. [6][1][0] can be the same
 	// search-wide budget on every entry, including sold-out properties.
 	if h.Price <= 0 || h.Currency == "" {
+		reason := "google_currency_missing"
+		if h.Price <= 0 {
+			reason = googleMissingRateReason(entry)
+		}
+		h.PriceWarnings = []string{reason}
+		// The empty row has no quote to carry the echoes. Preserve any
+		// conflict so a different stay cannot be supplemented from HTML.
+		if opts.CheckIn != "" && opts.CheckOut != "" && !googleEntityWindow(entry, opts) {
+			h.PriceWarnings = append(h.PriceWarnings, "google_dates_mismatch")
+		}
+		if cur := googleRPCText(entry, 6, 1, 3); cur != "" && opts.Currency != "" && !strings.EqualFold(cur, opts.Currency) {
+			h.PriceWarnings = append(h.PriceWarnings, "google_currency_mismatch")
+		}
 		h.Price = 0
 		return h
 	}

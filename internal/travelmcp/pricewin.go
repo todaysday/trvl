@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -249,6 +251,33 @@ func priceWinStay(q *models.PriceSource, m map[string]any, req HotelRequest) {
 	completeHotelOffer(q, "entire_party", 0, q.Price)
 }
 
+var priceWinHotelAmount = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
+var priceWinSellerLink = regexp.MustCompile(`^https://(www\.)?price\.win/go/[A-Za-z0-9_-]+$`)
+
+// PriceWin can list a seller in urls without any matching prices entry.
+// Keep the link for inspection without creating a quote or a property ID.
+func priceWinUnpricedLinks(h *models.HotelResult, row map[string]any) {
+	links := maps.Clone(object(row["urls"]))
+	if links == nil {
+		links = make(map[string]any)
+	}
+	for seller, raw := range object(row["prices"]) {
+		if _, ok := links[seller]; !ok {
+			links[seller] = object(raw)["url"]
+		}
+	}
+	for _, seller := range slices.Sorted(maps.Keys(links)) {
+		u := link(links[seller])
+		if strings.TrimSpace(seller) == "" || !(priceWinSellerLink.MatchString(u) || PriceWinComparisonURL(u)) {
+			continue
+		}
+		h.SourceRefs = append(h.SourceRefs, models.SourceRef{Source: "pricewin", Namespace: seller, URL: u, Kind: "seller_link"})
+		if h.BookingURL == "" {
+			h.BookingURL = u
+		}
+	}
+}
+
 func mapPriceWinHotels(m map[string]any, req HotelRequest) ([]models.HotelResult, error) {
 	rows, err := requireArray(m, "hotels")
 	if err != nil {
@@ -266,16 +295,18 @@ func mapPriceWinHotels(m map[string]any, req HotelRequest) ([]models.HotelResult
 			h.SourceRefs = []models.SourceRef{{Source: "pricewin", Namespace: "pricewin", ID: h.HotelID, Kind: "aggregate"}}
 		}
 		prices := object(row["prices"])
-		keys := make([]string, 0, len(prices))
-		for k := range prices {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, seller := range keys {
+		var invalidAmount, missingCurrency bool
+		for _, seller := range slices.Sorted(maps.Keys(prices)) {
 			p := object(prices[seller])
 			amount := number(p["price"])
-			currency := text(p, "currency")
+			if s, ok := p["price"].(string); ok && priceWinHotelAmount.MatchString(s) {
+				amount = number(json.Number(s))
+			}
+			currency, _ := p["currency"].(string)
+			currency = strings.TrimSpace(currency)
 			if amount <= 0 || currency == "" {
+				invalidAmount = invalidAmount || amount <= 0
+				missingCurrency = missingCurrency || currency == ""
 				continue
 			}
 			q := quote("pricewin", seller, text(p, "id"), link(p["url"]), amount, currency, "room_total")
@@ -309,7 +340,17 @@ func mapPriceWinHotels(m map[string]any, req HotelRequest) ([]models.HotelResult
 		h.SourceDetails = []models.HotelSourceDetails{facts("pricewin", row, h.Rating, h.RatingScale, h.ReviewCount, images, nil)}
 		if len(h.Sources) == 0 {
 			h.PriceProvenance = models.PriceUnavailable
-			h.PriceWarnings = []string{"source_has_no_usable_quote"}
+			h.PriceWarnings = []string{models.PriceWarningNoUsableQuote}
+			if len(prices) == 0 {
+				h.PriceWarnings = append(h.PriceWarnings, "pricewin_prices_missing")
+			}
+			if invalidAmount {
+				h.PriceWarnings = append(h.PriceWarnings, "pricewin_invalid_amount")
+			}
+			if missingCurrency {
+				h.PriceWarnings = append(h.PriceWarnings, "pricewin_currency_missing")
+			}
+			priceWinUnpricedLinks(&h, row)
 		}
 		hotels = append(hotels, h)
 	}

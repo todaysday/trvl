@@ -361,8 +361,14 @@ func accommodationCandidateFromHotel(hotel models.HotelResult) accommodationCand
 		BookingURL:      hotel.BookingURL,
 		PriceBasis:      hotel.PriceBasis,
 		PriceConfidence: hotel.PriceConfidence,
+		PriceProvenance: hotel.PriceProvenance,
 		Freshness:       hotel.Freshness,
 		PriceWarnings:   append([]string(nil), hotel.PriceWarnings...),
+	}
+	if hotel.PriceProvenance == models.PriceUnavailable || (hotel.Price <= 0 && hotel.TotalPrice <= 0 && hotel.NightlyPrice <= 0) {
+		candidate.PriceProvenance = models.PriceUnavailable
+		candidate.LeadInPrice, candidate.NightlyPrice, candidate.TotalPrice = 0, 0, 0
+		candidate.PriceWarnings = appendUniqueStringMCP(candidate.PriceWarnings, models.PriceWarningNoUsableQuote)
 	}
 	for _, d := range hotel.SourceDetails {
 		if d.Source == "openbnb" {
@@ -374,6 +380,8 @@ func accommodationCandidateFromHotel(hotel models.HotelResult) accommodationCand
 	return candidate
 }
 
+const maxAccommodationCandidates = 8
+
 func accommodationCandidateLimit(requested, available int) int {
 	if available <= 0 {
 		return 0
@@ -381,9 +389,7 @@ func accommodationCandidateLimit(requested, available int) int {
 	if requested <= 0 {
 		requested = 5
 	}
-	if requested > 8 {
-		requested = 8
-	}
+	requested = min(requested, maxAccommodationCandidates)
 	if requested > available {
 		return available
 	}
@@ -409,36 +415,71 @@ func selectAccommodationCandidateHotels(hotels []models.HotelResult, limit int, 
 	if len(candidates) == 0 {
 		return nil
 	}
-	// The discovery pipeline already applied the requested order to all
-	// deduplicated properties. Re-score only for the implicit verification mode.
-	if len(order) == 0 || order[0] == "" {
-		sort.SliceStable(candidates, func(i, j int) bool {
-			leftScore := accommodationVerificationCandidateScore(candidates[i], need)
-			rightScore := accommodationVerificationCandidateScore(candidates[j], need)
-			if leftScore != rightScore {
-				return leftScore > rightScore
-			}
-			left, right := candidates[i], candidates[j]
-			if left.ComparablePrice > 0 != (right.ComparablePrice > 0) {
-				return left.ComparablePrice > 0
-			}
-			if left.ComparablePrice <= 0 && !strings.EqualFold(left.Currency, right.Currency) {
-				return strings.ToUpper(left.Currency) < strings.ToUpper(right.Currency)
-			}
-			leftPrice, rightPrice := left.PriceForRanking(), right.PriceForRanking()
-			if (leftPrice > 0) != (rightPrice > 0) {
-				return leftPrice > 0
-			}
-			if leftPrice > 0 && rightPrice > 0 && leftPrice != rightPrice {
-				return leftPrice < rightPrice
-			}
-			return false
-		})
-	}
+	// Preserve explicit discovery order among priced properties. Missing
+	// quotes always come last, even when a Google ID supports room lookup.
+	explicit := len(order) > 0 && order[0] != ""
+	sort.SliceStable(candidates, func(i, j int) bool {
+		left, right := candidates[i], candidates[j]
+		a, b := accommodationQuoteRank(left, need), accommodationQuoteRank(right, need)
+		if explicit {
+			return a > 0 && b == 0
+		}
+		if a != b {
+			return a > b
+		}
+		leftScore := accommodationVerificationCandidateScore(left, need)
+		rightScore := accommodationVerificationCandidateScore(right, need)
+		if leftScore != rightScore {
+			return leftScore > rightScore
+		}
+		if left.ComparablePrice > 0 != (right.ComparablePrice > 0) {
+			return left.ComparablePrice > 0
+		}
+		if left.ComparablePrice <= 0 && !strings.EqualFold(left.Currency, right.Currency) {
+			return strings.ToUpper(left.Currency) < strings.ToUpper(right.Currency)
+		}
+		leftPrice, rightPrice := left.PriceForRanking(), right.PriceForRanking()
+		if (leftPrice > 0) != (rightPrice > 0) {
+			return leftPrice > 0
+		}
+		return leftPrice > 0 && rightPrice > 0 && leftPrice < rightPrice
+	})
 	if limit > len(candidates) {
 		limit = len(candidates)
 	}
 	return candidates[:limit]
+}
+
+// Compare price evidence before lookup bonuses. A room quote for the stay
+// outranks a dated estimate, which outranks a price of unknown unit.
+func accommodationQuoteRank(h models.HotelResult, need models.AccommodationNeed) int {
+	if h.PriceProvenance == models.PriceUnavailable {
+		return 0
+	}
+	for _, r := range h.RoomTypes {
+		if (r.CheckIn != "" && need.CheckIn != "" && r.CheckIn != need.CheckIn) ||
+			(r.CheckOut != "" && need.CheckOut != "" && r.CheckOut != need.CheckOut) ||
+			(r.Adults != nil && need.Adults > 0 && *r.Adults != need.Adults) ||
+			(r.Rooms != nil && need.Rooms > 0 && *r.Rooms != need.Rooms) {
+			continue
+		}
+		if r.Currency != "" && (r.Price > 0 || r.NightlyPrice > 0 || r.TotalPrice > 0) &&
+			r.MatchConfidence != models.RoomInventoryMatchPropertyLevelOnly && r.PriceBasis != models.PriceBasisLeadIn &&
+			(r.PriceConfidence == models.PriceConfidenceRoomLevel || r.PriceConfidence == models.PriceConfidenceVerified) {
+			return 3
+		}
+	}
+	if h.Price <= 0 && h.NightlyPrice <= 0 && h.TotalPrice <= 0 {
+		return 0
+	}
+	if h.PriceBasis != models.PriceBasisLeadIn &&
+		(h.PriceConfidence == models.PriceConfidenceVerified || h.PriceConfidence == models.PriceConfidenceRoomLevel) {
+		return 3
+	}
+	if h.NightlyPrice > 0 || h.TotalPrice > 0 {
+		return 2
+	}
+	return 1
 }
 
 func accommodationVerificationCandidateScore(hotel models.HotelResult, need models.AccommodationNeed) int {
@@ -452,19 +493,11 @@ func accommodationVerificationCandidateScore(hotel models.HotelResult, need mode
 			}
 		}
 	}
+	// A resolvable ID is a tie-break within a price tier. Count it once.
 	if accommodationHotelIDSupportsRoomLookup(hotel) {
-		score += 80
+		score += 20
 	} else if strings.TrimSpace(hotel.HotelID) != "" {
 		score += 10
-	}
-	// Reward a genuine Google place ID. The Google price/detail RPCs only
-	// resolve IDs shaped "/g/..." or "ChIJ..." into an exact-room partner
-	// matrix; apartment/OTA candidates (Flatio numeric, Airbnb base64,
-	// Wunderflats hex) carry IDs Google cannot resolve. Without this bonus those
-	// out-rank resolvable Google hotels, so the now-wired room-price RPC never
-	// fires on a property it could actually price (#277 room-data follow-up).
-	if accommodationHotelIDIsGooglePlaceID(hotel) {
-		score += 50
 	}
 	// Score the URL that the room lookup will actually use, not the user-facing
 	// primary. selectPrimaryHotelSource overwrites hotel.BookingURL with the
@@ -788,7 +821,7 @@ func accommodationSearchSummary(resp accommodationSearchResponse) string {
 			}
 		}
 	}
-	return summary + hotelFartherNote(resp.FartherOmitted, resp.MaxDistanceKm, resp.ProviderStatuses)
+	return summary + hotelUnpricedNote(resp.UnpricedOmitted) + hotelFartherNote(resp.FartherOmitted, resp.MaxDistanceKm, resp.ProviderStatuses)
 }
 
 func accommodationSearchSummaryText(resp accommodationSearchResponse) string {

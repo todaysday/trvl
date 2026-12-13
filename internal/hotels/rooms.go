@@ -2,6 +2,7 @@ package hotels
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,6 +12,19 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/sources"
 )
+
+// A room can be a container for independently priced inventory options.
+// Leave the room price unknown instead of reporting a free room.
+func (r RoomType) MarshalJSON() ([]byte, error) {
+	type fields RoomType
+	if r.Price > 0 {
+		return json.Marshal(fields(r))
+	}
+	return json.Marshal(struct {
+		*fields
+		Price *float64 `json:"price"`
+	}{fields: (*fields)(&r)})
+}
 
 // RoomType represents a specific room category at a hotel.
 type RoomType struct {

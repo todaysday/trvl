@@ -48,6 +48,14 @@ func googleHasPoint(h models.HotelResult) bool {
 // A shared key wins over a spelling difference. Conflicting keys, name-only
 // matches and nearby properties without the same name cannot share facts.
 func sameGoogleListing(rpc, html models.HotelResult) bool {
+	if models.IsGoogleHotelID(rpc.HotelID) {
+		if models.IsGoogleHotelID(html.HotelID) && rpc.HotelID != html.HotelID {
+			return false
+		}
+		rpc.SourceRefs = models.MergeSourceRefs(rpc.SourceRefs, []models.SourceRef{{
+			Source: "google_hotels", Namespace: "google_hotel_id", ID: rpc.HotelID,
+		}})
+	}
 	if models.IsGoogleHotelID(html.HotelID) {
 		html.SourceRefs = models.MergeSourceRefs(html.SourceRefs, []models.SourceRef{{
 			Source: "google_hotels", Namespace: "google_hotel_id", ID: html.HotelID,
@@ -62,6 +70,30 @@ func sameGoogleListing(rpc, html models.HotelResult) bool {
 			Haversine(rpc.Lat, rpc.Lon, html.Lat, html.Lon) <= .025
 	}
 	return false
+}
+
+func googleMissingQuoteWarning(w string) bool {
+	return w == "google_price_missing" || w == "google_price_unparsed" || w == "google_currency_missing"
+}
+
+// stampGoogleList gives a listing without a quote a zero-valued source.
+// Only an absent quote or a display-only RPC amount needs an estimate.
+func googleNeedsHTMLQuote(h models.HotelResult, opts HotelSearchOptions) bool {
+	if !googleHasDetailRef(h) || len(h.Sources) != 1 || opts.Currency == "" ||
+		slices.Contains(h.PriceWarnings, "google_dates_mismatch") ||
+		slices.Contains(h.PriceWarnings, "google_currency_mismatch") {
+		return false
+	}
+	q := h.Sources[0]
+	if q.Provider != "google_hotels" || q.Availability != "" || (q.MatchesRequest != nil && !*q.MatchesRequest) ||
+		(q.Currency != "" && q.Currency != opts.Currency) ||
+		(q.CheckIn != "" && q.CheckIn != opts.CheckIn) || (q.CheckOut != "" && q.CheckOut != opts.CheckOut) {
+		return false
+	}
+	if q.Price <= 0 {
+		return slices.ContainsFunc(h.PriceWarnings, googleMissingQuoteWarning)
+	}
+	return slices.Contains(q.Warnings, models.PriceWarningUnknownHotelUnit)
 }
 
 // Match both ways before changing either page. Never append a result from
@@ -93,24 +125,30 @@ func joinGoogleLists(rpc, html []models.HotelResult, opts HotelSearchOptions) {
 		if !googleHasDetailRef(*h) {
 			h.HotelID, h.SourceRefs = r.HotelID, slices.Clone(r.SourceRefs)
 		}
-		if len(r.Sources) != 1 || len(h.Sources) != 1 {
+		if !googleNeedsHTMLQuote(*r, opts) || len(h.Sources) != 1 {
 			continue
 		}
 		dst, src := &r.Sources[0], h.Sources[0]
-		if !slices.Contains(dst.Warnings, models.PriceWarningUnknownHotelUnit) || !usableRoomSource(src) ||
-			src.Currency == "" || src.Currency != dst.Currency || src.Currency != opts.Currency ||
-			src.CheckIn != opts.CheckIn || src.CheckOut != opts.CheckOut ||
-			(dst.CheckIn != "" && dst.CheckIn != opts.CheckIn) || (dst.CheckOut != "" && dst.CheckOut != opts.CheckOut) {
+		if src.Provider != "google_hotels" || !usableRoomSource(src) || src.Currency != opts.Currency ||
+			src.CheckIn == "" || src.CheckOut <= src.CheckIn || src.CheckIn != opts.CheckIn || src.CheckOut != opts.CheckOut {
 			continue
 		}
 		// An undated ad is not a nightly quote. Use the HTML amount itself,
 		// never multiply the RPC display amount or claim checkout verification.
+		if dst.Price <= 0 {
+			*dst = src.Clone()
+			dst.SourceRefs = slices.Clone(r.SourceRefs)
+			dst.RequestedCheckIn, dst.RequestedCheckOut = opts.CheckIn, opts.CheckOut
+			dst.PriceBasis, dst.PriceConfidence = models.PriceBasisLeadIn, models.PriceConfidenceUnverified
+			r.Currency, r.PriceBasis, r.PriceConfidence, r.HeadlineProvider = src.Currency, dst.PriceBasis, dst.PriceConfidence, dst.Provider
+			r.PriceWarnings = slices.DeleteFunc(r.PriceWarnings, googleMissingQuoteWarning)
+		}
 		r.Price, r.NightlyPrice = src.Price, src.Price
 		dst.Price, dst.NightlyPrice = src.Price, src.Price
 		dst.CheckIn, dst.CheckOut, dst.RetrievedAt = src.CheckIn, src.CheckOut, src.RetrievedAt
 		dst.Warnings = slices.DeleteFunc(dst.Warnings, func(s string) bool { return s == models.PriceWarningUnknownHotelUnit })
 		dst.Warnings = append(dst.Warnings, "google_html_nightly_estimate")
-		if slices.Contains(src.Warnings, models.PriceWarningCachedSearch) {
+		if slices.Contains(src.Warnings, models.PriceWarningCachedSearch) && !slices.Contains(dst.Warnings, models.PriceWarningCachedSearch) {
 			dst.Warnings = append(dst.Warnings, models.PriceWarningCachedSearch)
 		}
 	}
@@ -128,8 +166,8 @@ func supplementGoogleList(ctx context.Context, client *batchexec.Client, query s
 	}
 	other := opts
 	if page.rpc {
-		if !slices.ContainsFunc(page.Hotels, func(h models.HotelResult) bool {
-			return len(h.Sources) == 1 && googleHasDetailRef(h) && slices.Contains(h.Sources[0].Warnings, models.PriceWarningUnknownHotelUnit)
+		if !GoogleRPCSearch(opts) || !slices.ContainsFunc(page.Hotels, func(h models.HotelResult) bool {
+			return googleNeedsHTMLQuote(h, opts)
 		}) {
 			return
 		}

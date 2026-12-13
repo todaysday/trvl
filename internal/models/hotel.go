@@ -69,7 +69,7 @@ type PriceSource struct {
 	PriceConfidence string `json:"price_confidence,omitempty"` // unverified|room_level|verified
 	// RetrievedAt is when trvl obtained this price; Freshness classifies it
 	// (live|recent|stale) so renderers can avoid superlatives on stale prices.
-	RetrievedAt time.Time `json:"retrieved_at,omitempty"`
+	RetrievedAt time.Time `json:"retrieved_at,omitzero"`
 	Freshness   string    `json:"freshness,omitempty"`
 	// Offer fields belong to this quote, never to every quote for the same
 	// property or itinerary. Pointers distinguish an explicit zero/false from
@@ -203,25 +203,25 @@ type HotelResult struct {
 	// NOT the same as FlightResult.ComparablePrice, which is a FEES axis (all-in
 	// cost, same currency). Do not read comparable_price generically across the
 	// three result types — the semantics differ by type.
-	ComparablePrice     float64       `json:"comparable_price,omitempty"`
-	Address             string        `json:"address"`
-	Description         string        `json:"description,omitempty"` // property tagline or summary
-	ImageURL            string        `json:"image_url,omitempty"`   // main property image
-	RoomTypes           []Room        `json:"room_types,omitempty"`  // available rooms with names and prices
-	Lat                 float64       `json:"lat"`
-	Lon                 float64       `json:"lon"`
-	Neighborhood        string        `json:"neighborhood,omitempty"`  // e.g. "Montmartre", "Le Marais"
-	DistanceKm          float64       `json:"distance_km,omitempty"`   // km from city center
-	PropertyType        string        `json:"property_type,omitempty"` // hotel|hostel|apartment|vacation_rental|...
-	Amenities           []string      `json:"amenities,omitempty"`
-	UnverifiedAmenities []string      `json:"unverified_amenities,omitempty"`
-	BookingURL          string        `json:"booking_url,omitempty"`
-	EcoCertified        bool          `json:"eco_certified,omitempty"`
-	AdultsOnly          bool          `json:"adults_only,omitempty"`     // property does not accept children (detected from name/description)
-	Sources             []PriceSource `json:"sources,omitempty"`         // All providers that found this hotel
-	Savings             float64       `json:"savings,omitempty"`         // price difference: most expensive source - cheapest source
-	CheapestSource      string        `json:"cheapest_source,omitempty"` // provider name of cheapest source
-	PriceBasis          string        `json:"price_basis,omitempty"`     // basis for primary Price
+	ComparablePrice     float64      `json:"comparable_price,omitempty"`
+	Address             string       `json:"address"`
+	Description         string       `json:"description,omitempty"` // property tagline or summary
+	ImageURL            string       `json:"image_url,omitempty"`   // main property image
+	RoomTypes           []Room       `json:"room_types,omitempty"`  // available rooms with names and prices
+	Lat                 float64      `json:"lat"`
+	Lon                 float64      `json:"lon"`
+	Neighborhood        string       `json:"neighborhood,omitempty"`  // e.g. "Montmartre", "Le Marais"
+	DistanceKm          float64      `json:"distance_km,omitempty"`   // km from city center
+	PropertyType        string       `json:"property_type,omitempty"` // hotel|hostel|apartment|vacation_rental|...
+	Amenities           []string     `json:"amenities,omitempty"`
+	UnverifiedAmenities []string     `json:"unverified_amenities,omitempty"`
+	BookingURL          string       `json:"booking_url,omitempty"`
+	EcoCertified        bool         `json:"eco_certified,omitempty"`
+	AdultsOnly          bool         `json:"adults_only,omitempty"`     // property does not accept children (detected from name/description)
+	Sources             HotelSources `json:"sources,omitempty"`         // All providers that found this hotel
+	Savings             float64      `json:"savings,omitempty"`         // price difference: most expensive source - cheapest source
+	CheapestSource      string       `json:"cheapest_source,omitempty"` // provider name of cheapest source
+	PriceBasis          string       `json:"price_basis,omitempty"`     // basis for primary Price
 	// Monthly rentals only (PriceBasis monthly): Price stays the monthly rent.
 	// NightlyEquivalent is rent x 12 / 365, set only where the provider prorates
 	// part-months by day; it is a comparison figure, never a nightly rate.
@@ -234,7 +234,7 @@ type HotelResult struct {
 	// sorted by (hotels.perNightKey); internal only.
 	PerNightKey     float64   `json:"-"`
 	PriceConfidence string    `json:"price_confidence,omitempty"` // confidence for primary Price
-	RetrievedAt     time.Time `json:"retrieved_at,omitempty"`     // checked time for primary Price
+	RetrievedAt     time.Time `json:"retrieved_at,omitzero"`      // checked time for primary Price
 	Freshness       string    `json:"freshness,omitempty"`        // freshness for primary Price
 	PriceWarnings   []string  `json:"price_warnings,omitempty"`   // machine-readable caveats, e.g. mixed_source_currencies
 	// HeadlineProvider names the source whose quote is the headline Price,
@@ -293,6 +293,8 @@ type HotelSearchResult struct {
 	// unless the caller set one); FartherOmitted counts the hotels it left out.
 	MaxDistanceKm  float64 `json:"max_distance_km,omitempty"`
 	FartherOmitted int     `json:"farther_omitted,omitempty"`
+	// UnpricedOmitted counts missing rates excluded by the nightly price bounds.
+	UnpricedOmitted int `json:"unpriced_omitted,omitempty"`
 	// MonthlyOmitted counts monthly rentals a nightly hotel list left out.
 	MonthlyOmitted int    `json:"monthly_omitted,omitempty"`
 	Error          string `json:"error,omitempty"`

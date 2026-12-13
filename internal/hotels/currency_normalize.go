@@ -17,6 +17,11 @@ var convertCurrencyFn = destinations.ConvertCurrency
 // the returned status echoes the requested to-currency.
 func hotelCurrencyConverter() currencyConverter {
 	return func(ctx context.Context, amount float64, from, to string) (float64, bool) {
+		// The general converter treats an empty currency as a no-op. For
+		// a provider amount that would invent the denomination of the rate.
+		if strings.TrimSpace(from) == "" || strings.TrimSpace(to) == "" {
+			return 0, false
+		}
 		amt, status := convertCurrencyFn(ctx, amount, from, to)
 		if amt > 0 && strings.EqualFold(strings.TrimSpace(status), strings.TrimSpace(to)) {
 			return amt, true

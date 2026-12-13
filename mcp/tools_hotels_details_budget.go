@@ -26,6 +26,7 @@ func fitHotelDetailsReply(req hotelSearchRequest, result *models.HotelSearchResu
 			Completeness:     result.Completeness,
 			Suggestions:      hotelSuggestions(result, req.Options),
 			MaxDistanceKm:    result.MaxDistanceKm,
+			UnpricedOmitted:  result.UnpricedOmitted,
 			FartherOmitted:   result.FartherOmitted,
 			MonthlyOmitted:   result.MonthlyOmitted,
 			BudgetOmitted:    len(hotelsWithDetails) - len(shown),

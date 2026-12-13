@@ -27,7 +27,8 @@ type parseResult struct {
 // The page contains AF_initDataCallback blocks with JSON data. Hotel data
 // is in the "ds:0" callback, nested deeply within map-keyed arrays.
 //
-// Two types of hotel entries exist:
+// Organic list cards also occur directly at data[8][N][1]["179305178"].
+// The older layout uses these entries:
 //
 // 1. Organic hotels at data[0][0][0][1][N][1]["397419284"][0]:
 //   - [1] = hotel name
@@ -101,11 +102,8 @@ func parseHotelsFromPageFull(page string, currency string) parseResult {
 		return parseResult{}
 	}
 
-	var hotels []models.HotelResult
-
-	// Extract organic hotel entries.
-	organic := extractOrganicHotels(hotelData, currency)
-	hotels = append(hotels, organic...)
+	hotels := extractOrganicHotels(hotelData, currency)
+	hotels = append(hotels, googleDirectCards(hotelData, currency)...)
 
 	// Extract sponsored/ad hotel entries.
 	sponsored := extractSponsoredHotels(hotelData, currency)
@@ -260,6 +258,8 @@ func extractOrganicHotels(data any, currency string) []models.HotelResult {
 				setGoogleHTMLQuote(&hotel,
 					googleRPCDate(googleRPCAt(hotelEntry, 6, 1, 4, 0)),
 					googleRPCDate(googleRPCAt(hotelEntry, 6, 1, 4, 1)))
+			} else {
+				hotel.PriceWarnings = []string{googleMissingRateReason(hotelEntry)}
 			}
 			// Only fall back to an opaque key on a card with no native ID.
 			// Existing HTML cards keep their price and review detail route.
@@ -706,16 +706,26 @@ func extractTotalAvailable(data any) int {
 	return 0
 }
 
-// deduplicateHotels removes duplicate hotels by name, keeping the first
-// occurrence (organic hotels are added before sponsored, so they take priority).
+// Prefer the first organic entry unless the same property also has a
+// dated quote instead of a missing or display-only price.
 func deduplicateHotels(hotels []models.HotelResult) []models.HotelResult {
-	seen := make(map[string]bool)
+	seen := make(map[string]int)
 	result := make([]models.HotelResult, 0, len(hotels))
 	for _, h := range hotels {
 		key := strings.ToLower(h.Name)
-		if !seen[key] {
-			seen[key] = true
+		i, found := seen[key]
+		if !found {
+			seen[key] = len(result)
 			result = append(result, h)
+			continue
+		}
+		first := result[i]
+		if first.Price > 0 && (len(first.Sources) != 1 || usableRoomSource(first.Sources[0])) {
+			continue
+		}
+		if len(h.Sources) == 1 && usableRoomSource(h.Sources[0]) && h.Sources[0].Currency != "" &&
+			h.Sources[0].CheckIn != "" && h.Sources[0].CheckOut > h.Sources[0].CheckIn && sameGoogleListing(first, h) {
+			result[i] = h
 		}
 	}
 	return result

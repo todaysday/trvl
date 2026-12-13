@@ -65,7 +65,15 @@ func filterHotels(hotels []models.HotelResult, opts HotelSearchOptions) []models
 // cap left out (the 100 km outlier ceiling is not counted: those are listings
 // from another city, not farther hotels).
 func filterHotelsCounted(hotels []models.HotelResult, opts HotelSearchOptions) ([]models.HotelResult, int) {
-	farther := 0
+	filtered, farther, _ := filterHotelRows(hotels, opts)
+	return filtered, farther
+}
+
+// A missing rate cannot satisfy a nightly bound. Keep these listings for
+// unbounded discovery and count them separately from out-of-budget quotes.
+func filterHotelRows(hotels []models.HotelResult, opts HotelSearchOptions) ([]models.HotelResult, int, int) {
+	farther, unpriced := 0, 0
+	bounded := opts.MinPrice > 0 || opts.MaxPrice > 0
 	filtered := hotels[:0]
 	for _, h := range hotels {
 		if opts.MinReviewCount > 0 && h.ReviewCount < opts.MinReviewCount {
@@ -86,7 +94,12 @@ func filterHotelsCounted(hotels []models.HotelResult, opts HotelSearchOptions) (
 		// comparing ¥999 against a €100 cap is not a real comparison. Such prices
 		// surface in the incomparable tail, flagged, for the user to judge.
 		effPrice := h.PriceForRanking()
-		if priceComparableToTarget(h, opts.Currency) && effPrice > 0 {
+		if bounded && (h.Price <= 0 || effPrice <= 0 || h.PriceProvenance == models.PriceUnavailable ||
+			(opts.Currency != "" && strings.TrimSpace(h.Currency) == "")) {
+			unpriced++
+			continue
+		}
+		if bounded && priceComparableToTarget(h, opts.Currency) {
 			if opts.MinPrice > 0 && effPrice < opts.MinPrice {
 				continue
 			}
@@ -127,7 +140,7 @@ func filterHotelsCounted(hotels []models.HotelResult, opts HotelSearchOptions) (
 		}
 		filtered = append(filtered, h)
 	}
-	return filtered, farther
+	return filtered, farther, unpriced
 }
 
 // priceComparableToTarget reports whether a hotel's ranking price can be
@@ -240,6 +253,11 @@ func sortHotelSearch(rows []models.HotelResult, opts HotelSearchOptions) {
 	monetary := opts.Sort == "nightly_price" || opts.Sort == "total_price"
 	asc := opts.SortOrder == "asc" || opts.SortOrder == "" && monetary
 	sort.SliceStable(rows, func(i, j int) bool {
+		if !monetary {
+			if lead, decided := pricedLead(rows[i], rows[j]); decided {
+				return lead
+			}
+		}
 		a, aOK := score(rows[i])
 		b, bOK := score(rows[j])
 		if !aOK || !bOK {
@@ -282,11 +300,8 @@ func sortHotels(hotels []models.HotelResult, sortBy string, centerLat, centerLon
 			if lead, decided := pricedLead(a, b); decided {
 				return lead
 			}
-			if a.Price <= 0 {
+			if a.PriceForRanking() <= 0 {
 				return a.Name < b.Name
-			}
-			if a.PriceForRanking() <= 0 || b.PriceForRanking() <= 0 {
-				return a.PriceForRanking() > 0
 			}
 			ac, bc := a.ComparablePrice > 0, b.ComparablePrice > 0
 			if ac != bc {
@@ -357,8 +372,8 @@ func pricedLead(a, b models.HotelResult) (lead, decided bool) {
 	// Cross-currency/basis ordering lives in lessPrice (the "cheapest" sort)
 	// ONLY — applying it here would let price silently override the chosen
 	// non-price sort key, which is a regression, not the operator rule.
-	aHas := a.Price > 0
-	bHas := b.Price > 0
+	aHas := a.PriceForRanking() > 0
+	bHas := b.PriceForRanking() > 0
 	if aHas != bHas {
 		return aHas, true
 	}
@@ -705,6 +720,10 @@ func normalizeHotelCurrencies(ctx context.Context, hotels []models.HotelResult, 
 			continue
 		}
 		cU := strings.ToUpper(strings.TrimSpace(h.Currency))
+		if cU == "" {
+			h.ComparablePrice = 0
+			continue
+		}
 		if cU == tU {
 			h.ComparablePrice = h.Price // already in target
 			continue

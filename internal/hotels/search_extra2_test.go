@@ -352,15 +352,15 @@ func TestFilterHotels_MinPrice(t *testing.T) {
 		{Name: "Cheap", Price: 50},
 		{Name: "Mid", Price: 150},
 		{Name: "Pricey", Price: 300},
-		{Name: "No Price", Price: 0}, // price=0 should NOT be filtered out
+		{Name: "No Price", Price: 0},
 	}
 	result := filterHotels(hotels, HotelSearchOptions{MinPrice: 100})
-	if len(result) != 3 {
-		t.Errorf("expected 3 (Mid + Pricey + No Price), got %d", len(result))
+	if len(result) != 2 {
+		t.Errorf("expected 2 (Mid + Pricey), got %d", len(result))
 	}
 	for _, h := range result {
-		if h.Name == "Cheap" {
-			t.Error("Cheap should be filtered out by MinPrice=100")
+		if h.Price < 100 {
+			t.Errorf("%s should be filtered out by MinPrice=100", h.Name)
 		}
 	}
 }
@@ -373,12 +373,12 @@ func TestFilterHotels_MaxPrice(t *testing.T) {
 		{Name: "No Price", Price: 0},
 	}
 	result := filterHotels(hotels, HotelSearchOptions{MaxPrice: 200})
-	if len(result) != 3 {
-		t.Errorf("expected 3 (Cheap + Mid + No Price), got %d", len(result))
+	if len(result) != 2 {
+		t.Errorf("expected 2 (Cheap + Mid), got %d", len(result))
 	}
 	for _, h := range result {
-		if h.Name == "Pricey" {
-			t.Error("Pricey should be filtered out by MaxPrice=200")
+		if h.Price <= 0 || h.Price > 200 {
+			t.Errorf("%s should be filtered out by MaxPrice=200", h.Name)
 		}
 	}
 }

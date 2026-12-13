@@ -97,5 +97,6 @@ func TestHandleSearchAccommodationsCapsRoomLookupCallCount(t *testing.T) {
 	}
 
 	t.Run("oversized request is capped at 8", func(t *testing.T) { run(t, 50, 8) })
-	t.Run("default request is capped at 5", func(t *testing.T) { run(t, 0, 5) })
+	t.Run("explicit cap remains 5 on no matches", func(t *testing.T) { run(t, 5, 5) })
+	t.Run("default refills once up to 8 on no matches", func(t *testing.T) { run(t, 0, 8) })
 }

@@ -8,6 +8,8 @@ import (
 )
 
 const (
+	PriceWarningNoUsableQuote   = "source_has_no_usable_quote"
+	PriceWarningMissingCurrency = "missing_quote_currency"
 	PriceWarningCachedSearch    = "cached_search_price"
 	PriceBasisLeadIn            = "lead_in"
 	PriceBasisRoomNightly       = "room_nightly"
@@ -89,6 +91,8 @@ func FinalizeHotelResultPriceTrust(h *HotelResult, preferredCurrency string, now
 			h.PriceWarnings = withoutString(h.PriceWarnings, warning)
 		}
 	}
+	h.PriceWarnings = withoutString(h.PriceWarnings, PriceWarningNoUsableQuote)
+	h.PriceWarnings = withoutString(h.PriceWarnings, PriceWarningMissingCurrency)
 	h.PriceWarnings = withoutString(h.PriceWarnings, PriceWarningPartialStayOffers)
 	h.PriceWarnings = withoutString(h.PriceWarnings, PriceWarningUnavailableOffers)
 	for _, source := range h.Sources {
@@ -148,6 +152,14 @@ func FinalizeHotelResultPriceTrust(h *HotelResult, preferredCurrency string, now
 		// sources stay unstamped; they are not quotes.
 		h.HeadlineProvider = ""
 		h.PriceProvenance = PriceUnavailable
+		h.PriceWarnings = appendUniqueString(h.PriceWarnings, PriceWarningNoUsableQuote)
+		for _, s := range h.Sources {
+			if s.Price > 0 && s.Currency == "" {
+				h.PriceWarnings = appendUniqueString(h.PriceWarnings, PriceWarningMissingCurrency)
+			}
+		}
+		h.PriceBasis, h.PriceConfidence, h.Freshness = "", "", ""
+		h.RetrievedAt = time.Time{}
 		// No number stays behind to sort first or take the cheapest line.
 		h.Price, h.ComparablePrice, h.NightlyPrice, h.TotalPrice = 0, 0, 0, 0
 		h.PriceScope, h.PriceDerived = "", ""
@@ -207,6 +219,21 @@ func finalizePriceSources(sources []PriceSource, now time.Time) []PriceSource {
 			s.Provider = "unknown"
 		}
 		s.Currency = strings.ToUpper(strings.TrimSpace(s.Currency))
+		if s.Price <= 0 {
+			// Keep identity and links, but a listing observation is not a live quote.
+			s.PriceBasis, s.PriceConfidence, s.Freshness = "", "", ""
+			s.NightlyPrice, s.TotalPrice, s.ComparablePrice = 0, 0, 0
+			s.PriceScope, s.PriceDerived = "", ""
+			s.Warnings = appendUniqueString(s.Warnings, PriceWarningNoUsableQuote)
+			out[i] = s
+			continue
+		}
+		s.Warnings = withoutString(s.Warnings, PriceWarningNoUsableQuote)
+		if s.Currency == "" {
+			s.Warnings = appendUniqueString(s.Warnings, PriceWarningMissingCurrency)
+		} else {
+			s.Warnings = withoutString(s.Warnings, PriceWarningMissingCurrency)
+		}
 		if s.PriceBasis == "" {
 			s.PriceBasis = PriceBasisLeadIn
 		}

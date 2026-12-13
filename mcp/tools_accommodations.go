@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -36,6 +37,7 @@ type accommodationSearchResponse struct {
 	Warnings                   []string                       `json:"warnings,omitempty"`
 	Destination                *models.DestinationInfo        `json:"destination,omitempty"`
 	MaxDistanceKm              float64                        `json:"max_distance_km,omitempty"`
+	UnpricedOmitted            int                            `json:"unpriced_omitted,omitempty"`
 	FartherOmitted             int                            `json:"farther_omitted,omitempty"`
 	// BudgetOmitted counts offers the 50 KB reply budget left out.
 	BudgetOmitted int    `json:"budget_omitted,omitempty"`
@@ -43,35 +45,36 @@ type accommodationSearchResponse struct {
 }
 
 type accommodationCandidate struct {
-	Sources                []models.PriceSource `json:"sources,omitempty"`
-	SourcesOmitted         int                  `json:"sources_omitted,omitempty"`
-	SourceRefs             []models.SourceRef   `json:"source_refs,omitempty"`
-	HeadlineProvider       string               `json:"headline_provider,omitempty"`
-	UnverifiedAmenities    []string             `json:"unverified_amenities,omitempty"`
-	RelaxedAmenities       []string             `json:"relaxed_amenities,omitempty"`
-	AmenityMatchStatus     string               `json:"amenity_match_status,omitempty"`
-	Name                   string               `json:"name"`
-	HotelID                string               `json:"hotel_id,omitempty"`
-	Rating                 float64              `json:"rating,omitempty"`
-	ReviewCount            int                  `json:"review_count,omitempty"`
-	Stars                  int                  `json:"stars,omitempty"`
-	NightlyPrice           float64              `json:"nightly_price,omitempty"`
-	TotalPrice             float64              `json:"total_price,omitempty"`
-	PriceScope             string               `json:"price_scope,omitempty"`
-	PriceDerived           string               `json:"price_derived,omitempty"`
-	LeadInPrice            float64              `json:"lead_in_price,omitempty"`
-	Currency               string               `json:"currency,omitempty"`
-	Address                string               `json:"address,omitempty"`
-	PropertyType           string               `json:"property_type,omitempty"`
-	BookingURL             string               `json:"booking_url,omitempty"`
-	PriceBasis             string               `json:"price_basis,omitempty"`
-	PriceConfidence        string               `json:"price_confidence,omitempty"`
-	Freshness              string               `json:"freshness,omitempty"`
-	PriceWarnings          []string             `json:"price_warnings,omitempty"`
-	OfferCount             int                  `json:"offer_count"`
-	MatchingOfferCount     int                  `json:"matching_offer_count"`
-	BookingReadyOfferCount int                  `json:"booking_ready_offer_count"`
-	DetailErrors           []hotelDetailError   `json:"detail_errors,omitempty"`
+	Sources                models.HotelSources    `json:"sources,omitempty"`
+	SourcesOmitted         int                    `json:"sources_omitted,omitempty"`
+	SourceRefs             []models.SourceRef     `json:"source_refs,omitempty"`
+	HeadlineProvider       string                 `json:"headline_provider,omitempty"`
+	UnverifiedAmenities    []string               `json:"unverified_amenities,omitempty"`
+	RelaxedAmenities       []string               `json:"relaxed_amenities,omitempty"`
+	AmenityMatchStatus     string                 `json:"amenity_match_status,omitempty"`
+	Name                   string                 `json:"name"`
+	HotelID                string                 `json:"hotel_id,omitempty"`
+	Rating                 float64                `json:"rating,omitempty"`
+	ReviewCount            int                    `json:"review_count,omitempty"`
+	Stars                  int                    `json:"stars,omitempty"`
+	NightlyPrice           float64                `json:"nightly_price,omitempty"`
+	TotalPrice             float64                `json:"total_price,omitempty"`
+	PriceScope             string                 `json:"price_scope,omitempty"`
+	PriceDerived           string                 `json:"price_derived,omitempty"`
+	LeadInPrice            float64                `json:"lead_in_price,omitempty"`
+	Currency               string                 `json:"currency,omitempty"`
+	Address                string                 `json:"address,omitempty"`
+	PropertyType           string                 `json:"property_type,omitempty"`
+	BookingURL             string                 `json:"booking_url,omitempty"`
+	PriceBasis             string                 `json:"price_basis,omitempty"`
+	PriceConfidence        string                 `json:"price_confidence,omitempty"`
+	PriceProvenance        models.PriceProvenance `json:"price_provenance,omitempty"`
+	Freshness              string                 `json:"freshness,omitempty"`
+	PriceWarnings          []string               `json:"price_warnings,omitempty"`
+	OfferCount             int                    `json:"offer_count"`
+	MatchingOfferCount     int                    `json:"matching_offer_count"`
+	BookingReadyOfferCount int                    `json:"booking_ready_offer_count"`
+	DetailErrors           []hotelDetailError     `json:"detail_errors,omitempty"`
 }
 
 var (
@@ -124,7 +127,7 @@ func searchAccommodationsTool() ToolDef {
 	props["free_cancellation_required"] = Property{Type: "boolean", Description: "Only treat room/apartment rates with explicit free cancellation as matching the requested need. This also asks providers to filter for free-cancellation options when they support it."}
 	props["must_have_washing_machine"] = Property{Type: "boolean", Description: "Require washer/washing-machine evidence in the returned room or apartment offer."}
 	props["monthly_verification_limit"] = Property{Type: "integer", Description: "Check dated costs directly for this many monthly listings independently of hotel room checks (default 3, max 5, 0 disables). Price sorting groups confirmed totals, estimates and incomplete costs."}
-	props["max_candidates"] = Property{Type: "integer", Description: "Number of exact-date properties to check for rooms (default 5, max 8). Monthly alternatives use a separate cap of the same size."}
+	props["max_candidates"] = Property{Type: "integer", Description: "Maximum exact-date properties to check for rooms (hard cap 8). When omitted, check 5 and try up to 3 more only if none match. Monthly alternatives use a separate cap (default 5)."}
 	props["max_offers"] = Property{Type: "integer", Description: "Maximum criteria-matched offers to return (default: 12, max: 40)."}
 	props["include_unmatched"] = Property{Type: "boolean", Description: "Include room-level offers that were rejected with missing/unknown criteria in rejected_offers (default: true)."}
 	props["include_candidates"] = Property{Type: "boolean", Description: "Include discovery candidates and per-candidate detail errors (default: true)."}
@@ -176,6 +179,7 @@ func accommodationSearchOutputSchema() interface{} {
 			"monthly_alternatives_omitted": schemaIntDesc("Additional monthly alternatives omitted by display or reply limits."),
 			"total_available":              schemaInt(),
 			"max_distance_km":              schemaNumDesc("Distance cap applied around the city centre (25 by default; absent when none applied)."),
+			"unpriced_omitted":             schemaIntDesc("Hotels excluded because a requested nightly price limit requires a usable rate."),
 			"farther_omitted":              schemaIntDesc("Hotels trvl left out for being farther than max_distance_km. Below 25 km Google is also asked for that radius and withholds farther hotels itself, so the count then covers only what trvl removed."),
 			"budget_omitted":               budgetOmittedSchema(),
 			"offers":                       schemaArray(accommodationOfferSchema()),
@@ -203,6 +207,7 @@ func accommodationSearchOutputSchema() interface{} {
 					"booking_url":               schemaString(),
 					"price_basis":               schemaString(),
 					"price_confidence":          schemaString(),
+					"price_provenance":          schemaStringDesc("An unavailable discovery price has no usable quote."),
 					"freshness":                 schemaString(),
 					"price_warnings":            schemaStringArray(),
 					"offer_count":               schemaInt(),
@@ -339,14 +344,25 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 	if checkMonthly && len(monthly) > 0 {
 		joinMonthly = startMonthlyChecks(ctx, monthly, need, req.Options, monthlyLimit)
 	}
-	candidateHotels := selectAccommodationCandidateHotels(discovery, candidateLimit, need, req.Options.Sort)
+	// Only an omitted limit allows the initial five checks to expand.
+	// The caller's explicit cap and the monthly budget are independent.
+	verificationCap := candidateLimit
+	if _, explicit := normalizedArgs["max_candidates"]; !explicit {
+		verificationCap = maxAccommodationCandidates
+	}
+	ranked := selectAccommodationCandidateHotels(discovery, verificationCap, need, req.Options.Sort)
+	candidateHotels := ranked[:min(candidateLimit, len(ranked))]
 
 	offers := make([]models.AccommodationOffer, 0)
 	rejected := make([]models.AccommodationOffer, 0)
 	candidates := make([]accommodationCandidate, 0, len(candidateHotels))
 	evidence := accommodationEvidenceFromProviderStatuses(need, result.ProviderStatuses, time.Now())
-	perHotel := make([]accommodationVerifyResult, len(candidateHotels))
-	if total := len(candidateHotels); total > 0 {
+	verifyBatch := func(ctx context.Context, candidateHotels []models.HotelResult) []accommodationVerifyResult {
+		total := len(candidateHotels)
+		if total == 0 {
+			return nil
+		}
+		perHotel := make([]accommodationVerifyResult, total)
 		work := make(chan int)
 		var wg sync.WaitGroup
 		go func() {
@@ -455,6 +471,17 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 			}()
 		}
 		wg.Wait()
+		return perHotel
+	}
+	// Reuse the initial time budget, never start a second 45-second window.
+	deadline := time.Now().Add(accommodationRoomLookupTimeout)
+	perHotel := verifyBatch(ctx, candidateHotels)
+	if len(candidateHotels) < len(ranked) && ctx.Err() == nil && time.Now().Before(deadline) &&
+		!slices.ContainsFunc(perHotel, func(v accommodationVerifyResult) bool { return len(v.offers) > 0 }) {
+		refillCtx, cancel := context.WithDeadline(ctx, deadline)
+		perHotel = append(perHotel, verifyBatch(refillCtx, ranked[len(candidateHotels):])...)
+		cancel()
+		candidateHotels = ranked
 	}
 	for _, res := range perHotel {
 		captureSellers(ctx, res.rooms)
@@ -511,6 +538,7 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 		Suggestions:                staySuggestions(ctx, "search_accommodations", args, result, req.Options),
 		Warnings:                   accommodationSearchWarnings(result, offers, rejected, evidence, len(candidateHotels)),
 		MaxDistanceKm:              result.MaxDistanceKm,
+		UnpricedOmitted:            result.UnpricedOmitted,
 		FartherOmitted:             result.FartherOmitted,
 		Error:                      result.Error,
 	}
@@ -520,7 +548,7 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 	if offersLimited {
 		resp.Warnings = append(resp.Warnings, "offer_limit_reached")
 	}
-	if len(candidateHotels) == candidateLimit && len(discovery) > candidateLimit {
+	if len(discovery) > len(candidateHotels) && (len(candidateHotels) == candidateLimit || len(candidateHotels) == verificationCap) {
 		resp.Warnings = append(resp.Warnings, "candidate_limit_reached")
 	}
 	for _, offer := range offers {
