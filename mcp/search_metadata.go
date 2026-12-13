@@ -115,7 +115,7 @@ func captureHotels(ctx context.Context, req hotelSearchRequest, rows []models.Ho
 	c.location = req.Location
 	// By-name lookup carries no search options and makes no ranking promise.
 	if req.Options.CheckIn != "" && req.Options.CheckOut != "" {
-		c.ordering = &hotelOrderRequest{googleRPC: hotels.GoogleRPCSearch(req.Options), sort: discoveryOrder(req.Options.Sort), defaulted: req.Options.Sort == "", direction: req.Options.SortOrder, dated: true}
+		c.ordering = &hotelOrderRequest{googleRPC: hotels.GoogleRPCSearch(req.Options), sort: req.Options.Sort, defaulted: req.Options.DefaultSort, direction: req.Options.SortOrder, dated: true}
 	}
 	captureSellers(ctx, rows)
 	adults := adultsFromGuests(req.Options.Guests, req.Options.ChildrenAges)

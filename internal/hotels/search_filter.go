@@ -261,6 +261,11 @@ func sortHotelSearch(rows []models.HotelResult, opts HotelSearchOptions) {
 		a, aOK := score(rows[i])
 		b, bOK := score(rows[j])
 		if !aOK || !bOK {
+			// Keep incomplete quotes ahead of unpriced properties without
+			// inventing a total or comparing amounts with unknown units.
+			if !aOK && !bOK && opts.Sort == "total_price" {
+				return rows[i].Price > 0 && rows[i].Currency != "" && (rows[j].Price <= 0 || rows[j].Currency == "")
+			}
 			return aOK
 		}
 		if monetary {

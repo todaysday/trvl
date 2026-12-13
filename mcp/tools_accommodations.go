@@ -274,6 +274,20 @@ func accommodationEvidenceSchema() map[string]interface{} {
 	}
 }
 
+// Re-rank by the returned room quotes before applying max_offers. All rates
+// here cover one date range. Monthly and flexible dates have separate lists.
+func sortStayOffers(offers, rejected []models.AccommodationOffer, candidates []models.HotelResult, opts hotels.HotelSearchOptions, need models.AccommodationNeed) {
+	offerSort := opts.Sort
+	if offerSort == "total_price" || offerSort == "nightly_price" {
+		offerSort = "price"
+		if opts.SortOrder == "desc" {
+			offerSort = "expensive"
+		}
+	}
+	sortSearchOffers(offers, candidates, offerSort, need)
+	sortSearchOffers(rejected, candidates, offerSort, need)
+}
+
 func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit ElicitFunc, sampling SamplingFunc, progress ProgressFunc) ([]ContentBlock, interface{}, error) {
 	var scopeErr error
 	ctx, scopeErr = withRequestSources(ctx, args)
@@ -338,7 +352,15 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 	if _, explicit := normalizedArgs["max_candidates"]; !explicit {
 		verificationCap = maxAccommodationCandidates
 	}
-	ranked := selectAccommodationCandidateHotels(discovery, verificationCap, need, req.Options.Sort)
+	// When no comparable totals exist, prefer properties we can actually
+	// verify instead of treating an opaque advertised amount as a stay price.
+	candidateSort := req.Options.Sort
+	if req.Options.DefaultSort && !slices.ContainsFunc(discovery, func(h models.HotelResult) bool {
+		return h.TotalPrice > 0 && h.Currency != "" && h.PriceProvenance != models.PriceUnavailable
+	}) {
+		candidateSort = ""
+	}
+	ranked := selectAccommodationCandidateHotels(discovery, verificationCap, need, candidateSort)
 	candidateHotels := ranked[:min(candidateLimit, len(ranked))]
 
 	offers := make([]models.AccommodationOffer, 0)
@@ -483,15 +505,7 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 
 	captureHotels(ctx, req, result.Hotels)
 	captureSellers(ctx, offers, rejected)
-	offerSort := req.Options.Sort
-	if offerSort == "total_price" || offerSort == "nightly_price" {
-		offerSort = "price"
-		if req.Options.SortOrder == "desc" {
-			offerSort = "expensive"
-		}
-	}
-	sortSearchOffers(offers, candidateHotels, offerSort, need)
-	sortSearchOffers(rejected, candidateHotels, offerSort, need)
+	sortStayOffers(offers, rejected, candidateHotels, req.Options, need)
 	allMatched := offers
 	offersLimited := len(offers) > offerLimit || len(rejected) > offerLimit
 	if len(offers) > offerLimit {
@@ -691,8 +705,7 @@ func handleReverifyAccommodation(ctx context.Context, req hotelSearchRequest, ne
 		evidence = append(evidence, accommodationCandidateEvidence(need, hotel, candidate, "reverify_offer_not_found", checkedAt))
 	}
 
-	sortAccommodationOffers(offers)
-	sortAccommodationOffers(rejected)
+	sortStayOffers(offers, rejected, []models.HotelResult{hotel}, req.Options, need)
 	resp := accommodationSearchResponse{
 		Success:        availability == nil || availability.Success,
 		Need:           need,

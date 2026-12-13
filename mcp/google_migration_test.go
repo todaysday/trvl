@@ -20,7 +20,7 @@ func TestGoogleMigrationOneSearchAndDefaultOrder(t *testing.T) {
 	calls := 0
 	searchHotelsFunc = func(ctx context.Context, location string, opts hotels.HotelSearchOptions) (*models.HotelSearchResult, error) {
 		calls++
-		if !slices.Equal(opts.Sources, []string{"google_hotels"}) || opts.Sort != "price" || !hotels.GoogleRPCSearch(opts) {
+		if !slices.Equal(opts.Sources, []string{"google_hotels"}) || opts.Sort != "total_price" || !opts.DefaultSort || !hotels.GoogleRPCSearch(opts) {
 			t.Errorf("selection %v, default sort %q, brands %v", opts.Sources, opts.Sort, opts.Brands)
 		}
 		result, err := stub(ctx, location, opts)
@@ -42,7 +42,7 @@ func TestGoogleMigrationOneSearchAndDefaultOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 		order := orders["google_hotels"]
-		if len(orders) != 1 || !order.Defaulted || order.Sort != "price" || order.SourceOrder != "rpc:3" || order.ProviderStatus != models.StatusPartial {
+		if len(orders) != 1 || !order.Defaulted || order.Sort != "total_price" || order.SortOrder != "asc" || order.Scope != sources.OrderingFetchedResults || order.SourceOrder != "rpc:3" || order.ProviderStatus != models.StatusPartial {
 			t.Errorf("%s order: %s", via, raw)
 		}
 	}

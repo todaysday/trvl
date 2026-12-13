@@ -96,6 +96,9 @@ func (opts HotelSearchOptions) markLimited(reason string) {
 	}
 }
 
+// DefaultDatedSort ranks the whole stay on public searches with fixed dates.
+const DefaultDatedSort = "total_price"
+
 // HotelSearchOptions configures a hotel search.
 type HotelSearchOptions struct {
 	// Per-provider local report. Never shared across concurrent providers.
@@ -118,7 +121,7 @@ type HotelSearchOptions struct {
 	ChildrenAges                []int
 	Rooms                       int
 	Stars                       int    // 0 = any, 2-5 filter
-	Sort                        string // "cheapest", "rating", "distance", "stars"
+	Sort                        string // e.g. "total_price", "price", "rating", "distance", "stars"
 	DefaultSort                 bool   // caller supplied the default instead of an explicit price sort
 	ForceRefresh                bool   // bypass cached Google discovery pages
 	MaxPriceAge                 *int   // seconds since observation, nil uses the 10 minute limit

@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,57 @@ import (
 
 	"github.com/MikkoParkkola/trvl/internal/providers"
 )
+
+func TestProviderHealthProcessMetadata(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	before := time.Now()
+	direct := callGroundTool(t, "provider_health", nil)
+	routed := callGroundTool(t, "travel", map[string]any{"intent": "provider_health"})
+	for _, reply := range []groundCall{direct, routed} {
+		assertUnderPromise(t, reply)
+		assertTextCopyMatches(t, reply)
+		body := replyBody(t, reply)
+		trvl, ok := body["trvl"].(map[string]any)
+		if !ok || body["providers"] == nil || trvl["version"] != serverVersion || trvl["started_at"] != processStartedAt {
+			t.Fatalf("missing process metadata: %+v", trvl)
+		}
+		start, err := time.Parse(time.RFC3339Nano, processStartedAt)
+		if err != nil || start.IsZero() || start.After(before) || start.Location() != time.UTC {
+			t.Fatalf("invalid start time %q", processStartedAt)
+		}
+		sha, ok := trvl["build_sha"]
+		if !ok || serverBuildSHA == nil && sha != nil || serverBuildSHA != nil && sha != *serverBuildSHA {
+			t.Fatalf("unexpected build SHA: %v", trvl)
+		}
+	}
+}
+
+func TestProviderHealthLargeJournalKeepsProcessMetadata(t *testing.T) {
+	for _, n := range []int{55, 220} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), ".trvl")
+			t.Setenv("HOME", filepath.Dir(dir))
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			var lines strings.Builder
+			for i := range n {
+				fmt.Fprintf(&lines, "{\"ts\":\"2026-12-10T00:00:00Z\",\"provider\":\"test%d\",\"op\":\"hotels\",\"status\":\"ok\"}\n", i)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "health.jsonl"), []byte(lines.String()), 0600); err != nil {
+				t.Fatal(err)
+			}
+			reply := callGroundTool(t, "travel", map[string]any{"intent": "provider_health"})
+			assertUnderPromise(t, reply)
+			assertPointerReply(t, reply)
+			body := replyBody(t, reply)
+			omitted := bodyInt(body, "budget_omitted")
+			if body["trvl"] == nil || len(body["providers"].([]any))+omitted != n+len(providers.ForkSources())+2 || (n == 55) != (omitted == 0) {
+				t.Fatalf("unexpected provider count or metadata for %d logged providers with %d omitted", n, omitted)
+			}
+		})
+	}
+}
 
 func TestProviderHealthSurfacesFreshnessResultsAndCircuitState(t *testing.T) {
 	tmp := t.TempDir()

@@ -152,3 +152,24 @@ func TestHotelVariantBookingSortAndOccupancy(t *testing.T) {
 		t.Fatal(q)
 	}
 }
+
+func TestDatedStayDefaultRanksTotalsBeforeUnknownUnits(t *testing.T) {
+	opts := sortedHotelOpts(DefaultDatedSort)
+	opts.DefaultSort = true
+	// USD 45 x 3 is the lowest advertised nightly rate, but its quoted
+	// total includes extra charges. EUR 100 converts to USD 150.
+	rows := []models.HotelResult{
+		{Name: "missing"},
+		{Name: "unknown unit", Price: 1, Currency: "USD"},
+		{Name: "lower base", Price: 45, NightlyPrice: 45, TotalPrice: 210, Currency: "USD"},
+		{Name: "unconverted", Price: 1, TotalPrice: 3, Currency: "XYZ"},
+		{Name: "converted", Price: 100, ComparablePrice: 150, TotalPrice: 100, Currency: "EUR"},
+		{Name: "lower total", Price: 48, NightlyPrice: 48, TotalPrice: 144, Currency: "USD"},
+	}
+	sortHotelSearch(rows, opts)
+	for i, want := range []string{"lower total", "converted", "lower base", "unconverted", "unknown unit", "missing"} {
+		if rows[i].Name != want {
+			t.Fatalf("rank %d = %s, want %s", i, rows[i].Name, want)
+		}
+	}
+}

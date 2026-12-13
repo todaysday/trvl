@@ -41,7 +41,7 @@ Examples:
 	cmd.Flags().Int("guests", 2, "Number of guests")
 	cmd.Flags().Int("children", 0, "Number of children in the party (excludes adults-only properties when > 0)")
 	cmd.Flags().Int("stars", 0, "Minimum star rating (0=any, 2-5)")
-	cmd.Flags().String("sort", "cheapest", "Sort by: cheapest, rating, distance, stars")
+	cmd.Flags().String("sort", hotels.DefaultDatedSort, "Sort by total_price, nightly_price, cheapest, rating, distance or stars")
 	cmd.Flags().String("currency", "", "Target currency (e.g. EUR, USD). Empty = API default. Passed to Google if supported, otherwise converted")
 	cmd.Flags().Float64("min-price", 0, "Minimum price per night")
 	cmd.Flags().Float64("max-price", 0, "Maximum price per night")
@@ -165,6 +165,7 @@ func runHotels(cmd *cobra.Command, args []string) error {
 		Guests:           guests,
 		Stars:            stars,
 		Sort:             sortBy,
+		DefaultSort:      !cmd.Flags().Changed("sort"),
 		Currency:         currency,
 		MinPrice:         minPrice,
 		MaxPrice:         maxPrice,

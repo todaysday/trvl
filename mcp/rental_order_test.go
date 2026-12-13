@@ -25,7 +25,12 @@ func TestRentalPriceOrderSurvivesDistrictDefaults(t *testing.T) {
 		if tc.district != "" {
 			prefs.PreferredDistricts = map[string][]string{"Lisbon": {tc.district}}
 		}
-		r, err := runHotelSearch(context.Background(), hotelSearchRequest{Location: "Lisbon", Prefs: prefs, Options: hotels.HotelSearchOptions{Sort: tc.order}})
+		req, err := buildHotelSearchRequest(mergeArgs(budgetHotelArgs, map[string]any{"location": "Lisbon", "sort": tc.order}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Prefs = prefs
+		r, err := runHotelSearch(context.Background(), req)
 		if err != nil {
 			t.Fatal(err)
 		}

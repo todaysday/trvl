@@ -70,6 +70,12 @@ const elicitationTimeout = 5 * time.Minute
 // flag needs the constant initializer, so the fallback cannot live here.
 var serverVersion = "dev"
 
+// Both describe the running process and stay fixed across MCP sessions.
+var (
+	processStartedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	serverBuildSHA   = selfupdate.ResolveBuildSHA(debug.ReadBuildInfo)
+)
+
 func init() { serverVersion = selfupdate.ResolveVersion(serverVersion, debug.ReadBuildInfo) }
 
 // effectiveToolTimeout returns the per-tool-call wall-clock cap. It defaults to

@@ -423,10 +423,21 @@ nightly rate. `unpriced_omitted` counts those exclusions in the local
 filter. Priced offers in currencies that could not be converted retain
 their original currency and stay outside the numeric comparison.
 
-With default sorting, `search_accommodations` checks room quotes before
-discovery estimates and puts missing prices last. It checks five properties
-first. If none matches, it can check up to three more within the same time
-budget. An explicit `max_candidates` sets a hard limit of at most eight.
+For fixed check-in and check-out dates, `search_hotels`,
+`search_hotels_with_details`, `search_accommodations` and the `hotels` CLI
+default to `total_price` in ascending order. The order applies to fetched
+properties before result limits. A low advertised nightly rate may still
+lead to a more expensive stay. Incomplete amounts and missing quotes
+follow comparable totals. The default does not add Google searches.
+
+`search_accommodations` selects properties using the dated order. If
+discovery supplies no usable totals, the default prioritizes candidates
+that can be verified. It checks five properties first. If none matches,
+it can check up to three more within the same time budget. An explicit
+`max_candidates` sets a hard limit of at most eight. The returned room
+offers are ranked again before applying `max_offers`. A different
+explicit order is respected. Read separate alternative lists for other
+dates or rental periods.
 
 The filtered route accepts 1–12 adults and up to eight children. Google
 groups ages into 0–1, 2–12 and 13–17. The route can request ascending price
@@ -636,7 +647,7 @@ a confirmed final total. A price with an unknown unit stays unconverted.
 
 | Search | Ordering and scope |
 | --- | --- |
-| Hotels | Use `sort` with `price`, `expensive`, `rating`, `stars`, `distance`, `recommended`, `newest` (alias `recent`) or `popularity`, plus the documented OpenBNB fields. Supported upstream sorts apply before provider page limits. Other sorts can rank only collected results with comparable fields. |
+| Hotels | Use `sort` with `total_price` (default), `nightly_price`, `price`, `expensive`, `rating`, `stars`, `distance`, `recommended`, `newest` (alias `recent`) or `popularity`, plus the documented OpenBNB fields. Supported upstream sorts apply before provider page limits. Other sorts can rank only collected results with comparable fields. |
 | Accommodation | Discovery and room verification are separate steps. `max_candidates` limits properties checked for rooms, by default 5 and at most 8. `max_offers` limits matching offers, by default 12 and at most 40. |
 | Flights | Use `sort_by` with `cheapest`, `duration`, `departure` or `arrival`. A single return ticket and a pair of one-way tickets remain distinct products. |
 | Ground | Use `sort` with `price`, `duration`, `departure`, `arrival` or `total_cost` within each direction. The default favors live prices and keeps different modes represented. At most 20 routes per direction are displayed, subject to the reply budget. `total_count` and `hidden_by_type` describe the collected routes. |
@@ -1108,6 +1119,15 @@ disabled and missing configuration. A late failure preserves already collected
 results. If all selected sources are unavailable, the structured response
 retains `success: false`, provider statuses and blocked completeness. An empty
 array alone does not establish that no transport or accommodation exists.
+
+Call `travel` with `{"intent":"provider_health","params":{}}` to identify
+the running processes. Under `result.trvl`, `version` matches the MCP
+initialization response, `build_sha` is the full Git revision of a clean
+trvl build, and `started_at` is the UTC start time of this MCP process.
+A dirty or unversioned build has a null SHA. The external TravelMCP
+gateway adds its own `result.gateway` with the same three fields.
+Compare the two timestamps independently after a restart. Very large
+reports can omit provider rows and report their count in `budget_omitted`.
 
 `provider_health` reports complete successes in `success_rate` and includes
 partial calls with results in `usable_rate`. Check `partial_count` separately.

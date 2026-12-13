@@ -284,7 +284,7 @@ func providerHealthTool() ToolDef {
 	return ToolDef{
 		Name:        "provider_health",
 		Title:       "Provider Health Summary",
-		Description: "Shows local health statistics for native Google searches, adapters and external providers. Includes complete and partial calls, usable responses, result counts, average latency and last error. Timeouts with and without results include partial calls. timeout_count counts only final timeout statuses. Google cache hits and cooldown skips do not count as requests.",
+		Description: "Shows the running trvl version, build SHA and process start time alongside local health statistics for native Google searches, adapters and external providers. Includes complete and partial calls, usable responses, result counts, average latency and last error. Timeouts with and without results include partial calls. timeout_count counts only final timeout statuses. Google cache hits and cooldown skips do not count as requests.",
 		InputSchema: InputSchema{
 			Type:       "object",
 			Properties: map[string]Property{},
@@ -315,6 +315,20 @@ func providerHealthTool() ToolDef {
 						"timeout_without_results_count": schemaInt(),
 					},
 				}),
+				"budget_omitted": budgetOmittedSchema(),
+				"trvl": map[string]any{
+					"type": "object", "required": []string{"version", "build_sha", "started_at"},
+					"properties": map[string]any{
+						"version": schemaStringDesc("Version reported by the running trvl MCP server."),
+						"build_sha": map[string]any{
+							"type":        []string{"string", "null"},
+							"description": "Full Git commit of the trvl build, or null without a clean revision.",
+						},
+						"started_at": map[string]any{
+							"type": "string", "format": "date-time", "description": "Start of the trvl process in UTC.",
+						},
+					},
+				},
 				"trvl_update_available": map[string]interface{}{
 					"type": "object",
 					"properties": map[string]interface{}{
@@ -472,8 +486,17 @@ func handleProviderHealth(_ context.Context, _ map[string]any, _ ElicitFunc, _ S
 		lines = append(lines, line)
 	}
 
-	text := fmt.Sprintf("Provider health (%d provider(s)):\n%s", len(rows), strings.Join(lines, "\n"))
-	structured := map[string]any{"providers": rows}
+	header := fmt.Sprintf("Provider health (%d provider(s)). trvl %s started %s", len(rows), serverVersion, processStartedAt)
+	if serverBuildSHA != nil {
+		header += " · " + *serverBuildSHA
+	}
+	text := header + "\n" + strings.Join(lines, "\n")
+	structured := map[string]any{
+		"providers": rows,
+		"trvl": map[string]any{
+			"version": serverVersion, "build_sha": serverBuildSHA, "started_at": processStartedAt,
+		},
+	}
 
 	// Surface the cached update-check info so AI assistants can mention
 	// "trvl v1.1.3 available" alongside provider health without needing
@@ -510,9 +533,20 @@ func handleProviderHealth(_ context.Context, _ map[string]any, _ ElicitFunc, _ S
 		}
 	}
 
-	content, err := buildAnnotatedContentBlocks(text, structured)
-	if err != nil {
-		return nil, nil, err
+	// Keep the runtime metadata and all rows whenever possible. Drop the
+	// per-provider prose before cutting any structured results. An empty row
+	// is a lower size bound, so a large journal cannot cause thousands of cuts.
+	total := len(rows)
+	if encodedSize(ToolCallResult{Content: pointerContentBlocks(text), StructuredContent: structured}) >= replyBudget {
+		text = header
+		rows = rows[:min(total, replyBudget/encodedSize(row{}))]
 	}
-	return content, structured, nil
+	return fitReply(rows, dropTail[row](nil), func(shown []row, _ bool) (string, any) {
+		structured["providers"] = shown
+		if len(shown) < total {
+			structured["budget_omitted"] = total - len(shown)
+			return header + budgetNote(len(shown), total, "providers", ""), structured
+		}
+		return text, structured
+	})
 }

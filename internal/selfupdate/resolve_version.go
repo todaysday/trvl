@@ -14,6 +14,31 @@ const trvlModule = "github.com/MikkoParkkola/trvl"
 // releaseTag matches a clean release tag. Go 1.24+ stamps checkout builds with
 // a VCS pseudo-version (v1.29.2-0.2026…-abc, often +dirty); those stay "dev".
 var releaseTag = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
+var gitRevision = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
+
+// ResolveBuildSHA returns the commit that produced this binary. An embedding
+// application's revision and a dirty checkout cannot identify trvl's sources.
+func ResolveBuildSHA(read func() (*debug.BuildInfo, bool)) *string {
+	info, ok := read()
+	if !ok || info == nil || info.Main.Path != trvlModule {
+		return nil
+	}
+	var vcs, revision, modified string
+	for _, s := range info.Settings {
+		switch s.Key {
+		case "vcs":
+			vcs = s.Value
+		case "vcs.revision":
+			revision = s.Value
+		case "vcs.modified":
+			modified = s.Value
+		}
+	}
+	if vcs != "git" || modified != "false" || !gitRevision.MatchString(revision) {
+		return nil
+	}
+	return &revision
+}
 
 // ResolveVersion returns the build-time stamp, or, when the stamp is missing
 // or "dev", the release tag of trvl's own module from the build info.

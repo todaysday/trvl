@@ -193,7 +193,7 @@ func TestHotelsCmd_Flags(t *testing.T) {
 		{"checkout", ""},
 		{"guests", "2"},
 		{"stars", "0"},
-		{"sort", "cheapest"},
+		{"sort", "total_price"},
 		{"currency", ""},
 		{"min-price", "0"},
 		{"max-price", "0"},

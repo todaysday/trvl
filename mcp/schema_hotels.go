@@ -1,5 +1,7 @@
 package mcp
 
+import "github.com/MikkoParkkola/trvl/internal/hotels"
+
 // schema_hotels.go holds the JSON Schema + input-property builders for the hotel/accommodation MCP tools, extracted from tools_hotels.go to keep that file focused on tool registration + orchestration (file hygiene: <=800 LOC).
 
 // hotelSearchOutputSchema returns the JSON Schema for HotelSearchResult.
@@ -161,7 +163,7 @@ func hotelSearchInputProperties() map[string]Property {
 		"rooms":                         {Type: "integer", Description: "Number of rooms or units requested (default: provider default)"},
 		"currency":                      {Type: "string", Description: "Currency code (e.g. USD, EUR). Defaults to display_currency preference, then USD"},
 		"stars":                         {Type: "integer", Description: "Minimum star rating 1-5 (default: no filter)"},
-		"sort":                          {Type: "string", Description: "Rank by price (default), expensive, rating, distance, stars or recommended. Supported sources also accept newest (alias recent) and popularity; absent a comparable local field, unsupported source orders are retained with an explicit limitation. OpenBNB supports nightly_price, total_price (same dates), review_count and nights_covered on fetched results. Read ordering_by_source for ordering coverage and source price basis."},
+		"sort":                          {Type: "string", Default: hotels.DefaultDatedSort, Description: "Defaults to total_price, lowest first for the requested stay. Totals may exclude charges. Other orders include price, nightly_price, expensive, rating, distance, stars and recommended. Supported sources also accept newest (alias recent), popularity, review_count and nights_covered. Read ordering_by_source for pagination coverage and price basis."},
 		"sort_order":                    {Type: "string", Description: "Direction asc or desc. Requires an explicit price, expensive, nightly_price, total_price, rating, review_count, nights_covered, newest or popularity sort. Native ordering varies by provider. Fallbacks only rank fetched results when a comparable field exists; they do not select better unseen rows."},
 		"min_price":                     {Type: "number", Description: "Minimum nightly price for the entire requested party and all rooms. A positive minimum excludes missing nightly rates."},
 		"max_price":                     {Type: "number", Description: "Maximum nightly price for the entire requested party and all rooms. A positive maximum excludes missing nightly rates."},

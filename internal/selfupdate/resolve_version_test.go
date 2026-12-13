@@ -45,3 +45,30 @@ func TestResolveVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveBuildSHA(t *testing.T) {
+	const sha = "af39dc0b1234567890abcdef1234567890abcdef"
+	for _, tc := range []struct {
+		name, module, revision, modified string
+		want                             bool
+	}{
+		{"release", trvlModule, sha, "false", true},
+		{"dirty checkout", trvlModule, sha, "true", false},
+		{"unknown status", trvlModule, sha, "", false},
+		{"embedding application", "example.com/host", sha, "false", false},
+		{"invalid revision", trvlModule, "dev", "false", false},
+		{"missing revision", trvlModule, "", "false", false},
+	} {
+		got := ResolveBuildSHA(func() (*debug.BuildInfo, bool) {
+			return &debug.BuildInfo{Main: debug.Module{Path: tc.module}, Settings: []debug.BuildSetting{
+				{Key: "vcs", Value: "git"}, {Key: "vcs.revision", Value: tc.revision}, {Key: "vcs.modified", Value: tc.modified},
+			}}, true
+		})
+		if (got != nil) != tc.want || got != nil && *got != sha {
+			t.Errorf("%s: unexpected build SHA", tc.name)
+		}
+	}
+	if ResolveBuildSHA(func() (*debug.BuildInfo, bool) { return nil, false }) != nil {
+		t.Error("a build without VCS data reported a commit")
+	}
+}

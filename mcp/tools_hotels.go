@@ -235,6 +235,11 @@ func buildHotelSearchRequest(args map[string]any) (hotelSearchRequest, error) {
 	if err := applyOpenBNBSearchOptions(args, &opts); err != nil {
 		return hotelSearchRequest{}, err
 	}
+	// Resolve the order once for discovery, verification and saved pages.
+	// Google still distinguishes ordinary discovery from an explicit price sort.
+	if opts.Sort == "" {
+		opts.Sort, opts.DefaultSort = hotels.DefaultDatedSort, true
+	}
 
 	// Apply user preferences when MCP caller hasn't set these explicitly.
 	if prefs != nil {
@@ -286,21 +291,10 @@ func buildHotelSearchRequest(args map[string]any) (hotelSearchRequest, error) {
 	}, nil
 }
 
-func discoveryOrder(requested string) string {
-	if requested == "" {
-		return "price"
-	}
-	return requested
-}
-
 func runHotelSearch(ctx context.Context, req hotelSearchRequest) (*models.HotelSearchResult, error) {
-	// Use the documented default before providers apply their page limits.
-	// Keep the caller's original, empty sort for default verification scoring.
 	if req.Options.Rooms > 1 && (len(req.Options.Brands) > 0 || req.Options.SpecialOffers) && sources.Selected(ctx, "google_hotels") {
 		return nil, fmt.Errorf("Google Hotels brands and special_offers support a single room")
 	}
-	req.Options.DefaultSort = req.Options.Sort == ""
-	req.Options.Sort = discoveryOrder(req.Options.Sort)
 	result, err := searchHotelsFunc(ctx, req.Location, req.Options)
 	if err != nil {
 		if result == nil || len(result.ProviderStatuses) == 0 {
