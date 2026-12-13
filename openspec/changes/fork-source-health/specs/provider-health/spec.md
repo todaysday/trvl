@@ -14,7 +14,11 @@ Given a skipped, disabled or unconfigured source, the search SHALL NOT write an 
 
 ### Scenario: partial results
 
-Given a search that returns incomplete results, the latest outcome SHALL be `partial`; it SHALL NOT be reported as a complete success.
+Given a search that returns incomplete results, the latest outcome SHALL be `partial`. The result count SHALL contribute to the total and average. The observation SHALL increment the partial count and leave both the complete success count and failure count unchanged. The usable rate SHALL include complete responses and nonempty partial responses.
+
+### Scenario: historical observations
+
+Reports SHALL apply the same rules to legacy `error` observations with `error_class: partial`. Retired sources SHALL be omitted from current reports. Reading the report SHALL leave the journal unchanged.
 
 ### Scenario: credential confidentiality
 

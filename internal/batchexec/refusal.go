@@ -35,6 +35,53 @@ const (
 	googleRefusalFilename = "google-refusal"
 )
 
+type googleScope uint8
+
+const (
+	googleShared googleScope = iota
+	googleFlights
+	googleHotels
+	googleScopeCount
+)
+
+func (s googleScope) String() string {
+	switch s {
+	case googleFlights:
+		return "google_flights"
+	case googleHotels:
+		return "google_hotels"
+	default:
+		return "google_shared"
+	}
+}
+
+// Keep all operations of the same product together, including calendars,
+// details and HTML pages. Unrecognized routes retain the shared policy.
+func googleProduct(path string) googleScope {
+	switch {
+	case strings.HasPrefix(path, "/_/FlightsFrontendUi/"), path == "/travel/flights", strings.HasPrefix(path, "/travel/flights/"):
+		return googleFlights
+	case path == "/_/TravelFrontendUi/data/batchexecute", path == "/travel/hotels", strings.HasPrefix(path, "/travel/hotels/"):
+		return googleHotels
+	default:
+		return googleShared
+	}
+}
+
+// Only a bare RPC status 13 gets the local, product-specific default.
+// An explicit quota response or a server-supplied wait pauses all products.
+func googleRefusalScope(product googleScope, status int, retryAfter string, body []byte) googleScope {
+	if status != http.StatusOK || strings.TrimSpace(retryAfter) != "" {
+		return googleShared
+	}
+	if code, ok := WrbStatus(body); ok && code == 13 && !rateLimitObject(body) {
+		if _, hinted := embeddedRetryAfterSeconds(body); !hinted {
+			return product
+		}
+	}
+	return googleShared
+}
+
 // ErrRefused means this Google call was not sent. An earlier refusal on this
 // machine is still inside its cooldown.
 var ErrRefused = errors.New("google refused further requests until the cooldown ends")
@@ -44,16 +91,39 @@ var ErrRefused = errors.New("google refused further requests until the cooldown 
 // cue to call another Google endpoint.
 var ErrDeclined = errors.New("google declined the request")
 
-// GoogleCooldownUntil snapshots a known local deadline for reporting a
-// refusal. Never queue a failed search behind another request for this hint.
-// A zero time means no deadline is available. beginGoogle remains the gate.
+// GoogleCooldownUntil returns the known deadline shared by all Google services.
 func (c *Client) GoogleCooldownUntil() time.Time {
+	return c.googleCooldownUntil(googleShared)
+}
+
+// GoogleFlightsCooldownUntil reports the effective deadline for flight requests.
+func (c *Client) GoogleFlightsCooldownUntil() time.Time {
+	return c.googleCooldownUntil(googleFlights)
+}
+
+// GoogleHotelsCooldownUntil reports the effective deadline for hotel requests.
+func (c *Client) GoogleHotelsCooldownUntil() time.Time {
+	return c.googleCooldownUntil(googleHotels)
+}
+
+// Never queue a failed search behind another request for a diagnostic hint.
+// A zero time means no deadline is available. beginGoogle remains the gate.
+func (c *Client) googleCooldownUntil(product googleScope) time.Time {
 	if !c.googleMu.TryLock() {
 		return time.Time{}
 	}
 	defer c.googleMu.Unlock()
-	if time.Now().Before(c.refuseUntil) {
-		return c.refuseUntil
+	return c.activeDeadline(product, time.Now())
+}
+
+// Caller holds googleMu. Neither scope can shorten the other.
+func (c *Client) activeDeadline(product googleScope, now time.Time) time.Time {
+	until := c.refuseUntil[googleShared]
+	if later := c.refuseUntil[product]; later.After(until) {
+		until = later
+	}
+	if now.Before(until) {
+		return until
 	}
 	return time.Time{}
 }
@@ -122,7 +192,7 @@ const lockPoll = 10 * time.Millisecond
 // err is nil. A non-zero refusedUntil is the cooldown deadline, still in the
 // future: the caller must not dial. err is the context's error if it ended
 // while waiting.
-func (c *Client) beginGoogle(ctx context.Context) (release func(), refusedUntil time.Time, err error) {
+func (c *Client) beginGoogle(ctx context.Context, product googleScope) (release func(), refusedUntil time.Time, err error) {
 	for !c.googleMu.TryLock() {
 		if err := waitPoll(ctx); err != nil {
 			return func() {}, time.Time{}, err
@@ -138,25 +208,31 @@ func (c *Client) beginGoogle(ctx context.Context) (release func(), refusedUntil 
 		c.googleMu.Unlock()
 	}
 	now := time.Now()
-	if now.Before(c.refuseUntil) {
-		until := c.refuseUntil
+	c.restoreDeadline(googleShared, now)
+	if product != googleShared {
+		c.restoreDeadline(product, now)
+	}
+	if until := c.activeDeadline(product, now); !until.IsZero() {
 		done()
 		return func() {}, until, nil
 	}
-	if deadline, ok := c.readRefusalDeadline(); ok && now.Before(deadline) {
+	return done, time.Time{}, nil
+}
+
+func (c *Client) restoreDeadline(scope googleScope, now time.Time) {
+	if deadline, ok := c.readRefusalDeadline(scope); ok && now.Before(deadline) {
 		// A deadline further out than the cap can only come from a clock that
 		// moved backwards or a damaged file; bound it and store the bound.
 		if limit := now.Add(googleRefusalCap); deadline.After(limit) {
 			deadline = limit
-			if err := c.writeRefusalDeadline(deadline); err != nil {
+			if err := c.writeRefusalDeadline(scope, deadline); err != nil {
 				slog.Debug("google refusal persist", "error", logredact.Err(err))
 			}
 		}
-		c.refuseUntil = deadline
-		done()
-		return func() {}, deadline, nil
+		if deadline.After(c.refuseUntil[scope]) {
+			c.refuseUntil[scope] = deadline
+		}
 	}
-	return done, time.Time{}, nil
 }
 
 func waitPoll(ctx context.Context) error {
@@ -192,18 +268,18 @@ func lockRefusalDir(ctx context.Context, dir string) (func(), error) {
 // armGoogleRefusal records a cooldown in memory and, when a directory is
 // configured, in that directory. A disk failure leaves the in-memory deadline
 // in place and does not fail the search.
-func (c *Client) armGoogleRefusal(wait time.Duration) {
+func (c *Client) armGoogleRefusal(scope googleScope, wait time.Duration) {
 	if wait <= 0 {
 		wait = googleRefusalFloor
 	}
 	until := time.Now().Add(wait)
-	if disk, ok := c.readRefusalDeadline(); ok && disk.After(until) {
+	if disk, ok := c.readRefusalDeadline(scope); ok && disk.After(until) {
 		until = disk
 	}
-	if until.After(c.refuseUntil) {
-		c.refuseUntil = until
+	if until.After(c.refuseUntil[scope]) {
+		c.refuseUntil[scope] = until
 	}
-	if err := c.writeRefusalDeadline(c.refuseUntil); err != nil {
+	if err := c.writeRefusalDeadline(scope, c.refuseUntil[scope]); err != nil {
 		slog.Debug("google refusal persist", "error", logredact.Err(err))
 	}
 }
@@ -223,15 +299,23 @@ func defaultRefusalDir() string {
 	return filepath.Join(home, ".trvl", "cache")
 }
 
-func (c *Client) refusalPath() string {
+func (c *Client) refusalPath(scope googleScope) string {
 	if c.refusalDir == "" {
 		return ""
 	}
-	return filepath.Join(c.refusalDir, googleRefusalFilename)
+	// Continue reading the old global file, including deadlines from .7.
+	name := googleRefusalFilename
+	switch scope {
+	case googleFlights:
+		name += "-flights"
+	case googleHotels:
+		name += "-hotels"
+	}
+	return filepath.Join(c.refusalDir, name)
 }
 
-func (c *Client) readRefusalDeadline() (time.Time, bool) {
-	path := c.refusalPath()
+func (c *Client) readRefusalDeadline(scope googleScope) (time.Time, bool) {
+	path := c.refusalPath(scope)
 	if path == "" {
 		return time.Time{}, false
 	}
@@ -246,8 +330,8 @@ func (c *Client) readRefusalDeadline() (time.Time, bool) {
 	return deadline, true
 }
 
-func (c *Client) writeRefusalDeadline(until time.Time) error {
-	path := c.refusalPath()
+func (c *Client) writeRefusalDeadline(scope googleScope, until time.Time) error {
+	path := c.refusalPath(scope)
 	if path == "" {
 		return nil
 	}

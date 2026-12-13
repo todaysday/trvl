@@ -107,7 +107,7 @@ func flightAlternativeSuggestion(args map[string]any, origin, dest string, choic
 	params["origin"], params["destination"], params["sources"] = origin, dest, choices
 	return Suggestion{
 		Action:      "search_flights",
-		Description: "Google Flights declined this search. To check other sources, run this separate search with " + strings.Join(choices, " and ") + ".",
+		Description: "Google Flights could not return fares. To check other sources, run this separate search with " + strings.Join(choices, " and ") + ".",
 		Params:      params,
 	}
 }

@@ -506,6 +506,10 @@ func handleSearchFlights(ctx context.Context, args map[string]any, elicit Elicit
 	// cuts the list, the lowest-ranked rows go first and the flights the
 	// summary names stay. Rows are indices into enrichedFlights.
 	summary := flightSummary(result, origin, dest)
+	for i := range enrichedFlights {
+		compactFlight(&enrichedFlights[i].FlightResult)
+	}
+	keepResults(ctx, "flights", enrichedFlights)
 	idx := make([]int, len(enrichedFlights))
 	pinned := map[int]bool{}
 	for i := range idx {

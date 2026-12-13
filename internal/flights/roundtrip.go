@@ -83,6 +83,9 @@ func SearchPlanFares(ctx context.Context, client *batchexec.Client, origin, dest
 
 func searchRoundTripAndLegs(ctx context.Context, client *batchexec.Client, origin, destination, date string, opts SearchOptions, plan *PlanFares) (*models.FlightSearchResult, error) {
 	returnDate := opts.ReturnDate
+	if sources.Allows(opts.Sources, "google_flights") {
+		ctx = context.WithValue(ctx, googleFlightDeadlineKey{}, googleFlightDeadline(ctx))
+	}
 	// Independent MCP return fares do not share Google's rate budget. Start
 	// them beside leg searches so three polling budgets do not add serially.
 	var bridgeReturn <-chan providerOutcome

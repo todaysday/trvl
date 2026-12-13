@@ -2,11 +2,13 @@ package models
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"time"
 )
 
 const (
+	PriceWarningCachedSearch    = "cached_search_price"
 	PriceBasisLeadIn            = "lead_in"
 	PriceBasisRoomNightly       = "room_nightly"
 	PriceBasisRoomTotal         = "room_total"
@@ -215,6 +217,11 @@ func finalizePriceSources(sources []PriceSource, now time.Time) []PriceSource {
 			s.RetrievedAt = now
 		}
 		s.Freshness = ClassifyFreshness(s.Provider, s.RetrievedAt, now)
+		// A reusable quote retains its observation time, but this lookup
+		// did not check it live. Never promote a stale observation.
+		if s.Freshness == FreshnessLive && slices.Contains(s.Warnings, PriceWarningCachedSearch) {
+			s.Freshness = FreshnessRecent
+		}
 		s.completeHotelPrice("", "")
 		out[i] = s
 	}

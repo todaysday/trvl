@@ -13,8 +13,10 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/batchexec"
 )
 
+// The HTML pagination fixtures explicitly request the full page limit.
 func defaultOpts() HotelSearchOptions {
 	return HotelSearchOptions{
+		MaxPages: maxPages,
 		CheckIn:  "2026-06-15",
 		CheckOut: "2026-06-18",
 		Guests:   2,

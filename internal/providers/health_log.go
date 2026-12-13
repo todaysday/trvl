@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/MikkoParkkola/trvl/internal/logredact"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 const (
@@ -32,7 +33,7 @@ type HealthEntry struct {
 	Provider  string `json:"provider"`
 	// Operation is "search", "preflight", or "auth".
 	Operation string `json:"op"`
-	// Status is "ok", "error", "timeout", or "circuit_broken".
+	// Status is "ok", "partial", "error", "timeout", or "circuit_broken".
 	Status    string `json:"status"`
 	LatencyMs int64  `json:"latency_ms"`
 	Results   int    `json:"results,omitempty"`
@@ -43,14 +44,27 @@ type HealthEntry struct {
 	HintCode   string `json:"hint_code,omitempty"` // typed root-cause code when status != "ok"
 }
 
+// observedStatus interprets older partial observations without rewriting
+// the on-disk journal. A timeout must remain a timeout.
+func (e HealthEntry) observedStatus() string {
+	if e.Status == "error" && healthErrorClass(e) == "partial" {
+		return "partial"
+	}
+	return e.Status
+}
+
 // ProviderHealth is the per-provider aggregate computed by HealthSummary.
 type ProviderHealth struct {
 	Provider       string  `json:"provider"`
+	LastStatus     string  `json:"last_status"`
+	LastOperation  string  `json:"last_operation,omitempty"`
 	TotalCalls     int     `json:"total_calls"`
 	SuccessCount   int     `json:"success_count"`
+	PartialCount   int     `json:"partial_count"`
 	ErrorCount     int     `json:"error_count"`
 	TimeoutCount   int     `json:"timeout_count"`
-	SuccessRate    float64 `json:"success_rate"`
+	SuccessRate    float64 `json:"success_rate"` // Complete responses only.
+	UsableRate     float64 `json:"usable_rate"`  // Includes partial responses with results.
 	AvgLatencyMs   int64   `json:"avg_latency_ms"`
 	TotalResults   int     `json:"total_results"`
 	AvgResults     float64 `json:"avg_results"`
@@ -226,20 +240,31 @@ func ReadHealthLog(dir string, last int) ([]HealthEntry, error) {
 // HealthSummary reads the health log from dir and returns per-provider
 // aggregate statistics.
 func HealthSummary(dir string) map[string]ProviderHealth {
+	summary, _ := ReadHealthSummary(dir)
+	return summary
+}
+
+// ReadHealthSummary keeps status, result counts and timing on the same
+// journal snapshot. Only active providers belong in the operational view.
+func ReadHealthSummary(dir string) (map[string]ProviderHealth, error) {
 	entries, err := ReadHealthLog(dir, 0)
 	if err != nil || len(entries) == 0 {
-		return map[string]ProviderHealth{}
+		return map[string]ProviderHealth{}, err
 	}
 
 	type agg struct {
 		total          int
 		successes      int
+		partials       int
+		usable         int
 		errors         int
 		timeouts       int
 		latSum         int64
 		totalResults   int
-		resultSamples  int
 		lastResults    int
+		lastResponse   time.Time
+		lastStatus     string
+		lastOperation  string
 		lastSeen       time.Time
 		lastSuccess    time.Time
 		lastFailure    time.Time
@@ -250,6 +275,9 @@ func HealthSummary(dir string) map[string]ProviderHealth {
 	m := make(map[string]*agg)
 
 	for _, e := range entries {
+		if sources.Retired(e.Provider) {
+			continue
+		}
 		a, ok := m[e.Provider]
 		if !ok {
 			a = &agg{}
@@ -258,35 +286,40 @@ func HealthSummary(dir string) map[string]ProviderHealth {
 		a.total++
 		a.latSum += e.LatencyMs
 		ts, hasTS := parseHealthTimestamp(e.Timestamp)
-		if hasTS && ts.After(a.lastSeen) {
+		status := e.observedStatus()
+		if !ts.Before(a.lastSeen) {
 			a.lastSeen = ts
+			a.lastStatus = status
+			a.lastOperation = e.Operation
 		}
-		switch e.Status {
-		case "ok":
-			a.successes++
+		switch status {
+		case "ok", "partial":
 			a.totalResults += e.Results
-			a.resultSamples++
-			a.lastResults = e.Results
-			if hasTS && ts.After(a.lastSuccess) {
-				a.lastSuccess = ts
+			if !ts.Before(a.lastResponse) {
+				a.lastResults = e.Results
+				a.lastResponse = ts
 			}
-		case "timeout":
-			a.timeouts++
-			if hasTS && ts.After(a.lastFailure) {
-				a.lastFailure = ts
+			if status == "partial" {
+				a.partials++
+			} else {
+				a.successes++
+				if hasTS && ts.After(a.lastSuccess) {
+					a.lastSuccess = ts
+				}
 			}
-			if e.Error != "" {
-				a.lastErr = e.Error
-			}
-			if code := healthErrorClass(e); code != "" {
-				a.lastErrorClass = code
-				a.lastHintCode = code
+			if status == "ok" || e.Results > 0 {
+				a.usable++
 			}
 		default:
-			a.errors++
-			if hasTS && ts.After(a.lastFailure) {
-				a.lastFailure = ts
+			if status == "timeout" {
+				a.timeouts++
+			} else {
+				a.errors++
 			}
+			if ts.Before(a.lastFailure) {
+				continue
+			}
+			a.lastFailure = ts
 			if e.Error != "" {
 				a.lastErr = e.Error
 			}
@@ -300,25 +333,24 @@ func HealthSummary(dir string) map[string]ProviderHealth {
 	result := make(map[string]ProviderHealth, len(m))
 	now := time.Now().UTC()
 	for provider, a := range m {
-		var avgLat int64
-		if a.total > 0 {
-			avgLat = a.latSum / int64(a.total)
-		}
-		var rate float64
-		if a.total > 0 {
-			rate = float64(a.successes) / float64(a.total)
-		}
+		// Each aggregate was created for at least one observed call.
+		avgLat := a.latSum / int64(a.total)
+		rate := float64(a.successes) / float64(a.total)
 		var avgResults float64
-		if a.resultSamples > 0 {
-			avgResults = float64(a.totalResults) / float64(a.resultSamples)
+		if samples := a.successes + a.partials; samples > 0 {
+			avgResults = float64(a.totalResults) / float64(samples)
 		}
 		result[provider] = ProviderHealth{
 			Provider:       provider,
+			LastStatus:     a.lastStatus,
+			LastOperation:  a.lastOperation,
 			TotalCalls:     a.total,
 			SuccessCount:   a.successes,
+			PartialCount:   a.partials,
 			ErrorCount:     a.errors,
 			TimeoutCount:   a.timeouts,
 			SuccessRate:    rate,
+			UsableRate:     float64(a.usable) / float64(a.total),
 			AvgLatencyMs:   avgLat,
 			TotalResults:   a.totalResults,
 			AvgResults:     avgResults,
@@ -332,7 +364,7 @@ func HealthSummary(dir string) map[string]ProviderHealth {
 			LastHintCode:   a.lastHintCode,
 		}
 	}
-	return result
+	return result, nil
 }
 
 func healthErrorClass(e HealthEntry) string {

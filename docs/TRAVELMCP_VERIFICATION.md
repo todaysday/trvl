@@ -1,5 +1,24 @@
 # TravelMCP 2.0 verification record
 
+## 2.0.0-travelmcp.8
+
+The offline Google tests compare RPC request payloads with the original
+examples and simulate search responses, cache age, force refresh, deadlines,
+partial results and explicit throttling. They measure request counts against
+fixtures. Live latency and quota availability depend on the deployment.
+
+MCP fixtures cover 18 gallery-heavy OpenBNB results and separately follow
+saved pages for 155 hotel and 155 flight records, including pinned results,
+detail references and page expiry. A concurrency test occupies four search
+slots while reading the catalog. To repeat these checks, run
+
+```sh
+go test -short -count=1 ./internal/batchexec ./internal/hotels ./internal/flights ./internal/providers ./internal/travelmcp ./mcp \
+  -run 'GoogleRPC|GoogleDiscovery|GoogleProductCooldown|GoogleExplicitLimit|GoogleFlightsBudget|GoogleBudgetKeepsPricewin|GoogleTransientAlternatives|HealthSummaryPartial|SourceHealth|SearchPagesPinnedRows|CompactDiscovery|StayAlternatives|CatalogIndependent|CatalogQueue'
+```
+
+## Earlier checks
+
 For the 2026-12-11 rental, original-trip detail and ordering follow-ups, see
 [the current source follow-up record](TRAVELMCP_SOURCE_FOLLOWUPS.md).
 The dated record below describes the earlier integration checkpoint and its

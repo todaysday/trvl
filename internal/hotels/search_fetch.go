@@ -81,7 +81,7 @@ func hotelSearchKey(location string, opts HotelSearchOptions) string {
 	config := sources.ConfigurationKey()
 	// The native cap of three is unsafe for OpenBNB (up to five) and
 	// PriceWin (up to twenty). Some rental catalogues default to a single
-	// page, even in a mixed search with Google's three-page default.
+	// page, even in a mixed search with other sources.
 	bridge := (len(opts.Sources) > 0 || config != "none") &&
 		(sources.Allows(opts.Sources, "openbnb") || sources.Allows(opts.Sources, "pricewin"))
 	onePageDefault := sources.Allows(opts.Sources, "flatio") || allowsMonthly(opts) &&
@@ -94,8 +94,9 @@ func hotelSearchKey(location string, opts HotelSearchOptions) string {
 	}
 	key := struct {
 		SourceConfig, Location, PropertyQuery string
+		GoogleLookup                          bool
 		Options                               HotelSearchOptions
-	}{config, location, opts.propertyQuery, opts}
+	}{config, location, opts.propertyQuery, opts.googleLookup, opts}
 	data, err := json.Marshal(key)
 	if err != nil {
 		return fmt.Sprintf("hotel|%s|%s|%s|%s|%d|%s|stay=%d", location, opts.propertyQuery, opts.CheckIn, opts.CheckOut, opts.Guests, opts.Currency, opts.StayTerm)
@@ -115,18 +116,14 @@ func normalizedHotelSearchAmenities(amenities []string) []string {
 }
 
 func hotelPageLimit(requested int) int {
-	pageLimit := maxPages
-	if requested > 0 && requested < maxPages {
-		pageLimit = requested
-	}
-	return pageLimit
+	return min(max(requested, 1), maxPages)
 }
 
 // fetchHotelPage fetches a single page of hotel results at the given offset.
 // offset=0 is the first page, offset=20 is the second, etc.
 // googleSort is the Google Hotels &sort= parameter value ("" for default).
 func fetchHotelPage(ctx context.Context, client *batchexec.Client, location string, opts HotelSearchOptions, offset int, googleSort string) ([]models.HotelResult, error) {
-	pr, err := fetchHotelPageFullFn(ctx, client, location, opts, offset, googleSort)
+	pr, err := fetchHotelPageFull(ctx, client, location, opts, offset, googleSort)
 	if err != nil {
 		return nil, err
 	}

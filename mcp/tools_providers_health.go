@@ -10,6 +10,7 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/providers"
 	"github.com/MikkoParkkola/trvl/internal/selfupdate"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 func testProviderTool() ToolDef {
@@ -283,7 +284,7 @@ func providerHealthTool() ToolDef {
 	return ToolDef{
 		Name:        "provider_health",
 		Title:       "Provider Health Summary",
-		Description: "Shows per-provider health statistics aggregated from the local health log (~/.trvl/health.jsonl): total calls, success rate, average latency, and last error. Use this to diagnose which external providers are failing or slow.",
+		Description: "Shows per-provider health statistics aggregated from the local health log (~/.trvl/health.jsonl): completed and partial calls, usable responses, result counts, average latency and last error. Use this to diagnose which external providers are failing or slow.",
 		InputSchema: InputSchema{
 			Type:       "object",
 			Properties: map[string]Property{},
@@ -297,9 +298,16 @@ func providerHealthTool() ToolDef {
 						"provider":       schemaString(),
 						"total_calls":    schemaInt(),
 						"success_count":  schemaInt(),
+						"partial_count":  schemaInt(),
+						"last_status":    schemaString(),
+						"last_operation": schemaString(),
+						"total_results":  schemaInt(),
+						"last_results":   schemaInt(),
+						"avg_results":    schemaNum(),
 						"error_count":    schemaInt(),
 						"timeout_count":  schemaInt(),
 						"success_rate":   schemaNum(),
+						"usable_rate":    schemaNum(),
 						"avg_latency_ms": schemaInt(),
 						"last_error":     schemaString(),
 					},
@@ -333,26 +341,20 @@ func handleProviderHealth(_ context.Context, _ map[string]any, _ ElicitFunc, _ S
 		return nil, nil, fmt.Errorf("provider_health: %w", err)
 	}
 
-	summary := providers.HealthSummary(dir)
+	summary, err := providers.ReadHealthSummary(dir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("provider_health: read health journal: %w", err)
+	}
 	configs := map[string]*providers.ProviderConfig{}
 	if reg != nil {
 		// ListSafe snapshots each config under RLock so the breaker reads in
 		// CircuitBreakerHealth below never race concurrent MarkSuccess/MarkError
 		// from an in-flight search (#144 class; MIK-5858).
 		for _, cfg := range reg.ListSafe() {
-			configs[cfg.ID] = cfg
+			if !sources.Retired(cfg.ID) {
+				configs[cfg.ID] = cfg
+			}
 		}
-	}
-	// Health is based on actual searches, not on a configured connection.
-	lastStatus := map[string]string{}
-	lastOperation := map[string]string{}
-	entries, err := providers.ReadHealthLog(dir, 0)
-	if err != nil {
-		return nil, nil, fmt.Errorf("provider_health: read health journal: %w", err)
-	}
-	for _, entry := range entries {
-		lastStatus[entry.Provider] = healthEntryStatus(entry)
-		lastOperation[entry.Provider] = entry.Operation
 	}
 	fork := map[string]map[string]any{}
 	for _, entry := range listForkSources() {
@@ -360,33 +362,15 @@ func handleProviderHealth(_ context.Context, _ map[string]any, _ ElicitFunc, _ S
 	}
 
 	type row struct {
-		Provider           string  `json:"provider"`
-		Name               string  `json:"name,omitempty"`
-		SourceType         string  `json:"source_type,omitempty"`
-		Configuration      string  `json:"configuration_status,omitempty"`
-		LastStatus         string  `json:"last_status"`
-		LastOperation      string  `json:"last_operation,omitempty"`
-		TotalCalls         int     `json:"total_calls"`
-		SuccessCount       int     `json:"success_count"`
-		ErrorCount         int     `json:"error_count"`
-		TimeoutCount       int     `json:"timeout_count"`
-		SuccessRate        float64 `json:"success_rate"`
-		AvgLatencyMs       int64   `json:"avg_latency_ms"`
-		TotalResults       int     `json:"total_results"`
-		AvgResults         float64 `json:"avg_results"`
-		LastResults        int     `json:"last_results"`
-		LastSeen           string  `json:"last_seen,omitempty"`
-		LastSuccess        string  `json:"last_success,omitempty"`
-		LastFailure        string  `json:"last_failure,omitempty"`
-		Freshness          string  `json:"freshness"`
-		LastError          string  `json:"last_error,omitempty"`
-		LastErrorClass     string  `json:"last_error_class,omitempty"`
-		LastHintCode       string  `json:"last_hint_code,omitempty"`
-		CircuitState       string  `json:"circuit_state"`
-		CircuitErrorCount  int     `json:"circuit_error_count,omitempty"`
-		CircuitReason      string  `json:"circuit_reason,omitempty"`
-		CircuitNextRetryAt string  `json:"circuit_next_retry_at,omitempty"`
-		FixHint            string  `json:"fix_hint,omitempty"`
+		providers.ProviderHealth
+		Name               string `json:"name,omitempty"`
+		SourceType         string `json:"source_type,omitempty"`
+		Configuration      string `json:"configuration_status,omitempty"`
+		CircuitState       string `json:"circuit_state"`
+		CircuitErrorCount  int    `json:"circuit_error_count,omitempty"`
+		CircuitReason      string `json:"circuit_reason,omitempty"`
+		CircuitNextRetryAt string `json:"circuit_next_retry_at,omitempty"`
+		FixHint            string `json:"fix_hint,omitempty"`
 	}
 
 	// max rather than the sum, for the same reason as status_report.go: the
@@ -424,33 +408,14 @@ func handleProviderHealth(_ context.Context, _ map[string]any, _ ElicitFunc, _ S
 			configuration = entry["configuration_status"].(string)
 			circuit.State = "not_applicable"
 		}
-		status := lastStatus[id]
-		if status == "" {
-			status = "not_checked"
+		if h.LastStatus == "" {
+			h.LastStatus = "not_checked"
 		}
 		rows = append(rows, row{
-			Provider:           h.Provider,
+			ProviderHealth:     h,
 			Name:               name,
 			SourceType:         sourceType,
 			Configuration:      configuration,
-			LastStatus:         status,
-			LastOperation:      lastOperation[id],
-			TotalCalls:         h.TotalCalls,
-			SuccessCount:       h.SuccessCount,
-			ErrorCount:         h.ErrorCount,
-			TimeoutCount:       h.TimeoutCount,
-			SuccessRate:        h.SuccessRate,
-			AvgLatencyMs:       h.AvgLatencyMs,
-			TotalResults:       h.TotalResults,
-			AvgResults:         h.AvgResults,
-			LastResults:        h.LastResults,
-			LastSeen:           h.LastSeen,
-			LastSuccess:        h.LastSuccess,
-			LastFailure:        h.LastFailure,
-			Freshness:          h.Freshness,
-			LastError:          h.LastError,
-			LastErrorClass:     h.LastErrorClass,
-			LastHintCode:       h.LastHintCode,
 			CircuitState:       circuit.State,
 			CircuitErrorCount:  circuit.ErrorCount,
 			CircuitReason:      circuit.Reason,
@@ -466,8 +431,11 @@ func handleProviderHealth(_ context.Context, _ map[string]any, _ ElicitFunc, _ S
 		if r.Name != "" && r.Name != r.Provider {
 			label = fmt.Sprintf("%s (%s)", r.Provider, r.Name)
 		}
-		line := fmt.Sprintf("- %s: %d calls, %.0f%% ok, avg %dms, freshness %s, results total %d avg %.1f, circuit %s",
+		line := fmt.Sprintf("- %s: %d calls, %.0f%% complete, avg %dms, freshness %s, results total %d avg %.1f, circuit %s",
 			label, r.TotalCalls, r.SuccessRate*100, r.AvgLatencyMs, r.Freshness, r.TotalResults, r.AvgResults, r.CircuitState)
+		if r.PartialCount > 0 {
+			line += fmt.Sprintf(", %d partial, %.0f%% usable", r.PartialCount, r.UsableRate*100)
+		}
 		line += fmt.Sprintf(", last status %s", r.LastStatus)
 		if r.Configuration != "" {
 			line += fmt.Sprintf(", configuration %s", r.Configuration)

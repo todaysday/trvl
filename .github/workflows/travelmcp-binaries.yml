@@ -9,14 +9,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: travelmcp-binaries-2.0.0.7
+  group: travelmcp-binaries-2.0.0.8
   cancel-in-progress: false
 
 env:
   SOURCE_COMMIT: ${{ github.sha }}
   RELEASE_REPOSITORY: todaysday/trvl
-  RELEASE_VERSION: 2.0.0-travelmcp.7
-  RELEASE_TAG: trvl-fork-2.0.0.7
+  RELEASE_VERSION: 2.0.0-travelmcp.8
+  RELEASE_TAG: trvl-fork-2.0.0.8
   GOTOOLCHAIN: local
   CGO_ENABLED: "0"
   TRVL_NO_BROWSER_COOKIES: "1"
@@ -41,6 +41,16 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.4"
+
+      - name: Test Google budgets, saved results and provider reporting
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -mod=readonly -short -count=1 -timeout 4m ./internal/batchexec ./internal/flights ./internal/hotels ./internal/detailcache ./internal/models ./internal/travelmcp ./internal/providers ./mcp -run 'ThroughEnvironmentProxy|GoogleDiscovery|GoogleRPC|SlidingExpirationByKey|PutManySharesCapacity|FinalizeHotelPriceTrust|SourceHealth|SourceSearchWritesHealth|GoogleProductCooldown|GoogleExplicitLimitStaysShared|GoogleGlobalAndProductDeadlinesCoexist|GoogleHotelRPCNoFlightReferer|HotelPageCacheSharesNoCachePolicy|GoogleFlightsBudget|GoogleBudgetKeepsPricewin|GoogleTransientAlternatives|SearchPagesPinnedRows|CompactDiscovery|StayAlternatives|CatalogIndependentOfBusySearchSlots|CatalogQueueHonorsDeadline|HealthSummaryPartial|ForkSourcesAppear|TestHealthLog|TestForkSourceHealth|HotelDiscoveryEnrichmentOptIn'
+          # Provider fixtures exercise both values of the local consent switches.
+          # Keep their test-only environment separate from the packaged CLI.
+          env -u TRVL_NO_BROWSER_COOKIES -u TRVL_NO_TIER2_CDP \
+            go test -mod=readonly -short -count=1 -timeout 4m ./internal/providers
 
       - name: Build and package Linux targets
         shell: bash
@@ -219,9 +229,11 @@ jobs:
 
           Built from `${{ github.sha }}` for Linux amd64 and arm64. Both CLI and MCP report `${{ env.RELEASE_VERSION }}`.
 
-          Scheduled 12Go fares now use passenger pricing when the option confirms it. Ferry rechecks can follow a changed trip group when the original fare, stations, operator, class and times match uniquely. Two-person cabins without confirmed exclusive occupancy appear separately in `cabin_unverified`.
+          Compatible single-room hotel searches use one Google Hotels RPC. Discovery skips room lookups by default. The stay planner keeps room verification. Fresh Google list prices can be reused for up to ten minutes in the same process.
 
-          Google Flights distinguishes a quota cooldown from a code 9 refusal. A Google-only query can suggest a separate search through compatible sources. Mixed searches keep available fares from the other providers.
+          Google Flights and Hotels limit their own search time. An unqualified RPC code 13 pauses only the affected product. Explicit server throttling still applies to both products.
+
+          Large searches can return `next_page_token` for saved results via `travel` with intent `search_page`. Provider health counts partial results separately, and local catalog calls have dedicated capacity.
 
           Both archives include the trvl license and the MIT notice for the adapted Google Hotels code.
 

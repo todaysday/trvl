@@ -84,6 +84,7 @@ func TestSearchHotelsWithClient_HeadlineStaysInRequestedCurrency(t *testing.T) {
 	opts := defaultOpts()
 	opts.Currency = "EUR"
 	opts.MaxPages = 1
+	opts.Sort = "price" // use the HTML price fixtures
 	res, err := SearchHotelsWithClient(context.Background(), client, "Prague", opts)
 	if err != nil {
 		t.Fatalf("search: %v", err)
@@ -141,6 +142,7 @@ func TestSearchHotelsWithClient_EnrichedRoomHeadlineStaysInRequestedCurrency(t *
 	opts := defaultOpts()
 	opts.Currency = "EUR"
 	opts.MaxPages = 1
+	opts.Sort = "price" // use the HTML price fixtures
 	opts.EnrichRooms = true
 	opts.EnrichLimit = 1
 	res, err := SearchHotelsWithClient(context.Background(), client, "Prague", opts)
@@ -208,6 +210,7 @@ func TestSearchHotelsWithClient_FailedConversionFlagsHeadline(t *testing.T) {
 	opts := defaultOpts()
 	opts.Currency = "EUR"
 	opts.MaxPages = 1
+	opts.Sort = "price" // use the HTML price fixtures
 
 	res, err := SearchHotelsWithClient(context.Background(), client, "Prague", opts)
 	if err != nil || len(res.Hotels) != 1 {
@@ -258,6 +261,7 @@ func TestSearchHotelsWithClient_WarningClearedWhenLaterPassWinsInTarget(t *testi
 	opts := defaultOpts()
 	opts.Currency = "EUR"
 	opts.MaxPages = 1
+	opts.Sort = "price" // use the HTML price fixtures
 	opts.EnrichRooms = true
 	opts.EnrichLimit = 1
 

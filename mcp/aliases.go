@@ -12,6 +12,7 @@ package mcp
 var nonAliasCapabilities = map[string]bool{
 	"list_sources": true, "list_filters": true, "list_amenities": true,
 	"all_tools_list":   true,
+	"search_page":      true,
 	"providers_list":   true,
 	"get_details":      true,
 	"gottem_fetch":     true,

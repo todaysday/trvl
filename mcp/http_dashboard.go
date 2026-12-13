@@ -59,7 +59,8 @@ var dashboardTemplate = template.Must(template.New("dashboard").Funcs(template.F
 {{if .Rows}}
 <table>
 <thead><tr>
-  <th>Provider</th><th class="num">Calls</th><th class="num">OK%</th><th class="num">Avg ms</th>
+  <th>Provider</th><th class="num">Calls</th><th class="num">Complete%</th>
+  <th class="num">Partial</th><th class="num">Usable%</th><th class="num">Avg ms</th>
   <th>Freshness</th><th>Circuit</th><th>Last error</th>
 </tr></thead>
 <tbody>
@@ -68,6 +69,8 @@ var dashboardTemplate = template.Must(template.New("dashboard").Funcs(template.F
   <td>{{.Provider}}{{if and .Name (ne .Name .Provider)}} <small>({{.Name}})</small>{{end}}</td>
   <td class="num">{{.TotalCalls}}</td>
   <td class="num">{{if .TotalCalls}}{{pct .SuccessRate}}{{else}}&mdash;{{end}}</td>
+  <td class="num">{{.PartialCount}}</td>
+  <td class="num">{{if .TotalCalls}}{{pct .UsableRate}}{{else}}&mdash;{{end}}</td>
   <td class="num">{{.AvgLatencyMs}}</td>
   <td>{{.Freshness}}</td>
   <td><span class="pill {{.CircuitState}}">{{.CircuitState}}</span></td>

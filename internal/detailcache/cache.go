@@ -22,7 +22,7 @@ const (
 )
 
 func validKey(key string) bool {
-	if !(len(key) == 34 && key[:2] == "d_" || len(key) == 66 && key[:2] == "h_") {
+	if !(len(key) == 34 && (key[:2] == "d_" || key[:2] == "p_") || len(key) == 66 && key[:2] == "h_") {
 		return false
 	}
 	for _, c := range key[2:] {

@@ -1,0 +1,112 @@
+package hotels
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/MikkoParkkola/trvl/internal/batchexec"
+	"github.com/MikkoParkkola/trvl/internal/detailcache"
+	"github.com/MikkoParkkola/trvl/internal/models"
+	"github.com/MikkoParkkola/trvl/internal/sources"
+)
+
+// Cache a parsed Google page before merging it with other providers. Each read
+// decodes an independent copy so reranking cannot mutate the cached evidence.
+// Property verification and room/partner lookups never consult this cache.
+type cachedGooglePage struct {
+	Observed time.Time
+	RPC      bool
+	Page     parseResult
+}
+
+func googleListPolicy(ctx context.Context, opts HotelSearchOptions) detailcache.PricePolicy {
+	policy := detailcache.PricePolicyFrom(ctx)
+	policy.ForceRefresh = policy.ForceRefresh || opts.ForceRefresh
+	policy.MaxAge = min(policy.MaxAge, batchexec.HotelCacheTTL)
+	if opts.MaxPriceAge != nil {
+		age := min(max(*opts.MaxPriceAge, 0), int(batchexec.HotelCacheTTL/time.Second))
+		policy.MaxAge = min(policy.MaxAge, time.Duration(age)*time.Second)
+	}
+	return policy
+}
+
+func googlePageKey(query string, opts HotelSearchOptions, offset int, order string) string {
+	// A forced refresh replaces the ordinary entry for this exact search.
+	opts.ForceRefresh, opts.MaxPriceAge = false, nil
+	return fmt.Sprintf("%d|%s|%s", offset, order, hotelSearchKey(query, opts))
+}
+
+func fetchGoogleHotelPage(ctx context.Context, client *batchexec.Client, query string, opts HotelSearchOptions, offset int, order string) (parseResult, error) {
+	if err := ctx.Err(); err != nil {
+		return parseResult{}, err
+	}
+	if err := sources.Require(ctx, "google_hotels"); err != nil {
+		return parseResult{}, err
+	}
+	cache := client.CacheEnabled() && !opts.googleLookup && opts.Scope != SearchScopeProperty && opts.propertyQuery == ""
+	var key string
+	if cache {
+		key = googlePageKey(query, opts, offset, order)
+		policy := googleListPolicy(ctx, opts)
+		if data, ok := client.CachedHotelPage(key); ok && !policy.ForceRefresh && policy.MaxAge > 0 {
+			var hit cachedGooglePage
+			if json.Unmarshal(data, &hit) == nil && policy.Fresh(hit.Observed, time.Now()) && len(hit.Page.Hotels) > 0 {
+				hit.Page.cached, hit.Page.rpc = true, hit.RPC
+				for i := range hit.Page.Hotels {
+					for j := range hit.Page.Hotels[i].Sources {
+						q := &hit.Page.Hotels[i].Sources[j]
+						q.Warnings = append(q.Warnings, models.PriceWarningCachedSearch)
+					}
+				}
+				return hit.Page, nil
+			}
+		}
+	}
+
+	if err := googleListRefusal(ctx); err != nil {
+		return parseResult{}, err
+	}
+	var page parseResult
+	var err error
+	if GoogleRPCSearch(opts) {
+		page, err = googleRPCSearchPage(ctx, client, query, opts)
+		page.rpc = true
+		if errors.Is(err, errGoogleRPCShape) && !needsGoogleRPC(opts) && ctx.Err() == nil {
+			failure := err
+			page, err = fetchHotelPageFull(ctx, client, query, opts, offset, order)
+			page.fallbackErr = failure
+		}
+	} else {
+		page, err = fetchHotelPageFull(ctx, client, query, opts, offset, order)
+	}
+	if err != nil || len(page.Hotels) == 0 {
+		return page, err
+	}
+	if err := ctx.Err(); err != nil {
+		return parseResult{}, err
+	}
+
+	observed := time.Now().UTC()
+	page.Hotels = tagHotelSource(page.Hotels, "google_hotels")
+	for i := range page.Hotels {
+		for j := range page.Hotels[i].Sources {
+			q := &page.Hotels[i].Sources[j]
+			if q.RetrievedAt.IsZero() {
+				q.RetrievedAt = observed
+			} else if q.RetrievedAt.Before(observed) {
+				observed = q.RetrievedAt
+			}
+		}
+	}
+	if cache {
+		// Cap an individual entry as well as the client's global item count.
+		data, err := json.Marshal(cachedGooglePage{Observed: observed, RPC: page.rpc, Page: page})
+		if err == nil && len(data) <= 128<<10 {
+			client.StoreHotelPage(key, data)
+		}
+	}
+	return page, nil
+}

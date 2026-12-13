@@ -63,7 +63,7 @@ func TestSearchHotelsWithClient_DefaultsGuestsAndCurrency(t *testing.T) {
 	client.SetNoCache(true)
 
 	_, _ = SearchHotelsWithClient(context.Background(), client, "Helsinki", HotelSearchOptions{
-		CheckIn: "2026-06-15", CheckOut: "2026-06-18", MaxPages: 1,
+		CheckIn: "2026-06-15", CheckOut: "2026-06-18", MaxPages: 1, Sort: "price",
 		CenterLat: 60.1699, CenterLon: 24.9384,
 	})
 

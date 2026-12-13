@@ -63,14 +63,15 @@ func runStatus(cmd *cobra.Command, _ []string) error {
 		return nil
 	}
 
-	headers := []string{"Provider", "Calls", "OK%", "Avg ms", "Fresh", "Circuit", "Last error"}
+	headers := []string{"Provider", "Calls", "Complete%", "Partial", "Usable%", "Avg ms", "Fresh", "Circuit", "Last error"}
 	tableRows := make([][]string, 0, len(rows))
 	var healthy, degraded, open, rateLimited, stale int
 
 	for _, r := range rows {
-		okPct := "-"
+		okPct, usablePct := "-", "-"
 		if r.TotalCalls > 0 {
 			okPct = fmt.Sprintf("%.0f%%", r.SuccessRate*100)
+			usablePct = fmt.Sprintf("%.0f%%", r.UsableRate*100)
 		}
 		lastErr := "-"
 		if r.LastErrorClass != "" {
@@ -83,6 +84,8 @@ func runStatus(cmd *cobra.Command, _ []string) error {
 			r.Provider,
 			fmt.Sprintf("%d", r.TotalCalls),
 			okPct,
+			fmt.Sprintf("%d", r.PartialCount),
+			usablePct,
 			fmt.Sprintf("%d", r.AvgLatencyMs),
 			colorFreshness(r.Freshness),
 			colorCircuit(r.CircuitState),

@@ -14,7 +14,10 @@ import (
 // parseResult bundles parsed hotels with metadata extracted from the response.
 type parseResult struct {
 	Hotels         []models.HotelResult
-	TotalAvailable int // total hotels available from Google (0 = unknown)
+	TotalAvailable int   // total hotels available from Google (0 = unknown)
+	rpc            bool  // actual list route, including a possible fallback
+	cached         bool  // a cache hit is not a fresh provider response
+	fallbackErr    error // failed RPC before a successful or failed HTML attempt
 }
 
 // parseHotelsFromPage extracts hotel data from a Google Travel Hotels HTML page.

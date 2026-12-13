@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/MikkoParkkola/trvl/internal/batchexec"
 	"github.com/MikkoParkkola/trvl/internal/models"
@@ -130,41 +131,22 @@ func rateLimitWrap(err error) error {
 	return fmt.Errorf("%w: %w", models.ErrRateLimited, err)
 }
 
-// googleCooldownErr is the one constructor for a refusal that armed the
-// client's cooldown: a Google 429, or a 200 whose body batchexec.QuotaRefusal
-// accepts. It carries batchexec.ErrRefused, so googleCooldown keys on the
-// error itself. The refusal has just armed the cooldown, so a Google call made
-// now is skipped without dialling (the documented batchexec contract) and
-// returns the skip error with its retry clock; wrapping that error lets the
-// arming refusal say when a retry can work, as the later skips do (#813).
-//
-// Invariant: the probe runs only right after batchexec armed the cooldown.
-// Then it is answered locally and no request leaves the machine. batchexec
-// arms only for a 429 or a 200 quota body (its shouldStopGoogle), so a quota
-// body on any other status armed nothing: that is a plain refusal, built here
-// with no probe and no cooldown marker (grok, review on 738ac158). Callers
-// pass a status whose body batchexec.QuotaRefusal accepted. A read-only
-// batchexec accessor for the retry clock is the cleaner option and would
-// remove the probe, but it widens batchexec's API, so it awaits the
-// operator's approval.
+// Read the hotel deadline directly. A second HTTP call to discover the
+// deadline could race its expiry and would not be a hotel search result.
 func googleCooldownErr(ctx context.Context, client *batchexec.Client, op string, status int) error {
 	if status != http.StatusTooManyRequests && status != http.StatusOK {
 		return fmt.Errorf("%s refused (HTTP %d): %w", op, status, models.ErrRateLimited)
 	}
-	_, _, probe := client.Get(ctx, googleCooldownProbeURL)
-	if errors.Is(probe, batchexec.ErrRefused) {
-		return fmt.Errorf("%s refused (HTTP %d): %w: %w", op, status, models.ErrRateLimited, probe)
+	err := fmt.Errorf("%s refused (HTTP %d): %w: %w", op, status, models.ErrRateLimited, batchexec.ErrRefused)
+	if ctx.Err() != nil {
+		return fmt.Errorf("%w: %w", err, ctx.Err())
 	}
-	if probe != nil {
-		// The retry time could not be read; keep why next to the marker.
-		return fmt.Errorf("%s refused (HTTP %d): %w: %w (retry time unread: %w)", op, status, models.ErrRateLimited, batchexec.ErrRefused, probe)
+	if until := client.GoogleHotelsCooldownUntil(); !until.IsZero() {
+		retry := until.UTC().Add(time.Second - 1).Truncate(time.Second)
+		return fmt.Errorf("%w; retry after %s", err, retry.Format(time.RFC3339))
 	}
-	return fmt.Errorf("%s refused (HTTP %d): %w: %w", op, status, models.ErrRateLimited, batchexec.ErrRefused)
+	return err
 }
-
-// googleCooldownProbeURL is any Google URL: inside the cooldown the client
-// answers from its own state and never sends the request.
-const googleCooldownProbeURL = "https://www.google.com/travel/hotels"
 
 // googleCooldown reports whether a refusal armed Google's cooldown. Its only
 // callers pass original error values (the recorded refusal, strongerRefusal's

@@ -7,7 +7,9 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/MikkoParkkola/trvl/internal/detailcache"
 	"github.com/MikkoParkkola/trvl/internal/hotels"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/preferences"
@@ -170,7 +172,7 @@ func buildHotelSearchRequest(args map[string]any) (hotelSearchRequest, error) {
 		MaxDistanceKm:               argFloat(args, "max_distance", hotels.DefaultMaxDistanceKm),
 		Amenities:                   amenities,
 		EnrichAmenities:             argBool(args, "enrich_amenities", false),
-		EnrichRooms:                 argBool(args, "enrich_rooms", true),
+		EnrichRooms:                 argBool(args, "enrich_rooms", false),
 		FreeCancellation:            argBool(args, "free_cancellation", false),
 		RefundableRequired:          argBool(args, "refundable_required", false),
 		PropertyType:                argString(args, "property_type"),
@@ -194,6 +196,16 @@ func buildHotelSearchRequest(args map[string]any) (hotelSearchRequest, error) {
 	// Provider-specific filters should neither reject searches scoped to
 	// other providers nor split their shared search keys.
 	if sources.Allows(selected, "google_hotels") {
+		priceCtx, policyErr := detailcache.WithPricePolicy(context.Background(), args)
+		if policyErr != nil {
+			return hotelSearchRequest{}, policyErr
+		}
+		policy := detailcache.PricePolicyFrom(priceCtx)
+		opts.ForceRefresh = policy.ForceRefresh
+		if _, explicit := args["max_price_age"]; explicit {
+			age := int(min(policy.MaxAge, detailcache.TTL) / time.Second)
+			opts.MaxPriceAge = &age
+		}
 		opts.Brands, err = parseGHotelsBrands(args)
 		if err != nil {
 			return hotelSearchRequest{}, err
@@ -287,6 +299,7 @@ func runHotelSearch(ctx context.Context, req hotelSearchRequest) (*models.HotelS
 	if req.Options.Rooms > 1 && (len(req.Options.Brands) > 0 || req.Options.SpecialOffers) && sources.Selected(ctx, "google_hotels") {
 		return nil, fmt.Errorf("Google Hotels brands and special_offers support a single room")
 	}
+	req.Options.DefaultSort = req.Options.Sort == ""
 	req.Options.Sort = discoveryOrder(req.Options.Sort)
 	result, err := searchHotelsFunc(ctx, req.Location, req.Options)
 	if err != nil {
@@ -339,7 +352,7 @@ func handleSearchHotels(ctx context.Context, args map[string]any, elicit ElicitF
 
 	// Build suggestions for progressive disclosure.
 	captureHotels(ctx, req, result.Hotels)
-	suggestions := hotelSuggestions(result, req.Options)
+	suggestions := staySuggestions(ctx, "search_hotels", args, result, req.Options)
 
 	// The orchestrating LLM receives the hotel list in structuredContent JSON
 	// and can select and rank picks without any server-side sampling round-trip.
@@ -350,7 +363,9 @@ func handleSearchHotels(ctx context.Context, args map[string]any, elicit ElicitF
 	summary := hotelSummary(result, req.Location)
 	total := len(result.Hotels)
 	pinned := hotelSummaryPins(result.Hotels)
-	content, structured, err := fitSearchReply(result.Hotels, dropTail(func(h models.HotelResult) bool { return pinned[hotelPinKey(h)] }),
+	rows := discoveryRows(result.Hotels, req.Options.EnrichRooms)
+	keepResults(ctx, "hotels", rows)
+	content, structured, err := fitSearchReply(rows, dropTail(func(h models.HotelResult) bool { return pinned[hotelPinKey(h)] }),
 		func(shown []models.HotelResult, trimmed bool) (string, any) {
 			view := *result
 			view.Hotels, view.Count = shown, len(shown)

@@ -60,8 +60,8 @@ const (
 
 // Client wraps an http.Client with Chrome TLS fingerprint impersonation via utls.
 // It includes a token bucket rate limiter, retry with exponential backoff
-// for server errors, and an in-memory response cache. A Google quota refusal
-// stops later Google calls until a cooldown instead of retrying them.
+// for server errors, and an in-memory response cache. Google quota refusals
+// pause affected calls instead of retrying them.
 type Client struct {
 	http    *http.Client
 	limiter *rate.Limiter
@@ -69,12 +69,12 @@ type Client struct {
 	noCache bool
 
 	// googleMu is held across a Google dial so a concurrent caller observes a
-	// refusal written by the request it was waiting behind. refuseUntil is the
-	// in-process deadline. refusalDir is the shared cooldown directory
+	// refusal written by the request it was waiting behind. refuseUntil holds
+	// global and per-product deadlines. refusalDir is the shared cooldown directory
 	// (~/.trvl/cache for NewClient). Empty means memory only, so test clients
 	// do not write the user's cooldown file.
 	googleMu    sync.Mutex
-	refuseUntil time.Time
+	refuseUntil [googleScopeCount]time.Time
 	refusalDir  string
 
 	// stealthHTTP is the opt-in, operator-authorized stealth transport. It is
@@ -107,7 +107,7 @@ type Client struct {
 // The client includes a token bucket rate limiter at 10 requests/second with
 // burst of 1. Server errors (5xx) retry with exponential backoff. A Google
 // HTTP 429 or quota refusal does not retry: the client records a cooldown
-// under ~/.trvl/cache and later Google calls fail until it expires.
+// under ~/.trvl/cache and later calls in that scope fail until it expires.
 func NewClient() *Client {
 	transport := &http.Transport{
 		DialTLSContext:      dialTLSChromeHTTP1,
@@ -135,9 +135,12 @@ func (c *Client) SetNoCache(disable bool) {
 	c.noCache = disable
 }
 
+// CacheEnabled reports whether this client can reuse responses.
+func (c *Client) CacheEnabled() bool { return !c.noCache && c.cache != nil }
+
 // getCached returns a cached response if available and caching is enabled.
 func (c *Client) getCached(endpoint, payload string) ([]byte, bool) {
-	if c.noCache || c.cache == nil {
+	if !c.CacheEnabled() {
 		return nil, false
 	}
 	return c.cache.Get(cache.Key(endpoint, payload))
@@ -145,10 +148,21 @@ func (c *Client) getCached(endpoint, payload string) ([]byte, bool) {
 
 // setCached stores a response in the cache with the appropriate TTL.
 func (c *Client) setCached(endpoint, payload string, data []byte, ttl time.Duration) {
-	if c.noCache || c.cache == nil {
+	if !c.CacheEnabled() {
 		return
 	}
 	c.cache.Set(cache.Key(endpoint, payload), data, ttl)
+}
+
+// CachedHotelPage retrieves a parsed list page with its original acquisition
+// time. The key includes search options and page, distinct from a raw RPC.
+func (c *Client) CachedHotelPage(key string) ([]byte, bool) {
+	return c.getCached("hotel-page-v1", key)
+}
+
+// StoreHotelPage caches a successful list page for the standard hotel TTL.
+func (c *Client) StoreHotelPage(key string, page []byte) {
+	c.setCached("hotel-page-v1", key, page, HotelCacheTTL)
 }
 
 // SetRateLimit changes the rate limiter to allow rps requests per second.
@@ -293,8 +307,13 @@ func (c *Client) PostFormStealth(ctx context.Context, url, formBody string, stea
 		req.Header.Set("User-Agent", chromeUA)
 		req.Header.Set("Accept", "*/*")
 		req.Header.Set("Accept-Language", "en-US,en;q=0.9")
-		req.Header.Set("Origin", "https://www.google.com")
-		req.Header.Set("Referer", "https://www.google.com/travel/flights")
+		if isGoogleHost(req.URL.Hostname()) {
+			req.Header.Set("Origin", "https://www.google.com")
+			// The hotel RPC needs no flight-specific navigation context.
+			if googleProduct(req.URL.Path) == googleFlights {
+				req.Header.Set("Referer", "https://www.google.com/travel/flights")
+			}
+		}
 		return req, nil
 	})
 }
@@ -302,8 +321,9 @@ func (c *Client) PostFormStealth(ctx context.Context, url, formBody string, stea
 // doWithRetry executes an HTTP request with rate limiting and retry logic.
 // Non-Google hosts retry HTTP 429 and 5xx up to 3 times (1s, 2s, 4s plus jitter).
 // A Google host does not retry HTTP 429 or a quota body: the first refusal
-// starts a cooldown and later Google calls return ErrRefused without dialing.
-// 5xx responses still retry. Other 4xx responses are not retried.
+// starts a cooldown and affected Google calls return ErrRefused without dialing.
+// 5xx responses without a Google wait hint still retry. Other 4xx responses
+// are not retried.
 func (c *Client) doWithRetry(ctx context.Context, buildReq func() (*http.Request, error)) (int, []byte, error) {
 	return c.doWithRetryVia(ctx, c.http, buildReq)
 }
@@ -314,8 +334,7 @@ func (c *Client) doWithRetry(ctx context.Context, buildReq func() (*http.Request
 // Chrome 146 client. Rate limiting, retry, and logging are identical regardless
 // of transport so behavior is observable and consistent.
 func (c *Client) doWithRetryVia(ctx context.Context, httpClient *http.Client, buildReq func() (*http.Request, error)) (int, []byte, error) {
-	// Callers rebuild the body inside buildReq, so this probe only names the
-	// host. It is not sent.
+	// Read the host and product from a fresh request without sending it.
 	probe, err := buildReq()
 	if err != nil {
 		return 0, nil, err
@@ -324,8 +343,10 @@ func (c *Client) doWithRetryVia(ctx context.Context, httpClient *http.Client, bu
 		_ = probe.Body.Close()
 	}
 	google := probe != nil && probe.URL != nil && isGoogleHost(probe.URL.Hostname())
+	product := googleShared
 	if google {
-		release, refusedUntil, err := c.beginGoogle(ctx)
+		product = googleProduct(probe.URL.Path)
+		release, refusedUntil, err := c.beginGoogle(ctx, product)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -333,9 +354,10 @@ func (c *Client) doWithRetryVia(ctx context.Context, httpClient *http.Client, bu
 		if !refusedUntil.IsZero() {
 			slog.Debug("google_cooldown", "skipped", true)
 			// Name when a retry can work, as a clock time with its zone and
-			// as a wait, so a caller in another time zone reads it right.
+			// as a wait. Round up just as the Google provider hints do.
+			retry := refusedUntil.UTC().Add(time.Second - 1).Truncate(time.Second)
 			return 0, nil, fmt.Errorf("%w; retry after %s (in %ds)", ErrRefused,
-				refusedUntil.Format("15:04:05 MST"), (time.Until(refusedUntil)+time.Second-1)/time.Second)
+				retry.Format("15:04:05 MST"), (time.Until(refusedUntil)+time.Second-1)/time.Second)
 		}
 	}
 
@@ -378,11 +400,20 @@ func (c *Client) doWithRetryVia(ctx context.Context, httpClient *http.Client, bu
 		_ = resp.Body.Close()
 		elapsed := time.Since(start)
 
+		// A server requesting a pause during an outage must not be retried
+		// as an ordinary transient 5xx, even if its body was unreadable.
+		if google && resp.StatusCode >= 500 {
+			if wait := parseRetryAfterHeader(resp.Header.Get("Retry-After"), time.Now()); wait > 0 {
+				c.armGoogleRefusal(googleShared, wait)
+				return resp.StatusCode, body, nil
+			}
+		}
+
 		// A Google 429 is a refusal even when its body cannot be read; the
 		// body is only needed for the wait hint, so stop before the retry path.
 		if google && readErr != nil && resp.StatusCode == http.StatusTooManyRequests {
 			wait := googleRefusalWait(resp.StatusCode, resp.Header.Get("Retry-After"), nil, time.Now())
-			c.armGoogleRefusal(wait)
+			c.armGoogleRefusal(googleShared, wait)
 			slog.Warn("google_refused", "status", resp.StatusCode, "cooldown_s", wait.Seconds())
 			return resp.StatusCode, nil, nil
 		}
@@ -407,11 +438,13 @@ func (c *Client) doWithRetryVia(ctx context.Context, httpClient *http.Client, bu
 		lastErr = nil
 
 		// A Google 429 or quota body is the stop, not a cue to call again.
-		// 5xx stays on the retry path below. Non-Google 429 stays there too.
+		// Unhinted 5xx and non-Google 429 stay on the retry path below.
 		if google && shouldStopGoogle(resp.StatusCode, body) {
-			wait := googleRefusalWait(resp.StatusCode, resp.Header.Get("Retry-After"), body, time.Now())
-			c.armGoogleRefusal(wait)
-			slog.Warn("google_refused", "status", resp.StatusCode, "cooldown_s", wait.Seconds())
+			retryAfter := resp.Header.Get("Retry-After")
+			wait := googleRefusalWait(resp.StatusCode, retryAfter, body, time.Now())
+			scope := googleRefusalScope(product, resp.StatusCode, retryAfter, body)
+			c.armGoogleRefusal(scope, wait)
+			slog.Warn("google_refused", "status", resp.StatusCode, "scope", scope.String(), "cooldown_s", wait.Seconds())
 			return resp.StatusCode, body, nil
 		}
 

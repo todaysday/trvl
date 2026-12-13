@@ -131,6 +131,7 @@ func googleFallbackSearch(ctx context.Context, location string, opts HotelSearch
 		return &models.HotelSearchResult{}, googleCall{}, nil
 	}
 	opts.Sources = []string{"google_hotels"}
+	opts.googleLookup = true
 	run := func() (hotelSearchRun, error) {
 		res, call, err := searchHotelsCall(ctx, DefaultClient(), location, opts)
 		return hotelSearchRun{result: res, call: call}, err

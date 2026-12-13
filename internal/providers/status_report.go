@@ -3,6 +3,8 @@ package providers
 import (
 	"sort"
 	"time"
+
+	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 // StatusRow is one provider's operational status: health-log aggregates merged
@@ -16,9 +18,11 @@ type StatusRow struct {
 	Name               string  `json:"name,omitempty"`
 	TotalCalls         int     `json:"total_calls"`
 	SuccessCount       int     `json:"success_count"`
+	PartialCount       int     `json:"partial_count"`
 	ErrorCount         int     `json:"error_count"`
 	TimeoutCount       int     `json:"timeout_count"`
 	SuccessRate        float64 `json:"success_rate"`
+	UsableRate         float64 `json:"usable_rate"`
 	AvgLatencyMs       int64   `json:"avg_latency_ms"`
 	TotalResults       int     `json:"total_results"`
 	AvgResults         float64 `json:"avg_results"`
@@ -38,8 +42,8 @@ type StatusRow struct {
 }
 
 // IsHealthy reports whether the provider is currently usable: circuit closed
-// (or recovering via half-open) and, when calls have been made, a success rate
-// at or above 50%. Providers with no recorded calls are treated as healthy
+// (or recovering via half-open) and, when calls have been made, at least
+// 50% usable responses. Providers with no recorded calls are treated as healthy
 // (nothing has failed yet).
 func (r StatusRow) IsHealthy() bool {
 	if r.CircuitState == "open" {
@@ -48,7 +52,7 @@ func (r StatusRow) IsHealthy() bool {
 	if r.TotalCalls == 0 {
 		return true
 	}
-	return r.SuccessRate >= 0.5
+	return max(r.SuccessRate, r.UsableRate) >= 0.5
 }
 
 // RateLimited reports whether the provider's most recent failure was a
@@ -76,7 +80,9 @@ func BuildStatusReport(reg *Registry, dir string, now time.Time) []StatusRow {
 		// from an in-flight search. BuildStatusReport runs on concurrent paths
 		// (MCP provider_health tool, HTTP dashboard) — #144 class; MIK-5858.
 		for _, cfg := range reg.ListSafe() {
-			configs[cfg.ID] = cfg
+			if !sources.Retired(cfg.ID) {
+				configs[cfg.ID] = cfg
+			}
 		}
 	}
 
@@ -114,9 +120,11 @@ func BuildStatusReport(reg *Registry, dir string, now time.Time) []StatusRow {
 			Name:               name,
 			TotalCalls:         h.TotalCalls,
 			SuccessCount:       h.SuccessCount,
+			PartialCount:       h.PartialCount,
 			ErrorCount:         h.ErrorCount,
 			TimeoutCount:       h.TimeoutCount,
 			SuccessRate:        h.SuccessRate,
+			UsableRate:         h.UsableRate,
 			AvgLatencyMs:       h.AvgLatencyMs,
 			TotalResults:       h.TotalResults,
 			AvgResults:         h.AvgResults,

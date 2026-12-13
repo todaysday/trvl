@@ -288,3 +288,40 @@ func appendHealthEntryTo(path string, entry HealthEntry) error {
 	_, err = f.Write(append(b, '\n'))
 	return err
 }
+
+func TestHealthSummaryPartialAndRetiredHistory(t *testing.T) {
+	dir := t.TempDir()
+	entries := []HealthEntry{
+		{Provider: "gHotels", Status: "ok", Results: 20},
+		{Provider: "trvl.ghotels", Status: "error"},
+		{Provider: "openbnb", Status: "ok", Results: 3, Timestamp: "2026-12-11T10:00:00Z"},
+		{Provider: "openbnb", Status: "timeout", Error: "deadline exceeded", Timestamp: "2026-12-11T10:01:00Z"},
+		{Provider: "openbnb", Status: "error", ErrorClass: "rate_limited", Error: "http 429", Timestamp: "2026-12-11T10:02:00Z"},
+		{Provider: "openbnb", Status: "error", ErrorClass: "partial", Error: "page limit", Results: 18, Timestamp: "2026-12-11T10:03:00Z"},
+		{Provider: "openbnb", Status: "partial", Error: "target reached", Operation: "hotels", Results: 12, Timestamp: "2026-12-11T10:04:00Z"},
+		{Provider: "pricewin", Status: "partial", Results: 0},
+	}
+	writeHealthLog(t, dir, entries)
+	summary := HealthSummary(dir)
+	h := summary["openbnb"]
+	if len(summary) != 2 || h.TotalCalls != 5 || h.ErrorCount != 1 || h.TimeoutCount != 1 ||
+		h.SuccessCount != 1 || h.PartialCount != 2 || h.SuccessRate != 0.2 || h.UsableRate != 0.6 {
+		t.Fatalf("expected exclusive outcomes and a separate usable rate: %+v", summary)
+	}
+	if h.LastError != "http 429" || h.LastErrorClass != "rate_limited" || h.LastFailure != entries[4].Timestamp ||
+		h.LastSuccess != entries[2].Timestamp || h.LastSeen != entries[6].Timestamp || h.LastStatus != "partial" ||
+		h.LastOperation != "hotels" || h.TotalResults != 33 || h.AvgResults != 11 || h.LastResults != 12 {
+		t.Fatalf("result totals or last observation incorrect: %+v", h)
+	}
+	if p := summary["pricewin"]; p.UsableRate != 0 || p.PartialCount != 1 || p.ErrorCount != 0 {
+		t.Fatalf("empty partial should not claim usable results: %+v", p)
+	}
+	rows := BuildStatusReport(nil, dir, time.Time{})
+	if len(rows) != 2 || !rows[0].IsHealthy() || rows[0].PartialCount != 2 || rows[1].IsHealthy() {
+		t.Fatalf("status report: %+v", rows)
+	}
+	raw, err := ReadHealthLog(dir, 0)
+	if err != nil || len(raw) != len(entries) || raw[0].Provider != entries[0].Provider || raw[5].Status != "error" {
+		t.Fatalf("journal history changed: %+v, %v", raw, err)
+	}
+}

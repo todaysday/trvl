@@ -259,8 +259,8 @@ func TestGoogleCode13NotCached(t *testing.T) {
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("first search status=%d err=%v", status, err)
 	}
-	c.refuseUntil = time.Time{}
-	if err := os.Remove(filepath.Join(dir, googleRefusalFilename)); err != nil {
+	c.refuseUntil[googleFlights] = time.Time{}
+	if err := os.Remove(c.refusalPath(googleFlights)); err != nil {
 		t.Fatalf("clear cooldown: %v", err)
 	}
 	if _, _, err := c.SearchFlights(context.Background(), "payload"); err != nil {

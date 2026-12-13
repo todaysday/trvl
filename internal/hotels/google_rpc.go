@@ -71,12 +71,36 @@ func googleRPCAmenityIDs(opts HotelSearchOptions) []int {
 	return ids
 }
 
-// GoogleRPCSearch selects one route. Ordinary searches retain the native
-// paginated HTML path. The filtered RPC supports one room and one batch.
-func GoogleRPCSearch(opts HotelSearchOptions) bool {
+// Some filters exist only on AtySUc. Never silently broaden them with an
+// HTML retry, even when the requested page limit exceeds one batch.
+func needsGoogleRPC(opts HotelSearchOptions) bool {
 	sortKey, _ := sources.NormalizeHotelSort(opts.Sort, opts.SortOrder)
-	return opts.Rooms <= 1 && (opts.GooglePin != nil || len(opts.Brands) > 0 || opts.SpecialOffers ||
-		googleRPCPropertyType(opts.PropertyType) == 2 || sortKey == "review_count" || len(googleRPCAmenityIDs(opts)) > 0)
+	return opts.GooglePin != nil || len(opts.Brands) > 0 || opts.SpecialOffers ||
+		googleRPCPropertyType(opts.PropertyType) == 2 || sortKey == "review_count" || len(googleRPCAmenityIDs(opts)) > 0
+}
+
+// GoogleRPCSearch uses one RPC for ordinary discovery. The RPC's display
+// amount has no guaranteed nightly unit. Keep HTML for price comparisons,
+// named-property lookups, multi-page searches and HTML-only filters.
+func GoogleRPCSearch(opts HotelSearchOptions) bool {
+	if opts.Rooms > 1 {
+		return false
+	}
+	if needsGoogleRPC(opts) {
+		return true
+	}
+	if opts.MaxPages > 1 || opts.googleLookup || opts.Scope == SearchScopeProperty || opts.propertyQuery != "" ||
+		opts.EnrichRooms || opts.Stealth || len(opts.ChildrenAges) > 8 || hotelAdults(opts) > 12 ||
+		opts.MinPrice > 0 || opts.MaxPrice > 0 || opts.MaxTotalPrice != nil || SendsGoogleRadius(opts.MaxDistanceKm) ||
+		opts.RefundableRequired || opts.Brand != "" || len(opts.Amenities) > 0 ||
+		(opts.PropertyType != "" && !strings.EqualFold(opts.PropertyType, "hotel")) {
+		return false
+	}
+	switch nativeHotelOrder(opts) {
+	case "price", "cheapest", "expensive":
+		return opts.DefaultSort
+	}
+	return true
 }
 
 // The RPC uses different sort numbers from Google's HTML query parameters.
@@ -211,6 +235,10 @@ func googleRPCEncode(payload []any) (string, error) {
 	return strings.ReplaceAll(url.QueryEscape(string(body)), "+", "%20"), nil
 }
 
+// Only a successfully decoded list whose schema changed permits a one-page
+// fallback. A denial, unexpected HTML body, empty envelope or timeout does not.
+var errGoogleRPCShape = fmt.Errorf("%w: no recognizable Google Hotels entries", models.ErrParseFailed)
+
 func googleRPCEntries(ctx context.Context, client *batchexec.Client, query string, opts HotelSearchOptions, entityKey string) ([][]any, error) {
 	if err := sources.Require(ctx, "google_hotels"); err != nil {
 		return nil, err
@@ -247,6 +275,9 @@ func googleRPCEntries(ctx context.Context, client *batchexec.Client, query strin
 	if status != http.StatusOK {
 		return nil, fmt.Errorf("Google Hotels filtered lookup returned HTTP %d", status)
 	}
+	if code, declined := batchexec.WrbStatus(body); declined {
+		return nil, fmt.Errorf("Google Hotels declined the request (code %d)", code)
+	}
 	frames, err := batchexec.DecodeBatchResponse(body)
 	if err != nil {
 		return nil, fmt.Errorf("%w: Google Hotels envelope: %v", models.ErrParseFailed, err)
@@ -255,9 +286,12 @@ func googleRPCEntries(ctx context.Context, client *batchexec.Client, query strin
 	if err != nil {
 		return nil, fmt.Errorf("%w: Google Hotels search payload: %v", models.ErrParseFailed, err)
 	}
+	if payload, ok := raw.(map[string]any); ok && payload["error"] != nil {
+		return nil, fmt.Errorf("Google Hotels returned an error response")
+	}
 	entries := googleRPCFind(raw)
 	if len(entries) == 0 {
-		return nil, fmt.Errorf("%w: no recognizable Google Hotels entries", models.ErrParseFailed)
+		return nil, errGoogleRPCShape
 	}
 	return entries, nil
 }

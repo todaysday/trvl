@@ -6,7 +6,7 @@ The provider health tool summarizes the existing local health journal, but the f
 
 ## Design
 
-Record the outcome, elapsed time and result count of each attempted fork-source hotel, flight and ground search using trvl's existing redacted health journal. Do not record requests skipped because a source is disabled, unconfigured or unsupported. Record partial results as errors in existing aggregate metrics, with a `partial` error class so the latest status remains distinct. Never initiate an additional search just to display health.
+Record the outcome, elapsed time and result count of each attempted fork-source hotel, flight and ground search using trvl's existing redacted health journal. Do not record requests skipped because a source is disabled, unconfigured or unsupported. Count partial responses separately and include their results. Report a usable rate that includes complete responses and partial responses with results. Recognize legacy partial records when reading the journal. Exclude retired sources from current reports. Never initiate an additional search just to display health.
 
 Extend `provider_health` with every fork source, its configuration status, latest recorded outcome and the existing aggregated timing, result, freshness and failure data. A source without observations reports `not_checked`. The native provider circuit breaker does not apply to fork sources. The provider list reads the same latest outcome and observation time.
 

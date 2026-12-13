@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/MikkoParkkola/trvl/internal/cache"
 	"golang.org/x/time/rate"
 )
 
@@ -53,6 +54,14 @@ func NewTestClient(baseURL string) *Client {
 		// stealth-engaged tests stay offline and deterministic.
 		reuseTransportForStealth: true,
 	}
+}
+
+// NewCachedTestClient adds the production in-memory cache to NewTestClient.
+// Register the returned close function with t.Cleanup to stop the janitor.
+func NewCachedTestClient(baseURL string) (*Client, func()) {
+	c := NewTestClient(baseURL)
+	c.cache = cache.New()
+	return c, c.cache.Close
 }
 
 // testRedirectTransport rewrites request URLs to point at a local test server

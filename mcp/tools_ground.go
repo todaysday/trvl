@@ -383,6 +383,20 @@ func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitF
 	// direction, then fewer while the reply would pass the shared budget.
 	total := len(result.Routes)
 	captureSellers(ctx, result.Routes, result.BudgetUnverified, result.CabinUnverified)
+	for _, section := range []struct {
+		name string
+		rows []models.GroundRoute
+	}{{"routes", result.Routes}, {"budget_unverified", result.BudgetUnverified}, {"cabin_unverified", result.CabinUnverified}} {
+		if c, ok := ctx.Value(captureKey{}).(*searchCapture); ok && len(section.rows) > 0 {
+			c.lists = append(c.lists, searchList{section.name, len(section.rows), func() any {
+				rows := make([]groundRouteOut, len(section.rows))
+				for i, r := range section.rows {
+					rows[i] = display.compact(r)
+				}
+				return rows
+			}})
+		}
+	}
 	found, dirs := groundDirectionCounts(result.Routes)
 	ranked := capGroundDisplay(result.Routes, groundRowsPerDirection, order == "")
 	combined := append(ranked, capGroundDisplay(result.BudgetUnverified, groundRowsPerDirection, order == "")...)

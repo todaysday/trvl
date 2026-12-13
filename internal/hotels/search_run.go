@@ -51,7 +51,7 @@ func searchHotelsCall(ctx context.Context, client *batchexec.Client, location st
 		return nil, googleCall{}, fmt.Errorf("parse check-out date: %w", err)
 	}
 
-	key := hotelSearchKey(location, opts)
+	key := hotelRunKey(ctx, client, location, opts)
 	run, err := doHotelSearchRun(ctx, key, func(sharedCtx context.Context) (hotelSearchRun, error) {
 		var call googleCall // written only by this run's goroutine
 		res, err := searchHotelsCore(sharedCtx, client, location, opts, &call)
@@ -59,6 +59,13 @@ func searchHotelsCall(ctx context.Context, client *batchexec.Client, location st
 	})
 	rememberGoogleListRefusal(ctx, run.call.refusal())
 	return run.result, run.call, err
+}
+
+func hotelRunKey(ctx context.Context, client *batchexec.Client, location string, opts HotelSearchOptions) string {
+	// Different clients, freshness constraints and verification calls must
+	// never share a cached search or weaken a caller's explicit refresh.
+	policy := googleListPolicy(ctx, opts)
+	return fmt.Sprintf("%p|%t|%t|%d|%s", client, client.CacheEnabled(), policy.ForceRefresh, policy.MaxAge, hotelSearchKey(location, opts))
 }
 
 func doHotelSearchSingleflight(ctx context.Context, key string, fn func(context.Context) (*models.HotelSearchResult, error)) (*models.HotelSearchResult, error) {

@@ -368,8 +368,8 @@ func TestPostFormHeaders(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	c := newTestClient(ts.URL)
-	_, _, err := c.PostForm(context.Background(), ts.URL, "data=test")
+	c := NewTestClient(ts.URL)
+	_, _, err := c.PostForm(context.Background(), FlightsURL, "data=test")
 	if err != nil {
 		t.Fatalf("PostForm error: %v", err)
 	}

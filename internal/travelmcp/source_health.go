@@ -25,10 +25,9 @@ func sourceHealthEntry(source, operation string, elapsed time.Duration, result *
 	switch status {
 	case "", models.StatusSkipped, models.StatusDisabled, models.StatusNotConfigured:
 		return providers.HealthEntry{}, false
-	case models.StatusOK:
-		status = "ok"
-	case models.StatusTimeout:
-		status = "timeout"
+	case models.StatusOK, models.StatusPartial, models.StatusTimeout:
+		// Keep partial inventory distinct from a failed search. A requested
+		// result target or page cap may still leave more pages upstream.
 	default:
 		status = "error"
 	}
@@ -37,7 +36,7 @@ func sourceHealthEntry(source, operation string, elapsed time.Duration, result *
 		LatencyMs: elapsed.Milliseconds(), Results: result.Results,
 		Error: result.Error,
 	}
-	if status != "ok" {
+	if status != models.StatusOK && status != models.StatusPartial {
 		entry.ErrorClass = result.Status
 	}
 	return entry, true

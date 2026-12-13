@@ -38,13 +38,14 @@ var SearchBooking = defaultSearchBooking
 
 // fetchHotelPageFullFn is the seam for fetching one Google Hotels page. Tests
 // override it to exercise the degrade-gracefully path when Google is blocked.
-var fetchHotelPageFullFn = fetchHotelPageFull
+var fetchHotelPageFullFn = fetchGoogleHotelPage
 
 // hotelGroup deduplicates concurrent in-flight searches with identical parameters.
 var hotelGroup searchctx.Group
 
 const (
 	sharedHotelSearchTimeout = 120 * time.Second
+	googleDiscoveryTimeout   = 20 * time.Second
 )
 
 // hotelAuxProviderTimeout is a variable so timeout behavior can be exercised
@@ -101,6 +102,7 @@ type HotelSearchOptions struct {
 	// A name search with an explicit city uses this for free-text backends.
 	// Other providers see the city only, so each runs at most once.
 	propertyQuery               string
+	googleLookup                bool   // live verification must not use a cached discovery list
 	HotelName                   string // Optional PriceWin property filter, separate from the destination.
 	Area                        string // Optional PriceWin neighborhood, landmark or beach.
 	HotelsCombinedSites         []string
@@ -116,6 +118,9 @@ type HotelSearchOptions struct {
 	Rooms                       int
 	Stars                       int    // 0 = any, 2-5 filter
 	Sort                        string // "cheapest", "rating", "distance", "stars"
+	DefaultSort                 bool   // caller supplied the default instead of an explicit price sort
+	ForceRefresh                bool   // bypass cached Google discovery pages
+	MaxPriceAge                 *int   // seconds since observation, nil uses the 10 minute limit
 	Currency                    string // default "USD"
 
 	// Post-fetch filters.
@@ -140,10 +145,8 @@ type HotelSearchOptions struct {
 	EnrichRooms      bool
 	EnrichRoomsLimit int // max hotels to room-enrich (default: 5, max: 10)
 
-	// MaxPages overrides the default pagination depth (maxPages).
-	// Compound commands (trip-cost, weekend, multi-city) set this to 1
-	// because they only need the cheapest result, not 75 hotels.
-	// 0 means use the default (maxPages).
+	// Google defaults to one discovery page. Explicit pagination allows up
+	// to maxPages per HTML order. Other providers retain their own limits.
 	MaxPages int
 
 	// FreeCancellation filters for hotels offering free cancellation when true.
@@ -211,8 +214,8 @@ type HotelSearchOptions struct {
 // SearchHotels searches for hotels in the given location.
 //
 // The location can be a city name, address, or any text that Google Travel
-// accepts as a destination query. We fetch the Google Travel Hotels page
-// directly and parse the embedded JSON data from AF_initDataCallback blocks.
+// accepts as a destination query. Google uses one RPC or paginated HTML
+// depending on the requested filters, ordering and room count.
 func SearchHotels(ctx context.Context, location string, opts HotelSearchOptions) (*models.HotelSearchResult, error) {
 	return SearchHotelsWithClient(ctx, DefaultClient(), location, opts)
 }
@@ -294,38 +297,40 @@ func searchHotelsCore(ctx context.Context, client *batchexec.Client, location st
 		providerStatusesMu.Unlock()
 	}
 
-	useGoogleRPC := GoogleRPCSearch(opts)
-	fetchGooglePage := fetchHotelPageFullFn
+	// One deadline covers waiting for the client, retries, all pages, and
+	// any compatible parse fallback. Other providers keep the parent context.
+	googleCtx, cancelGoogle := context.WithTimeout(ctx, googleDiscoveryTimeout)
+	defer cancelGoogle()
+	var useGoogleRPC bool
 	if !sources.Allows(opts.Sources, "google_hotels") {
 		sortOrders = nil
-	} else if useGoogleRPC {
-		sortOrders, pageLimit = []string{""}, 1
-		fetchGooglePage = func(ctx context.Context, client *batchexec.Client, query string, opts HotelSearchOptions, _ int, _ string) (parseResult, error) {
-			return googleRPCSearchPage(ctx, client, query, opts)
-		}
+	} else if GoogleRPCSearch(opts) {
+		sortOrders, pageLimit = sortOrders[:1], 1
 	}
 googleSearch:
 	for sortIdx, googleSort := range sortOrders {
-		// Bail if context is already cancelled (tool timeout hit).
-		if ctx.Err() != nil {
-			break
-		}
 		// Brief cooldown between sort orders to avoid Google 429 rate limits.
 		if sortIdx > 0 {
 			select {
 			case <-time.After(500 * time.Millisecond):
-			case <-ctx.Done():
-			}
-			if ctx.Err() != nil {
-				break
+			case <-googleCtx.Done():
 			}
 		}
 
 		// A refusal on any page terminates Google for this run, including
 		// other sort orders. Earlier pages and independent providers survive.
 		for page := 0; page < pageLimit; page++ {
-			current, err := fetchGooglePage(ctx, client, googleLocation, opts, page*pageSize, googleSort)
-			call.note(0, err)
+			var current parseResult
+			err := googleCtx.Err()
+			if err == nil {
+				current, err = fetchHotelPageFullFn(googleCtx, client, googleLocation, opts, page*pageSize, googleSort)
+			}
+			if current.fallbackErr != nil {
+				call.note(0, current.fallbackErr)
+			}
+			if !current.cached {
+				call.note(0, err)
+			}
 			if err != nil {
 				if sortIdx == 0 && page == 0 {
 					googlePrimaryErr = err
@@ -334,7 +339,10 @@ googleSearch:
 				}
 				break googleSearch
 			}
-			HotelRateManager.RecordRequest("google")
+			useGoogleRPC = current.rpc
+			if !current.cached {
+				HotelRateManager.RecordRequest("google")
+			}
 			if sortIdx == 0 && page == 0 {
 				totalAvailable = current.TotalAvailable
 			}
@@ -342,6 +350,11 @@ googleSearch:
 				break
 			}
 			rawBatches = append(rawBatches, tagHotelSource(current.Hotels, "google_hotels"))
+			if opts.googleLookup && opts.Scope == SearchScopeProperty && page+1 < pageLimit {
+				if match := findBestNameMatch(current.Hotels, googleLocation); match != nil && hotelIDIsGooglePlaceID(match.HotelID) {
+					break
+				}
+			}
 			if totalAvailable > 0 && page*pageSize+len(current.Hotels) >= totalAvailable {
 				break
 			}
@@ -378,7 +391,7 @@ googleSearch:
 	case useGoogleRPC && googleRows > 0:
 		addProviderStatus(models.ProviderStatus{
 			ID: "google_hotels", Name: "Google Hotels", Status: models.StatusPartial,
-			Results: googleRows, Reason: "google_filtered_batch", Error: "Google Hotels filtered search returned one batch. Ranking covers retrieved properties only.",
+			Results: googleRows, Reason: "google_filtered_batch", Error: "Google Hotels returned one RPC batch. Ranking covers retrieved properties only.",
 		})
 	case pageCapped || totalAvailable > googleRows:
 		addProviderStatus(models.ProviderStatus{
@@ -780,8 +793,8 @@ googleSearch:
 	}
 
 	// Enrich top hotels with full amenity data from detail pages.
-	if opts.EnrichAmenities && call.refusal() == nil && sources.Allows(opts.Sources, "google_hotels") {
-		hotels = enrichHotelAmenities(ctx, hotels, opts.EnrichLimit)
+	if opts.EnrichAmenities && googleCtx.Err() == nil && call.refusal() == nil && sources.Allows(opts.Sources, "google_hotels") {
+		hotels = enrichHotelAmenities(googleCtx, hotels, opts.EnrichLimit)
 	}
 
 	// Enrich top hotels with real room-level pricing via the unified
@@ -789,8 +802,10 @@ googleSearch:
 	// annotation so the verified room price is scored.
 	if opts.EnrichRooms {
 		hotels = enrichBridgeHotelResults(ctx, hotels, location, opts)
-		if (call.refusal() == nil && sources.Allows(opts.Sources, "google_hotels")) || sources.Allows(opts.Sources, "booking") || sources.Allows(opts.Sources, "agoda") {
+		if sources.Allows(opts.Sources, "booking") || sources.Allows(opts.Sources, "agoda") {
 			hotels = enrichHotelRoomsAt(ctx, hotels, opts, location)
+		} else if googleCtx.Err() == nil && call.refusal() == nil && sources.Allows(opts.Sources, "google_hotels") {
+			hotels = enrichHotelRoomsAt(googleCtx, hotels, opts, location)
 		}
 		// Enrichment appends verified room prices as new sources after the
 		// initial finalize+sort, so re-run both: the verified room price wins

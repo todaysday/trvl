@@ -39,8 +39,21 @@ func (c *searchCapture) addHotelOrdering(body map[string]any, budget int) {
 			continue
 		}
 		id := ids[0]
+		// An ordinary Google discovery may have fallen back to HTML after
+		// a schema change. Report the route that supplied the rows.
+		rpc := c.ordering.googleRPC
+		if id == "google_hotels" {
+			switch argString(status, "reason") {
+			case "google_filtered_batch":
+				rpc = true
+			case "page_limit":
+				rpc = false
+			default:
+				rpc = rpc && value == models.StatusPartial
+			}
+		}
 		bySource[id] = hotelSearchOrdering{
-			HotelOrdering: sources.HotelOrderingFor(id, c.ordering.sort, c.ordering.direction, sources.HotelOrderingContext{Dated: c.ordering.dated, GoogleRPC: c.ordering.googleRPC}),
+			HotelOrdering: sources.HotelOrderingFor(id, c.ordering.sort, c.ordering.direction, sources.HotelOrderingContext{Dated: c.ordering.dated, GoogleRPC: rpc}),
 			Defaulted:     c.ordering.defaulted, ProviderStatus: value,
 		}
 	}

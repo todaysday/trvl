@@ -29,7 +29,8 @@ func TestSearchHotelByName_CancelledLastSearchKeepsBoth(t *testing.T) {
 
 	cands := locationCandidates(query, LocationHotelQuery)
 	last := cands[len(cands)-1]
-	key := hotelSearchKey(englishHotelCity(last.query), HotelSearchOptions{
+	key := hotelRunKey(context.Background(), DefaultClient(), englishHotelCity(last.query), HotelSearchOptions{
+		googleLookup: true, MaxPages: 2,
 		CheckIn: lookupCheckIn, CheckOut: lookupCheckOut, Guests: 2, Currency: "USD", Scope: last.scope,
 	})
 	var registered atomic.Int32

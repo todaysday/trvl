@@ -292,6 +292,9 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 	if err != nil {
 		return nil, nil, err
 	}
+	// Unlike a plain hotel listing, the stay planner uses room evidence
+	// for both the full stay and each independently priced segment.
+	req.Options.EnrichRooms = argBool(normalizedArgs, "enrich_rooms", true)
 	// Discovery may compare a longer lease. Room verification keeps the
 	// originally requested dates and never consumes an extended quote.
 	req.Options.StayTerm = hotels.StayIncludeMonthly
@@ -504,7 +507,7 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 		searchMetadata:             result.SearchMetadata,
 		ProviderStatuses:           result.ProviderStatuses,
 		Completeness:               result.Completeness,
-		Suggestions:                hotelSuggestions(result, req.Options),
+		Suggestions:                staySuggestions(ctx, "search_accommodations", args, result, req.Options),
 		Warnings:                   accommodationSearchWarnings(result, offers, rejected, evidence, len(candidateHotels)),
 		MaxDistanceKm:              result.MaxDistanceKm,
 		FartherOmitted:             result.FartherOmitted,
@@ -533,6 +536,10 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 	// hotel search returns weather, safety, holidays, currency, and country
 	// facts inline, with no extra switch. Silent degrade — never blocks search.
 	resp.Destination = enrichDestination(ctx, req.Location, models.DateRange{CheckIn: req.CheckIn, CheckOut: req.CheckOut})
+	keepResults(ctx, "offers", resp.Offers)
+	keepResults(ctx, "rejected_offers", resp.RejectedOffers)
+	keepResults(ctx, "monthly_alternatives", resp.MonthlyAlternatives)
+	keepResults(ctx, "split_stays", resp.SplitStays)
 	content, structured, err := fitAccommodationReply(resp, summary)
 	return withOfferNote(note, content), structured, err
 }

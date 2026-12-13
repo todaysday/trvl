@@ -108,6 +108,7 @@ func advertisedToolSurface(legacyTools []ToolDef, defs map[string]ToolDef) []Too
 var secretParamKeys = map[string]bool{
 	"webhook":     true,
 	"webhook_url": true,
+	"page_token":  true,
 }
 
 // redactSecretParams returns a copy of params with credential-valued entries

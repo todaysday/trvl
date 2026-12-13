@@ -57,6 +57,7 @@ func SearchHotelsByNameForStay(ctx context.Context, name, location string, opts 
 		opts.Currency = "USD"
 	}
 	opts.MaxPages = 1
+	opts.googleLookup = true
 	query := buildNameQuery(name, location)
 	// One dispatch per provider. A city-scoped adapter should never be
 	// asked to geocode the name, then be called again with the same city.
@@ -232,10 +233,11 @@ func SearchHotelByName(ctx context.Context, query string, checkIn, checkOut, cur
 	}
 
 	opts := HotelSearchOptions{
-		CheckIn:  checkIn,
-		CheckOut: checkOut,
-		Guests:   2,
-		Currency: currency,
+		googleLookup: true,
+		CheckIn:      checkIn,
+		CheckOut:     checkOut,
+		Guests:       2,
+		Currency:     currency,
 	}
 
 	// Build search location candidates: prefer context after comma, then last
@@ -268,7 +270,10 @@ func SearchHotelByName(ctx context.Context, query string, checkIn, checkOut, cur
 			}
 		}
 		opts.Scope = cand.scope
+		opts.MaxPages = 1
 		if cand.scope == SearchScopeProperty {
+			// A targeted miss can use one additional page to find the ID.
+			opts.MaxPages = 2
 			searchedProperty[cand.query] = true
 		}
 		result, call, err := searchHotelsCall(ctx, DefaultClient(), cand.query, opts)

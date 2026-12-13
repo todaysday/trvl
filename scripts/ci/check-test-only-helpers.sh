@@ -32,6 +32,7 @@ cd "$(git rev-parse --show-toplevel)"
 # exact files and tests, nothing else" rather than widening it to a directory.
 HELPERS=(
   "NewTestClient:internal/batchexec/testclient.go"
+  "NewCachedTestClient:internal/batchexec/testclient.go"
   # The transport NewTestClient installs. Guarded for the same reason as the
   # constructor: reaching it directly is the same bypass with one less step.
   "testRedirectTransport:internal/batchexec/testclient.go"

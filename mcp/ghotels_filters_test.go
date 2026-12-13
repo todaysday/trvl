@@ -49,7 +49,7 @@ func TestNativeGoogleAccommodationFilters(t *testing.T) {
 			if !reflect.DeepEqual(got["brands"], []string{"BEST_WESTERN", "FOUR_SEASONS", "HILTON"}) || got["special_offers"] != true || got["min_guest_rating"] != 8.0 {
 				t.Fatalf("filters lost on the native route: %v", got)
 			}
-		} else if got["brands"] != nil || got["special_offers"] != nil || got["brand"] != nil {
+		} else if brands, _ := got["brands"].([]string); len(brands) > 0 || got["special_offers"] == true || got["brand"] != nil {
 			t.Fatalf("local brand substring leaked into initial provider filtering: %v", got)
 		}
 	}

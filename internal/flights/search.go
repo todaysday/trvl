@@ -31,6 +31,20 @@ var flightGroup singleflight.Group
 
 const sharedFlightSearchTimeout = 120 * time.Second
 
+// Limit the whole Google operation, including queueing, retries and backoff.
+// Keep independent providers on the original search context. A native return
+// and both one-way legs draw from the same Google budget.
+const googleFlightTimeout = 20 * time.Second
+
+type googleFlightDeadlineKey struct{}
+
+func googleFlightDeadline(ctx context.Context) time.Time {
+	if deadline, ok := ctx.Value(googleFlightDeadlineKey{}).(time.Time); ok {
+		return deadline
+	}
+	return time.Now().Add(googleFlightTimeout)
+}
+
 // DefaultClient returns a shared batchexec.Client for the flights package.
 // The client is created once and reused across all requests, enabling
 // connection reuse and shared rate limiting.
@@ -227,7 +241,7 @@ func searchFlightsWithClient(ctx context.Context, client *batchexec.Client, orig
 	// and +/-1 day around this date). Best-effort and non-blocking — it never
 	// affects the result we just computed. Disabled inside prefetch-spawned and
 	// round-trip leg calls so it cannot recurse.
-	if err == nil && result != nil && !googleRefusedSearch(result.ProviderStatuses) {
+	if err == nil && result != nil && !googleUnavailable(result.ProviderStatuses) {
 		maybePrefetchFlights(ctx, client, origin, destination, date, opts)
 	}
 
@@ -710,6 +724,11 @@ func googleUpstreamStatusError(status int) error {
 func searchGoogleFlightsWithClient(ctx context.Context, client *batchexec.Client, origin, destination, date string, opts SearchOptions) (*models.FlightSearchResult, error) {
 	if err := sources.Require(ctx, "google_flights"); err != nil {
 		return nil, err
+	}
+	ctx, cancel := context.WithDeadline(ctx, googleFlightDeadline(ctx))
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return &models.FlightSearchResult{Error: err.Error()}, err
 	}
 	filters := buildFilters(origin, destination, date, opts)
 

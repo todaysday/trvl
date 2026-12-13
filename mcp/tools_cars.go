@@ -173,6 +173,7 @@ func handleSearchCars(ctx context.Context, args map[string]any, elicit ElicitFun
 	if result == nil {
 		return nil, nil, fmt.Errorf("no rental car result")
 	}
+	keepResults(ctx, "offers", result.Offers)
 	return fitSearchReply(result.Offers, dropTail[models.CarOffer](nil), func(shown []models.CarOffer, trimmed bool) (string, any) {
 		if !trimmed {
 			return summary, result

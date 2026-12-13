@@ -80,8 +80,8 @@ func TestRestoredDeadlineIsBoundedByTheCap(t *testing.T) {
 		t.Fatalf("a stored future deadline must still refuse, got %v", err)
 	}
 	limit := time.Now().Add(googleRefusalCap + time.Second)
-	if c.refuseUntil.After(limit) {
-		t.Fatalf("restored deadline %s is beyond the %s cap", time.Until(c.refuseUntil).Round(time.Second), googleRefusalCap)
+	if c.refuseUntil[googleShared].After(limit) {
+		t.Fatalf("restored deadline %s is beyond the %s cap", time.Until(c.refuseUntil[googleShared]).Round(time.Second), googleRefusalCap)
 	}
 	if disk := readRefusalDeadline(t, dir); disk.After(limit) {
 		t.Fatalf("stored deadline must be rewritten within the cap, still %s ahead", time.Until(disk).Round(time.Second))
@@ -92,7 +92,7 @@ func TestBeginGoogleHonoursCancellation(t *testing.T) {
 	dir := t.TempDir()
 	c := NewTestClient("http://127.0.0.1:1")
 	c.refusalDir = dir
-	release, refusedUntil, err := c.beginGoogle(context.Background())
+	release, refusedUntil, err := c.beginGoogle(context.Background(), googleFlights)
 	if err != nil || !refusedUntil.IsZero() {
 		t.Fatalf("first admission: refusedUntil=%v err=%v", refusedUntil, err)
 	}
@@ -102,7 +102,7 @@ func TestBeginGoogleHonoursCancellation(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 		defer cancel()
 		start := time.Now()
-		_, _, err := client.beginGoogle(ctx)
+		_, _, err := client.beginGoogle(ctx, googleHotels)
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("%s: waiting admission must end with the context, got %v", name, err)
 		}
@@ -122,7 +122,7 @@ func TestBeginGoogleHonoursCancellation(t *testing.T) {
 	release()
 	for name, client := range map[string]*Client{"same client": c, "other client": other} {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		rel, refusedUntil, err := client.beginGoogle(ctx)
+		rel, refusedUntil, err := client.beginGoogle(ctx, googleHotels)
 		cancel()
 		if err != nil || !refusedUntil.IsZero() {
 			t.Fatalf("%s after release: refusedUntil=%v err=%v", name, refusedUntil, err)

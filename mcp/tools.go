@@ -100,9 +100,11 @@ func registerTools(s *Server) {
 	s.handlers["travel"] = s.sourceScopeHandler(s.handleTravel)
 	s.registerCatalogTools()
 	s.toolDefs["all_tools_list"] = allToolsListTool()
-	s.handlers["all_tools_list"] = s.listTravelIntents
+	s.handlers["all_tools_list"] = s.wrapHandler("all_tools_list", s.listTravelIntents)
 	s.toolDefs["gottem_fetch"] = gottemFetchTool()
 	s.handlers["gottem_fetch"] = s.wrapHandler("gottem_fetch", handleGottemFetch)
+	s.toolDefs["search_page"] = searchPageTool()
+	s.handlers["search_page"] = s.wrapHandler("search_page", s.readSearchPage)
 	s.toolDefs["get_details"] = getDetailsTool()
 	s.handlers["get_details"] = s.wrapHandler("get_details", s.handleGetDetails)
 	s.toolDefs["get_flight_price_insight"] = withSourcesSchema(flightPriceInsightTool())
@@ -231,14 +233,16 @@ func (s *Server) wrapHandler(name string, inner ToolHandler) ToolHandler {
 			defer cancel()
 		}
 
-		// Limit concurrent search tool executions. AI agents can fire 8+
-		// parallel searches simultaneously, overwhelming upstream rate limits
-		// and consuming all available connections. The semaphore ensures at
-		// most maxConcurrentTools searches run at once; excess requests wait
-		// (with timeout) rather than all hitting the network simultaneously.
+		// Restrict the independent pool to known local reads. A read-only
+		// annotation alone also covers tools that contact upstream providers.
+		slots, pool := s.toolSem, "tools"
+		switch name {
+		case "all_tools_list", "providers_list", "list_filters", "list_amenities", "list_providers", "provider_health", "search_page":
+			slots, pool = s.catalogSem, "catalog"
+		}
 		select {
-		case s.toolSem <- struct{}{}:
-			defer func() { <-s.toolSem }()
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
 		case <-ctx.Done():
 			return nil, nil, fmt.Errorf("tool execution queued but timed out waiting for a slot: %w", ctx.Err())
 		}
@@ -249,8 +253,8 @@ func (s *Server) wrapHandler(name string, inner ToolHandler) ToolHandler {
 
 		queuedMs := time.Since(enqueueTime).Milliseconds()
 		span.SetAttributes(attribute.Int64("tool.queued_ms", queuedMs))
-		inflight := len(s.toolSem)
-		slog.Info("mcp_tool_start", "tool", name, "queued_ms", queuedMs, "inflight_count", inflight)
+		inflight := len(slots)
+		slog.Info("mcp_tool_start", "tool", name, "pool", pool, "queued_ms", queuedMs, "inflight_count", inflight)
 		startTime := time.Now()
 
 		// Recover from panics in tool handlers. A nil-pointer dereference or
@@ -261,7 +265,7 @@ func (s *Server) wrapHandler(name string, inner ToolHandler) ToolHandler {
 		var err error
 		var capture *searchCapture
 		if category := searchCategory(name); category != "" {
-			capture = &searchCapture{category: category, server: s}
+			capture = &searchCapture{category: category, server: s, tool: name}
 			ctx = context.WithValue(ctx, captureKey{}, capture)
 		}
 		func() {
@@ -277,7 +281,7 @@ func (s *Server) wrapHandler(name string, inner ToolHandler) ToolHandler {
 		elapsedMs := time.Since(startTime).Milliseconds()
 		span.SetAttributes(attribute.Int64("tool.elapsed_ms", elapsedMs))
 		// inflight_count at done is before semaphore release (defer fires on return).
-		slog.Info("mcp_tool_done", "tool", name, "elapsed_ms", elapsedMs, "inflight_count", len(s.toolSem)-1)
+		slog.Info("mcp_tool_done", "tool", name, "pool", pool, "elapsed_ms", elapsedMs, "inflight_count", len(slots)-1)
 
 		if err != nil {
 			span.RecordError(err)
@@ -285,15 +289,16 @@ func (s *Server) wrapHandler(name string, inner ToolHandler) ToolHandler {
 			return content, structured, err
 		}
 
-		// Post-process: add resource links and record searches based on args.
-		content = s.addResourceLinks(content, args)
-		s.recordSearchFromArgs(args, structured)
-		if capture != nil {
-			content, structured = capture.annotate(content, structured)
+		// Catalog reads never change trip state. Avoid a JSON round-trip
+		// through recordSearchFromArgs on their large responses.
+		if pool != "catalog" {
+			content = s.addResourceLinks(content, args)
+			s.recordSearchFromArgs(args, structured)
+			if capture != nil {
+				content, structured = capture.annotate(content, structured)
+			}
+			s.notifyTripUpdate(args)
 		}
-
-		// Notify subscribers when trip-mutating tools complete.
-		s.notifyTripUpdate(args)
 
 		clonedContent := cloneContentBlocks(content)
 

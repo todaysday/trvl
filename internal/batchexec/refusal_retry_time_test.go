@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestCooldownErrorNamesTheRetryTime (#813): a Google call skipped inside the
@@ -29,7 +30,7 @@ func TestCooldownErrorNamesTheRetryTime(t *testing.T) {
 	if !errors.Is(err, ErrRefused) {
 		t.Fatalf("second call: err = %v, want ErrRefused", err)
 	}
-	want := "retry after " + c.refuseUntil.Format("15:04:05 MST")
+	want := "retry after " + c.refuseUntil[googleShared].UTC().Add(time.Second-1).Truncate(time.Second).Format("15:04:05 MST")
 	if !strings.Contains(err.Error(), want) {
 		t.Fatalf("err = %q, want it to contain %q", err, want)
 	}
@@ -47,7 +48,7 @@ func TestCooldownLeavesOtherHostsAlone(t *testing.T) {
 	defer ts.Close()
 	c := NewTestClient(ts.URL)
 	c.SetNoCache(true)
-	c.armGoogleRefusal(googleRefusalFloor)
+	c.armGoogleRefusal(googleShared, googleRefusalFloor)
 
 	status, _, err := c.Get(context.Background(), "https://example.com/x")
 	if err != nil || status != http.StatusOK {

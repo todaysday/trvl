@@ -16,6 +16,8 @@ const detailIDBytes = 49
 
 type captureKey struct{}
 type searchCapture struct {
+	tool     string
+	lists    []searchList
 	server   *Server
 	category sources.Category
 	hotels   []models.HotelResult
@@ -67,6 +69,11 @@ func withSearchMetadata(tool ToolDef) ToolDef {
 	props["observed_sellers"] = map[string]any{"type": "object", "additionalProperties": schemaStringArray(), "description": "Unique seller names by channel in this search before the response-size limit."}
 	tool.Description += " Open one result with get_details(detail_id). If the ID expires, use that row's source_refs and its detail_params when present; otherwise use the response's detail_params."
 	props["detail_params"] = schemaObject()
+	if tool.Name != "search_hotel_by_name" && tool.Name != "search_hotels_with_details" {
+		props["next_page_token"] = schemaStringDesc("Saved rows omitted from this response. Use travel with intent search_page and params {page_token: next_page_token}. Each page expires after 10 minutes of inactivity or eviction. Prices are not refreshed.")
+		props["page_unavailable"] = schemaBoolDesc("Unable to store all omitted results. Narrow the query to see more.")
+		tool.Description += " Read remaining saved results via travel(intent=search_page, params={page_token: next_page_token}) before requesting new provider pages."
+	}
 	props["detail_metadata_partial"] = schemaBoolDesc("Some optional links or seller names did not fit. Narrow the search for a smaller response.")
 	if cat == sources.Hotels && tool.Name != "search_hotel_by_name" {
 		openBNBOutputSchema(props)
@@ -211,6 +218,12 @@ func (c *searchCapture) annotate(content []ContentBlock, structured any) ([]Cont
 	if params == nil {
 		params = map[string]any{"category": string(c.category)}
 	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	if token, ok := c.storePages(body, params, now); !ok {
+		body["page_unavailable"] = true
+	} else if token != "" {
+		body["next_page_token"] = token
+	}
 	body["detail_params"] = params
 	if c.category == sources.Hotels {
 		attachMonthlyDetailParams(body, params)
@@ -270,7 +283,6 @@ func (c *searchCapture) annotate(content []ContentBlock, structured any) ([]Cont
 		}
 	}
 	// A failed write leaves the self-contained source_refs path usable.
-	now := time.Now().UTC().Format(time.RFC3339)
 	if c.server != nil && len(rows) > 0 {
 		count := min(len(rows), max(0, remaining/detailIDBytes))
 		if count < len(rows) {

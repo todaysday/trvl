@@ -193,7 +193,7 @@ func TestHotelSearchKey_FilterRegressionCoverage(t *testing.T) {
 }
 
 func TestHotelSearchKey_NormalizesEffectiveSearchInputs(t *testing.T) {
-	// This equivalence is specific to providers with a three-page default.
+	// Google Hotels defaults to a single page.
 	base := HotelSearchOptions{
 		Sources:   []string{"google_hotels"},
 		CheckIn:   "2026-06-15",
@@ -211,16 +211,8 @@ func TestHotelSearchKey_NormalizesEffectiveSearchInputs(t *testing.T) {
 		{
 			name: "default max pages and normalized amenities",
 			mut: func(opts HotelSearchOptions) HotelSearchOptions {
-				opts.MaxPages = maxPages
+				opts.MaxPages = 1
 				opts.Amenities = []string{"pool", "wifi"}
-				return opts
-			},
-		},
-		{
-			name: "max pages above limit still uses effective page limit",
-			mut: func(opts HotelSearchOptions) HotelSearchOptions {
-				opts.MaxPages = maxPages + 4
-				opts.Amenities = []string{"Pool", "WiFi"}
 				return opts
 			},
 		},
@@ -244,7 +236,12 @@ func TestHotelSearchKey_NormalizesEffectiveSearchInputs(t *testing.T) {
 	}
 
 	changed := base
-	changed.MaxPages = 1
+	changed.MaxPages = maxPages
+	capped := changed
+	capped.MaxPages = maxPages + 4
+	if hotelSearchKey("Paris", changed) != hotelSearchKey("Paris", capped) {
+		t.Fatal("above-limit pages must use the same key as the cap")
+	}
 	if got := hotelSearchKey("Paris", changed); got == baseKey {
 		t.Fatalf("changing the effective page limit should change the key, but both were %q", got)
 	}

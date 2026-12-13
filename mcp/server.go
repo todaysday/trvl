@@ -55,6 +55,9 @@ const (
 	// rate limits. 4 concurrent searches is a good balance between
 	// throughput and not tripping provider bot detection.
 	maxConcurrentTools = 4
+
+	// Local discovery and diagnostics stay available while searches are busy.
+	maxConcurrentCatalogCalls = 2
 )
 
 // elicitationTimeout bounds how long a tool handler waits for the client's
@@ -129,8 +132,9 @@ type Server struct {
 	listenMu sync.Mutex
 	listens  []*listenSub
 
-	// Concurrency semaphore: limits parallel tool executions.
-	toolSem chan struct{}
+	// Local catalog calls never spend a network tool's slot.
+	toolSem    chan struct{}
+	catalogSem chan struct{}
 
 	// External provider support.
 	providerRegistry *providers.Registry
@@ -155,6 +159,7 @@ func NewServer() *Server {
 		priceCache: newPriceCache(),
 		subs:       make(map[string]bool),
 		toolSem:    make(chan struct{}, maxConcurrentTools),
+		catalogSem: make(chan struct{}, maxConcurrentCatalogCalls),
 	}
 
 	// Initialize watch store (best-effort; nil store is handled gracefully).

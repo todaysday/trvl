@@ -19,6 +19,15 @@ trvl status                 # table: every provider that has been called
 trvl status --format json   # machine-readable, same data
 ```
 
+The `success_rate` field counts complete responses. The `partial_count` field
+records incomplete searches, including page limits and requested result targets.
+These contribute to the result counts but leave the failure history unchanged.
+The `usable_rate` field counts complete responses and partial responses with at
+least one result, divided by total calls. For example, a partial search with
+18 listings and no other calls yields 0% complete and 100% usable. Old journal
+entries classified as errors with `error_class: partial` use the same rules
+without changing the journal. Retired providers stay out of the report.
+
 When running as an HTTP server (`trvl mcp --http`), the same view is served as a read-only, auto-refreshing HTML dashboard at `/dashboard`. On a local (loopback) bind it needs no token — just open <http://127.0.0.1:8080/dashboard> in a browser. A non-loopback bind (`--host 0.0.0.0`) requires the server's bearer token, like every other remote route. AI assistants get the identical data via the `provider_health` MCP tool.
 
 ### Flights

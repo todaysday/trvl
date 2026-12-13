@@ -11,6 +11,7 @@ import (
 
 	"github.com/MikkoParkkola/trvl/internal/consent"
 	"github.com/MikkoParkkola/trvl/internal/providers"
+	"github.com/MikkoParkkola/trvl/internal/sources"
 	"github.com/MikkoParkkola/trvl/internal/travelmcp"
 )
 
@@ -599,14 +600,17 @@ func handleListProviders(_ context.Context, _ map[string]any, _ ElicitFunc, _ Sa
 	}
 	for _, source := range summaries {
 		if entry, ok := latest[source["id"].(string)]; ok {
-			source["health_status"] = healthEntryStatus(entry)
-			source["health_checked_at"] = entry.Timestamp
-			source["health_operation"] = entry.Operation
+			source["health_status"] = entry.LastStatus
+			source["health_checked_at"] = entry.LastSeen
+			source["health_operation"] = entry.LastOperation
 		}
 		lines = append(lines, fmt.Sprintf("- %s (%s) [configuration: %s; last health: %s]", source["name"], source["id"], source["configuration_status"], source["health_status"]))
 	}
 
 	for _, c := range configs {
+		if sources.Retired(c.ID) {
+			continue
+		}
 		domain := extractDomain(c.Endpoint)
 		lastSuccess := ""
 		if !c.LastSuccess.IsZero() {
@@ -620,7 +624,7 @@ func handleListProviders(_ context.Context, _ map[string]any, _ ElicitFunc, _ Sa
 		}
 		healthStatus, checkedAt, operation := "not_checked", "", ""
 		if entry, ok := latest[c.ID]; ok {
-			healthStatus, checkedAt, operation = healthEntryStatus(entry), entry.Timestamp, entry.Operation
+			healthStatus, checkedAt, operation = entry.LastStatus, entry.LastSeen, entry.LastOperation
 		}
 		summaries = append(summaries, map[string]any{
 			"id": c.ID, "name": c.Name, "type": "native", "categories": []string{c.Category},

@@ -182,6 +182,7 @@ func TestSearchHotelsWithClient_MaxPages1SkipsSortDiversity(t *testing.T) {
 
 	opts := defaultOpts()
 	opts.MaxPages = 1
+	opts.Sort = "price" // use the HTML price fixtures
 
 	result, err := SearchHotelsWithClient(context.Background(), client, "Helsinki", opts)
 	if err != nil {

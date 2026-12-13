@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/MikkoParkkola/trvl/internal/batchexec"
@@ -30,7 +31,7 @@ func googleFlightFailure(client *batchexec.Client, id, name string, err error) m
 	}
 	st.FixHintCode = googleCooldownCode
 	st.FixHint = "Retry Google Flights after its cooldown ends"
-	if until := client.GoogleCooldownUntil(); !until.IsZero() {
+	if until := client.GoogleFlightsCooldownUntil(); !until.IsZero() {
 		// Round up so a client following the hint cannot arrive too early.
 		retry := until.UTC().Add(time.Second - 1).Truncate(time.Second)
 		st.FixHint = "Retry Google Flights after " + retry.Format(time.RFC3339)
@@ -44,11 +45,31 @@ func googleRefusedSearch(statuses []models.ProviderStatus) bool {
 	})
 }
 
+// An outage may justify a separate search too. Do not mistake a failed
+// unrelated provider or a successful zero-result search for a Google outage.
+func googleUnavailable(statuses []models.ProviderStatus) bool {
+	return googleRefusedSearch(statuses) || slices.ContainsFunc(statuses, func(st models.ProviderStatus) bool {
+		if st.ID != "google_flights" && !strings.HasSuffix(st.ID, ":google_flights") {
+			return false
+		}
+		switch st.Status {
+		case models.StatusTimeout, models.StatusRateLimited, models.StatusCircuitBroken:
+			return true
+		case models.StatusFailed, models.StatusError:
+			switch st.EffectiveReason() {
+			case models.ReasonTimeout, models.ReasonDNS, models.ReasonNetwork, models.ReasonUnavailable, models.ReasonBlocked, models.ReasonRateLimited:
+				return true
+			}
+		}
+		return false
+	})
+}
+
 // GoogleSearchAlternatives is only a suggestion for a separate search. Never
 // widen the current request, repeat an already selected provider, or invite
 // callers to drop a fare constraint to get a result.
 func GoogleSearchAlternatives(statuses []models.ProviderStatus, opts SearchOptions) []string {
-	if len(opts.Sources) != 1 || opts.Sources[0] != "google_flights" || !googleRefusedSearch(statuses) {
+	if len(opts.Sources) != 1 || opts.Sources[0] != "google_flights" || !googleUnavailable(statuses) {
 		return nil
 	}
 	// Native Kiwi supports returns. PriceWin is composed from two one-ways.

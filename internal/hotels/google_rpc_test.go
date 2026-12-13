@@ -73,6 +73,7 @@ func TestGoogleRPCRequestGoldens(t *testing.T) {
 
 func TestGoogleRPCRouteAndFilters(t *testing.T) {
 	for _, opts := range []HotelSearchOptions{
+		{}, {Sort: "rating"}, {Sort: "price", DefaultSort: true}, {Sort: "recommended"},
 		{Sort: "review_count"}, {Sort: "review_count", SortOrder: "asc"}, {Brands: []string{"Hyatt"}},
 		{SpecialOffers: true}, {PropertyType: "villa"}, {MustHaveWifi: true}, {MealPlan: true}, {Amenities: []string{"ev_charger"}},
 	} {
@@ -84,7 +85,11 @@ func TestGoogleRPCRouteAndFilters(t *testing.T) {
 			t.Errorf("multiroom route used one-room RPC for %+v", opts)
 		}
 	}
-	for _, opts := range []HotelSearchOptions{{}, {Sort: "price"}, {Sort: "rating"}, {Amenities: []string{"washer"}}} {
+	for _, opts := range []HotelSearchOptions{
+		{Sort: "price"}, {Sort: "total_price"}, {Sort: "nightly_price"}, {MaxPages: 2}, {MaxPrice: 120},
+		{Amenities: []string{"washer"}}, {Scope: SearchScopeProperty}, {googleLookup: true},
+		{MaxDistanceKm: 5}, {PropertyType: "hostel"}, {Guests: 13},
+	} {
 		if GoogleRPCSearch(opts) {
 			t.Errorf("wrong route for %+v", opts)
 		}

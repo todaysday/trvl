@@ -311,9 +311,28 @@ There is one provider status and one seller inventory for Google Hotels.
 
 | Request | Google search behavior |
 | --- | --- |
-| Ordinary discovery | Paginated HTML search, up to three pages per sort order. |
+| Compatible single-room discovery without an explicit price sort | One AtySUc RPC batch. A display price without a confirmed unit cannot establish a nightly or full-stay total. |
+| Ordinary discovery with explicit price sorting, price bounds, room enrichment or multiple pages | HTML search. The default is one page. Request additional coverage with `max_pages`. |
 | One room with supported amenities, `brands`, `special_offers: true`, vacation rentals or `sort: "review_count"` | One filtered RPC batch even with a higher `max_pages`. Results carry `partial` with reason `google_filtered_batch`. |
 | Multiple rooms | Ordinary search. Google brand families and special offers require one room. |
+
+The RPC-only filters take precedence over ordinary discovery. One returned
+RPC batch is marked partial. Only an incompatible response shape on an
+ordinary RPC permits one HTML fallback. A refusal stops Google requests.
+Google Hotels discovery and Google Flights searches each use a 20-second
+budget within the caller's deadline. Verification and other providers have
+their own budgets. An RPC code 13 without a quota signal pauses the affected
+product. HTTP 429 and explicit server retry instructions remain shared.
+A Google-only request can suggest a separate compatible search without
+changing the requested sources.
+
+`search_hotels` skips room lookups unless `enrich_rooms` is true.
+`search_accommodations` keeps verification on by default, including
+separately priced stays. A shared client can reuse a parsed Google list
+page in memory for up to ten minutes. Cached quotes retain the original
+observation time and carry `cached_search_price`. Set `max_price_age` in
+seconds or use `force_refresh: true` or `max_price_age: 0` for a new
+observation. This cache does not supply property verification.
 
 The filtered route accepts 1–12 adults and up to eight children. Google
 groups ages into 0–1, 2–12 and 13–17. The route can request ascending price
@@ -895,10 +914,26 @@ existing round-trip composer. Go2Trip supplies a native round-trip alternative;
 its market chooses currency, so the adapter preserves that currency. Every
 returned flight direction must have usable segments and the requested date.
 
+### Reading the rest of a search
+
+When a result includes `next_page_token`, pass it to `travel` as follows.
+
+```json
+{"intent":"search_page","params":{"page_token":"<next_page_token>"}}
+```
+
+Read the list indicated by `result.section` and follow `result.next_page_token`
+until absent. A page contains one section, with its original `captured_at`,
+`from_snapshot: true` and `page_count` for this page. Keep the original
+coverage and price warnings. Reading a saved page never contacts providers.
+Provider cursors request new results separately. A page can expire or be
+evicted. On `status: "expired"` repeat the search. On `page_unavailable: true`
+narrow it. A search saves up to 64 extra pages within the shared disk limit.
+
 ### Temporary storage and expiration
 
 The gateway gives local trvl processes a shared `TRVL_DETAIL_CACHE_DIR`
-on disk, by default `/data/trvl/detail-cache`. Result cards and
+on disk, by default `/data/trvl/detail-cache`. Result cards, saved pages and
 HotelsCombined search offers use separate files with a combined limit
 of 512 entries, each at most 64,000 bytes.
 
@@ -935,6 +970,12 @@ disabled and missing configuration. A late failure preserves already collected
 results. If all selected sources are unavailable, the structured response
 retains `success: false`, provider statuses and blocked completeness. An empty
 array alone does not establish that no transport or accommodation exists.
+
+`provider_health` reports complete successes in `success_rate` and includes
+partial calls with results in `usable_rate`. Check `partial_count` separately.
+Retired `ghotels` history stays on disk and is excluded from active reports.
+Two slots serve local catalog and saved-page reads even when all four
+search slots are in use.
 
 The TravelMCP deployment disables browser-cookie loading and tier-2 CDP with
 `TRVL_NO_BROWSER_COOKIES=1` and `TRVL_NO_TIER2_CDP=1`. Native browser-related
