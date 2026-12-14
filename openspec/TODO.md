@@ -8,3 +8,4 @@
 - Provide multiple page-specific HotelsCombined pagination routes with equivalent navigation scripts if fallback across renderers is needed for pages beyond the first.
 - Complete the full short regression suite for hotels, travelmcp, models and MCP; focused amenity and search regressions passed, but the full run was interrupted while hotel tests were still running.
 - For each later engine release, publish both verified architecture archives before updating the TravelMCP Dockerfile release, source commit and checksums together.
+- After the .11 release workflow succeeds, verify its manifest and both architecture archives before updating and deploying the TravelMCP pin.

@@ -9,14 +9,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: travelmcp-binaries-2.0.0.10
+  group: travelmcp-binaries-2.0.0.11
   cancel-in-progress: false
 
 env:
   SOURCE_COMMIT: ${{ github.sha }}
   RELEASE_REPOSITORY: todaysday/trvl
-  RELEASE_VERSION: 2.0.0-travelmcp.10
-  RELEASE_TAG: trvl-fork-2.0.0.10
+  RELEASE_VERSION: 2.0.0-travelmcp.11
+  RELEASE_TAG: trvl-fork-2.0.0.11
   GOTOOLCHAIN: local
   CGO_ENABLED: "0"
   TRVL_NO_BROWSER_COOKIES: "1"
@@ -233,7 +233,7 @@ jobs:
 
           Ordinary Google Flights MCP searches compare existing fares without additional savings requests. Provider health separates timeouts that kept results from timeouts with no results.
 
-          Set `compact: true` on hotel, accommodation, flight, ground or car searches. Request up to ten cards with `get_details` using `detail_ids` or `items`.
+          Hotel, accommodation, flight, ground and car searches return compact results by default. Request up to ten cards with `get_details` using `detail_ids` or `items`.
 
           Both archives include the trvl license and the MIT notice for the adapted Google Hotels code.
 
