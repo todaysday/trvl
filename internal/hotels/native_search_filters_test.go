@@ -81,7 +81,7 @@ func TestAgodaSortMatchesSourceMatrixAndCacheSeparatesWireOrder(t *testing.T) {
 		{"rating", "desc", "AllGuestsReviewScore", "Desc"}, {"rating", "asc", "Ranking", "Desc"},
 		{"price", "desc", "Price", "Desc"}, {"expensive", "", "Price", "Desc"},
 	} {
-		body, err := buildAgodaSearchBody(2366, HotelSearchOptions{Sort: tc.sort, SortOrder: tc.order})
+		body, err := buildAgodaSearchBody(2366, 1, HotelSearchOptions{Sort: tc.sort, SortOrder: tc.order})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -146,7 +146,7 @@ func TestAgodaAmenityFamiliesMatchPublishedFixture(t *testing.T) {
 		}
 	}
 	opts := HotelSearchOptions{Amenities: []string{"pool", "washer", "kitchen", "pool", "wifi", "unknown"}, FreeCancellation: true, MealPlan: true}
-	body, err := buildAgodaSearchBody(2366, opts)
+	body, err := buildAgodaSearchBody(2366, 1, opts)
 	if err != nil {
 		t.Fatal(err)
 	}

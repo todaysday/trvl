@@ -23,9 +23,11 @@ func parseAgodaSearch(resp *agodaSearchResponse, opts HotelSearchOptions) []mode
 	// multi-night offers are comparable and displayable alongside providers
 	// that return a room total (Google/Booking). nights is floored at 1.
 	nights := agodaNights(opts.CheckIn, opts.CheckOut)
-	// The native template requests at most 45 properties. A full response
+	// The native template requests 45 properties per page. A full response
 	// cannot establish that the entire city has been checked.
-	if len(resp.Data.CitySearch.Properties) >= 45 {
+	if resp.partial != "" {
+		opts.markLimited(resp.partial)
+	} else if len(resp.Data.CitySearch.Properties) >= 45 {
 		opts.markLimited("page_limit")
 	}
 	for _, p := range resp.Data.CitySearch.Properties {

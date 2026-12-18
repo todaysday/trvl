@@ -23,7 +23,7 @@ package hotels
 //     via GET /api/cronos/search/GetUnifiedSuggestResult (autocomplete), taking
 //     the first city-type suggestion (ObjectTypeID == 5). Overridable with the
 //     AGODA_CITY_ID env var (zero-deploy fix / explicit targeting).
-//  2. fetchAgodaSearch(ctx, cityID, opts) -> GraphQL "citySearch" priced JSON
+//  2. fetchAgodaSearch(ctx, cityID, page, opts) -> GraphQL "citySearch" priced JSON
 //     -> []models.HotelResult
 //
 // Field mapping (recon-confirmed citySearch property fields -> HotelResult):
@@ -138,7 +138,8 @@ type agodaSuggestion struct {
 // ---- citySearch GraphQL response types (only the fields we consume) ----
 
 type agodaSearchResponse struct {
-	Data struct {
+	partial string
+	Data    struct {
 		CitySearch struct {
 			Properties []agodaProperty `json:"properties"`
 		} `json:"citySearch"`
@@ -245,7 +246,7 @@ func SearchAgoda(ctx context.Context, location string, opts HotelSearchOptions) 
 			Rooms: max(1, opts.Rooms), ChildrenAges: opts.ChildrenAges, Currency: opts.Currency,
 			Sort: sorting["sortField"].(string), SortOrder: sorting["sortOrder"].(string),
 			Amenities: agodaFilterCodes(opts),
-			MaxPages:  1, // this adapter sends one page
+			MaxPages:  opts.MaxPages, Sources: []string{"agoda"},
 		}
 		resp, err := cachedHotelLookup(ctx, &cache.agoda, hotelSearchKey(location, wire), func() (*agodaSearchResponse, error) {
 			return agodaCityPage(ctx, location, opts)
@@ -268,12 +269,41 @@ func agodaCityPage(ctx context.Context, location string, opts HotelSearchOptions
 		return nil, fmt.Errorf("agoda: resolve city: %w", err)
 	}
 
-	resp, err := fetchAgodaSearch(ctx, cityID, opts)
-	if err != nil {
-		return nil, fmt.Errorf("agoda: search: %w", err)
+	var combined agodaSearchResponse
+	seen := map[int]bool{}
+	for page := 1; page <= min(5, max(1, opts.MaxPages)); page++ {
+		resp, err := fetchAgodaSearch(ctx, cityID, page, opts)
+		if err != nil {
+			if page == 1 {
+				return nil, fmt.Errorf("agoda: search: %w", err)
+			}
+			combined.partial = "page_failed"
+			break
+		}
+		rows := resp.Data.CitySearch.Properties
+		dst := &combined.Data.CitySearch.Properties
+		before := len(*dst)
+		for _, h := range rows {
+			if h.PropertyID != 0 {
+				if seen[h.PropertyID] {
+					continue
+				}
+				seen[h.PropertyID] = true
+			}
+			*dst = append(*dst, h)
+		}
+		if len(rows) == 0 {
+			break
+		}
+		if len(*dst) == before {
+			combined.partial = "repeated_page"
+			break
+		}
+		if len(rows) < 45 {
+			break
+		}
 	}
-
-	return resp, nil
+	return &combined, nil
 }
 
 // resolveAgodaCityID maps a free-text location to Agoda's numeric cityId. The
@@ -337,8 +367,8 @@ func resolveAgodaCityID(ctx context.Context, location string) (int, error) {
 
 // fetchAgodaSearch posts the citySearch GraphQL query for a resolved cityId and
 // returns the parsed response. It retries on transient 502s.
-func fetchAgodaSearch(ctx context.Context, cityID int, opts HotelSearchOptions) (*agodaSearchResponse, error) {
-	body, err := buildAgodaSearchBody(cityID, opts)
+func fetchAgodaSearch(ctx context.Context, cityID, page int, opts HotelSearchOptions) (*agodaSearchResponse, error) {
+	body, err := buildAgodaSearchBody(cityID, page, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -422,7 +452,7 @@ func fetchAgodaSearch(ctx context.Context, cityID int, opts HotelSearchOptions) 
 // buildAgodaSearchBody patches the embedded citySearch template with the live
 // search parameters and returns the JSON body to POST. Static fields in the
 // template are preserved as captured.
-func buildAgodaSearchBody(cityID int, opts HotelSearchOptions) ([]byte, error) {
+func buildAgodaSearchBody(cityID, page int, opts HotelSearchOptions) ([]byte, error) {
 	var doc map[string]any
 	if err := json.Unmarshal(agodaQueryTemplate, &doc); err != nil {
 		return nil, fmt.Errorf("parse query template: %w", err)
@@ -465,6 +495,7 @@ func buildAgodaSearchBody(cityID int, opts HotelSearchOptions) ([]byte, error) {
 	if csr, ok := vars["CitySearchRequest"].(map[string]any); ok {
 		csr["cityId"] = cityID
 		if sr, ok := csr["searchRequest"].(map[string]any); ok {
+			sr["page"].(map[string]any)["pageNumber"] = page
 			sr["filterRequest"] = agodaSearchFilterRequest(opts)
 			if sc, ok := sr["searchCriteria"].(map[string]any); ok {
 				sc["sorting"] = agodaSearchSorting(opts)

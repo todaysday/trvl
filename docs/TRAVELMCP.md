@@ -1199,8 +1199,11 @@ when the rendered page does not contain them; this does not mean rooms are sold
 out. Search defaults to three pages and accepts up to five. The gateway derives
 TRVL_HOTEL_RENDER_ROUTES and its navigation-capable subset TRVL_HOTEL_PAGINATION_ROUTES
 from the same Gottem route_order. Page N uses the renderer config with a .pageN
-suffix. A renderer returning the wrong active page is skipped. Trivago only
-returns one batch and reports pagination_unsupported for multi-page requests.
+suffix. A renderer returning the wrong active page is skipped. Agoda requests up
+to five native pages. Trivago uses one initial query and up to four additional
+ascending price bands. Its MCP has no sort or page selector. Trivago-only
+price searches always rank fetched results from lowest to highest. Mixed
+searches retain their requested order. Both sources default to one query.
 Provider-specific booking-site, style, deal and property-type filters only apply
 to HotelsCombined. The booking-site inclusion and exclusion filters cannot be
 combined.

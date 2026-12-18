@@ -241,6 +241,16 @@ func buildHotelSearchRequest(args map[string]any) (hotelSearchRequest, error) {
 		opts.Sort, opts.DefaultSort = hotels.DefaultDatedSort, true
 	}
 
+	if len(selected) == 1 && selected[0] == "trivago" {
+		switch opts.Sort {
+		case "expensive", "price", "total_price", "nightly_price":
+			if opts.Sort == "expensive" {
+				opts.Sort = "price"
+			}
+			opts.SortOrder = "asc"
+		}
+	}
+
 	// Apply user preferences when MCP caller hasn't set these explicitly.
 	if prefs != nil {
 		if opts.Stars == 0 && prefs.MinHotelStars > 0 {

@@ -1,6 +1,6 @@
 # Follow-up
 
-- Verify five distinct HotelsCombined pages on CapRover through the deployed .13 engine using the configured free routes. Check partial coverage when no renderer selects the requested page.
+- Verify the .14 release on CapRover with five native Agoda pages, Trivago price-band coverage and ascending Trivago-only prices. Confirm that mixed searches retain the requested order.
 - Before deploying unified source control, back up persistent trvl data and run the reviewed one-time source-state migration while the service is stopped; verify the migrated switches before restarting.
 - Add detail-operation health for the fork's sources; current metrics cover searches and explicit diagnostic searches.
 - Add a catalog of actually supported filters and sorting for each source, including Airbnb and HotelsCombined.

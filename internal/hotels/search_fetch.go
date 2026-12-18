@@ -89,6 +89,8 @@ func hotelSearchKey(location string, opts HotelSearchOptions) string {
 			sources.Allows(opts.Sources, "landing") || sources.Allows(opts.Sources, "spotahome"))
 	if !bridge && onePageDefault && opts.MaxPages <= 0 {
 		opts.MaxPages = 0
+	} else if !bridge && (sources.Allows(opts.Sources, "agoda") || sources.Allows(opts.Sources, "trivago")) {
+		opts.MaxPages = min(5, max(1, opts.MaxPages))
 	} else if !bridge {
 		opts.MaxPages = hotelPageLimit(opts.MaxPages)
 	}

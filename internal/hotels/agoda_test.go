@@ -287,7 +287,7 @@ func TestAgodaNights(t *testing.T) {
 // TestBuildAgodaSearchBody asserts the embedded template is patched with the
 // live cityId, dates, occupancy and currency.
 func TestBuildAgodaSearchBody(t *testing.T) {
-	body, err := buildAgodaSearchBody(9999, HotelSearchOptions{
+	body, err := buildAgodaSearchBody(9999, 1, HotelSearchOptions{
 		CheckIn:      "2026-09-01",
 		CheckOut:     "2026-09-04",
 		Guests:       3,
@@ -414,4 +414,45 @@ func TestSearchAgodaLive(t *testing.T) {
 	}
 	t.Logf("live Agoda returned %d hotels; first: %s @ %.2f %s",
 		len(hotels), hotels[0].Name, hotels[0].Price, hotels[0].Currency)
+}
+
+func TestAgodaFivePages(t *testing.T) {
+	var pages []int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var doc map[string]any
+		json.NewDecoder(r.Body).Decode(&doc)
+		p := int(doc["variables"].(map[string]any)["CitySearchRequest"].(map[string]any)["searchRequest"].(map[string]any)["page"].(map[string]any)["pageNumber"].(float64))
+		pages = append(pages, p)
+		if len(pages) == 7 {
+			http.Error(w, "page unavailable", http.StatusNotFound)
+			return
+		}
+		var out agodaSearchResponse
+		for i := 0; i < 45; i++ {
+			var h agodaProperty
+			h.PropertyID = (p-1)*44 + i + 1
+			h.Content.InformationSummary.DisplayName = strconv.Itoa(h.PropertyID)
+			out.Data.CitySearch.Properties = append(out.Data.CitySearch.Properties, h)
+		}
+		json.NewEncoder(w).Encode(out)
+	}))
+	defer srv.Close()
+	old := agodaBaseURL
+	agodaBaseURL = srv.URL
+	defer func() { agodaBaseURL = old }()
+	t.Setenv("AGODA_CITY_ID", "9395")
+	opts := HotelSearchOptions{MaxPages: 5, Sources: []string{"agoda"}}
+	resp, e := agodaCityPage(t.Context(), "Bangkok", opts)
+	if e != nil || len(resp.Data.CitySearch.Properties) != 221 || len(pages) != 5 {
+		t.Fatalf("pages=%v error=%v", pages, e)
+	}
+	resp, e = agodaCityPage(t.Context(), "Bangkok", opts)
+	if e != nil || resp.partial != "page_failed" || len(resp.Data.CitySearch.Properties) != 45 {
+		t.Fatalf("lost first page after error: %v", e)
+	}
+	key := hotelSearchKey("Bangkok", opts)
+	opts.MaxPages = 3
+	if key == hotelSearchKey("Bangkok", opts) {
+		t.Fatal("page depths share cache")
+	}
 }

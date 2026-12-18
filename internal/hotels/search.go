@@ -437,7 +437,12 @@ googleSearch:
 	// recorded so the breaker trips after repeated failures and recovers on a
 	// successful probe. Zero results without an error counts as success.
 	addAux := func(id, name, source string, search func(context.Context, string, HotelSearchOptions) ([]models.HotelResult, error)) {
+		var timeout time.Duration
+		if (id == "agoda" || id == "trivago") && opts.MaxPages > 1 {
+			timeout = time.Duration(min(opts.MaxPages, 5)) * hotelAuxProviderTimeout
+		}
 		auxTasks = append(auxTasks, hotelAuxTask{
+			timeout:   timeout,
 			id:        id,
 			name:      name,
 			breakerID: id,
@@ -458,7 +463,7 @@ googleSearch:
 				providerOpts := monthlyProviderOptions(id, auxOpts)
 				providerOpts.pageCoverage = &hotelPageCoverage{}
 				res, err := search(providerCtx, query, providerOpts)
-				if ctxErr := providerCtx.Err(); ctxErr != nil {
+				if ctxErr := providerCtx.Err(); ctxErr != nil && (timeout == 0 || len(res) == 0) {
 					slog.Warn(id+" search failed", "error", logredact.Err(ctxErr))
 					return hotelAuxOutcome{
 						statuses:      []models.ProviderStatus{hotelProviderStatusFromError(id, name, ctxErr)},

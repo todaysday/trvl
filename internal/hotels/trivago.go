@@ -517,14 +517,44 @@ func SearchTrivago(ctx context.Context, location string, opts HotelSearchOptions
 	for key, value := range trivagoSearchFilters(opts) {
 		accomArgs[key] = value
 	}
-	accomRaw, err := trivagoMCPCall(ctx, sessionID, toolName, accomArgs)
-	if err != nil {
-		return nil, fmt.Errorf("trivago accommodation search: %w", err)
+	fetch := func() ([]models.HotelResult, error) {
+		raw, err := trivagoMCPCall(ctx, sessionID, toolName, accomArgs)
+		if err != nil {
+			return nil, fmt.Errorf("trivago accommodation search: %w", err)
+		}
+		return parseTrivagoAccommodations(raw, currency)
 	}
-
-	hotels, err := parseTrivagoAccommodations(accomRaw, currency)
+	hotels, err := fetch()
 	if err != nil {
-		return nil, fmt.Errorf("trivago accommodation parse: %w", err)
+		return nil, err
+	}
+	if opts.MaxPages > 1 && len(hotels) > 0 {
+		opts.markLimited("price_bands")
+		seen := map[string]bool{}
+		key := func(h models.HotelResult) string {
+			if len(h.SourceRefs) > 0 && h.SourceRefs[0].ID != "" {
+				return h.SourceRefs[0].ID
+			}
+			return h.Name + "|" + h.Address
+		}
+		for _, h := range hotels {
+			seen[key(h)] = true
+		}
+		for _, band := range trivagoBands(hotels, opts) {
+			accomArgs["price_range"] = band
+			rows, err := fetch()
+			if err != nil {
+				opts.markLimited("price_band_failed")
+				break
+			}
+			for _, h := range rows {
+				k := key(h)
+				if !seen[k] {
+					seen[k] = true
+					hotels = append(hotels, h)
+				}
+			}
+		}
 	}
 
 	for i := range hotels {
@@ -537,9 +567,6 @@ func SearchTrivago(ctx context.Context, location string, opts HotelSearchOptions
 			src.Adults, src.Rooms = &adults, &rooms
 			src.ChildrenAges = append([]int(nil), opts.ChildrenAges...)
 		}
-	}
-	if opts.MaxPages > 1 {
-		opts.markLimited("pagination_unsupported")
 	}
 	slog.Debug("trivago results", "count", len(hotels))
 	return hotels, nil

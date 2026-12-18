@@ -236,7 +236,7 @@ func TestHotelSearchKey_NormalizesEffectiveSearchInputs(t *testing.T) {
 	}
 
 	changed := base
-	changed.MaxPages = maxPages
+	changed.MaxPages = 5
 	capped := changed
 	capped.MaxPages = maxPages + 4
 	if hotelSearchKey("Paris", changed) != hotelSearchKey("Paris", capped) {
