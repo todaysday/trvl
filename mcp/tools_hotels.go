@@ -241,7 +241,7 @@ func buildHotelSearchRequest(args map[string]any) (hotelSearchRequest, error) {
 		opts.Sort, opts.DefaultSort = hotels.DefaultDatedSort, true
 	}
 
-	if len(selected) == 1 && selected[0] == "trivago" {
+	if sources.Allows(selected, "trivago") {
 		switch opts.Sort {
 		case "expensive", "price", "total_price", "nightly_price":
 			if opts.Sort == "expensive" {

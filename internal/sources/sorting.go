@@ -153,7 +153,7 @@ func HotelSortCapabilities(source string) HotelSortingCapabilities {
 		add("distance", "asc", "distance_a", "")
 		cap.Limitations = []string{"no_native_ascending_rating", "no_native_ascending_stars", "no_native_descending_distance"}
 	case "trivago":
-		cap.Limitations = []string{"public_search_schema_has_no_sort_argument", "trivago_only_price_always_ascending", "additional_searches_use_ascending_price_bands"}
+		cap.Limitations = []string{"public_search_schema_has_no_sort_argument", "price_always_ascending_with_trivago", "additional_searches_use_ascending_price_bands"}
 	case "openbnb":
 		cap.Limitations = []string{"bridge_sorts_cards_after_source_pagination"}
 	case "blueground":
