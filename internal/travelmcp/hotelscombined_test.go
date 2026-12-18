@@ -2,6 +2,7 @@ package travelmcp
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -334,8 +335,9 @@ func TestCombinedRenderUsesGottemDefaultOrder(t *testing.T) {
 }
 
 func TestCombinedPaginationRejectsEmptyRoutes(t *testing.T) {
-	t.Setenv("TRVL_HOTEL_RENDER_PAGE2_ROUTES", " , ")
-	if _, err := combinedFetchPage(context.Background(), "https://www.hotelscombined.com/", 2); err == nil {
+	t.Setenv("TRVL_HOTEL_RENDER_CONFIG", "/routes.toml")
+	t.Setenv("TRVL_HOTEL_PAGINATION_ROUTES", " , ")
+	if result := combinedFetchPage(context.Background(), "https://www.hotelscombined.com/", 2, HotelRequest{}); result.err == nil {
 		t.Fatal("empty pagination routes must not fall back to the first page")
 	}
 }
@@ -352,5 +354,38 @@ func TestCombinedNightlyBudgetForWholeParty(t *testing.T) {
 	req.MinPrice, req.MaxPrice = 0, 100
 	if got := combinedFilterRows(rows, req); len(got) != 0 {
 		t.Fatalf("per-room budget leaked %+v", got)
+	}
+}
+
+func TestCombinedPageLimit(t *testing.T) {
+	for requested, want := range map[int]int{0: 3, 1: 1, 4: 4, 5: 5, 6: 5} {
+		if got := combinedPageLimit(requested); got != want {
+			t.Errorf("limit(%d) = %d, want %d", requested, got, want)
+		}
+	}
+}
+
+func TestCombinedPageFallback(t *testing.T) {
+	for page := 1; page <= 5; page++ {
+		var tried []string
+		routes := []string{"failed", "wrong", "selected", "unused"}
+		result := combinedSelectPage(context.Background(), page, routes, func(route string) combinedPage {
+			tried = append(tried, route)
+			if route == "failed" {
+				return combinedPage{err: os.ErrDeadlineExceeded}
+			}
+			selected := page
+			if route == "wrong" {
+				selected = 1
+			}
+			return combinedPage{body: fmt.Sprintf(`<button aria-label="Page %d" aria-pressed="true"></button>`, selected)}
+		})
+		want := 3
+		if page == 1 {
+			want = 2
+		}
+		if result.err != nil || !reflect.DeepEqual(tried, routes[:want]) || !combinedHasPage(result.body, page, true) {
+			t.Fatalf("page %d tried %v: %v", page, tried, result.err)
+		}
 	}
 }

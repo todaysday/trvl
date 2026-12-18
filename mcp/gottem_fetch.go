@@ -67,14 +67,7 @@ func gottemConfig(host string) scraper.Config {
 	// Same provider environment as TravelMCP. No caller-selected routes,
 	// quotas, executable, environment names or additional arguments.
 	cfg := scraper.Config{AllowedHosts: []string{host}, RoutesConfig: os.Getenv("TRVL_HOTEL_RENDER_CONFIG"), Timeout: 145 * time.Second}
-	for _, name := range []string{
-		"DECODO_API_KEY", "ZENROWS_API_KEY", "SCRAPERAPI_KEY", "SCRAPINGANT_API_KEY", "SCRAPEDO_API_KEY", "SCRAPEOPS_API_KEY",
-		"BRIGHTDATA_TOKEN", "CONTEXT_DEV_API_KEY", "SCRAPFLY_API_KEY", "HASDATA_API_KEY", "SCRAPINGDOG_API_KEY",
-		"SCRAPENINJA_APIROAD_KEY", "WEBSCRAPINGAI_API_KEY", "ZENSCRAPE_API_KEY", "SCRAPESTACK_API_KEY", "FIRECRAWL_API_KEY",
-		"BROWSERLESS_TOKEN", "MICROLINK_API_KEY", "PHANTOMJSCLOUD_API_KEY", "CRAWL4AI_API_KEY", "TAVILY_API_KEY", "TINYFISH_API_KEY", "EXA_API_KEY",
-	} {
-		cfg.EnvFrom = append(cfg.EnvFrom, name, name+"_FILE")
-	}
+	cfg.EnvFrom = scraper.ProviderEnvironment()
 	return cfg
 }
 

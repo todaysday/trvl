@@ -1196,8 +1196,11 @@ which must be configured by the operator with verified account quotas. A
 provider returning an unrendered search page or an unauthorized redirect produces
 an error, not fabricated prices. Property details mark offers as `not_observed`
 when the rendered page does not contain them; this does not mean rooms are sold
-out. Search supports up to three pages and reports when more pages are
-available.
+out. Search defaults to three pages and accepts up to five. The gateway derives
+TRVL_HOTEL_RENDER_ROUTES and its navigation-capable subset TRVL_HOTEL_PAGINATION_ROUTES
+from the same Gottem route_order. Page N uses the renderer config with a .pageN
+suffix. A renderer returning the wrong active page is skipped. Trivago only
+returns one batch and reports pagination_unsupported for multi-page requests.
 Provider-specific booking-site, style, deal and property-type filters only apply
 to HotelsCombined. The booking-site inclusion and exclusion filters cannot be
 combined.

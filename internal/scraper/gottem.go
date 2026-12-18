@@ -558,3 +558,17 @@ func (b *boundedOutput) Write(data []byte) (int, error) {
 	}
 	return b.buffer.Write(data)
 }
+
+// ProviderEnvironment lists the provider credentials shared by free-only fetches.
+func ProviderEnvironment() []string {
+	var names []string
+	for _, name := range []string{
+		"DECODO_API_KEY", "ZENROWS_API_KEY", "SCRAPERAPI_KEY", "SCRAPINGANT_API_KEY", "SCRAPEDO_API_KEY", "SCRAPEOPS_API_KEY",
+		"BRIGHTDATA_TOKEN", "CONTEXT_DEV_API_KEY", "SCRAPFLY_API_KEY", "HASDATA_API_KEY", "SCRAPINGDOG_API_KEY",
+		"SCRAPENINJA_APIROAD_KEY", "WEBSCRAPINGAI_API_KEY", "ZENSCRAPE_API_KEY", "SCRAPESTACK_API_KEY", "FIRECRAWL_API_KEY",
+		"BROWSERLESS_TOKEN", "MICROLINK_API_KEY", "PHANTOMJSCLOUD_API_KEY", "CRAWL4AI_API_KEY", "TAVILY_API_KEY", "TINYFISH_API_KEY", "EXA_API_KEY",
+	} {
+		names = append(names, name, name+"_FILE")
+	}
+	return names
+}

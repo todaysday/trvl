@@ -271,6 +271,13 @@ func combinedSearchURL(ctx context.Context, req HotelRequest) (string, error) {
 	return "https://www.hotelscombined.com/hotels/" + strings.ReplaceAll(url.PathEscape(slug+"-c"+matches[0].ID), "%2C", ",") + "/" + req.CheckIn + "/" + req.CheckOut + "/" + strconv.Itoa(req.Adults) + "adults", nil
 }
 
+func combinedPageLimit(requested int) int {
+	if requested <= 0 {
+		return 3
+	}
+	return min(requested, 5)
+}
+
 func searchHotelsCombined(ctx context.Context, req HotelRequest) ([]models.HotelResult, error) {
 	target, err := combinedSearchURL(ctx, req)
 	if err != nil {
@@ -280,26 +287,15 @@ func searchHotelsCombined(ctx context.Context, req HotelRequest) ([]models.Hotel
 	if err != nil {
 		return nil, err
 	}
-	body, err := combinedFetchRendered(ctx, target, "primary-price")
-	if err != nil {
-		return nil, err
+	reqPage := req
+	reqPage.Limit = 0
+	first := combinedFetchPage(ctx, target, 1, reqPage)
+	if first.err != nil {
+		return nil, first.err
 	}
-	pageReq := req
-	pageReq.Limit = 0
-	rows, err := combinedParseHTML(strings.NewReader(body), target, pageReq)
-	if err != nil {
-		return nil, err
-	}
-	pages := req.MaxPages
-	if pages <= 0 || pages > 3 {
-		pages = 3
-	}
-	type pageResult struct {
-		rows []models.HotelResult
-		err  error
-		body string
-	}
-	results := make([]pageResult, pages)
+	rows, body := first.rows, first.body
+	pages := combinedPageLimit(req.MaxPages)
+	results := make([]combinedPage, pages)
 	var wg sync.WaitGroup
 	for page := 2; page <= pages; page++ {
 		if !combinedHasPage(body, page, false) {
@@ -308,15 +304,7 @@ func searchHotelsCombined(ctx context.Context, req HotelRequest) ([]models.Hotel
 		wg.Add(1)
 		go func(page int) {
 			defer wg.Done()
-			content, err := combinedFetchPage(ctx, target, page)
-			if err == nil && !combinedHasPage(content, page, true) {
-				err = fmt.Errorf("HotelsCombined page %d was not selected", page)
-			}
-			if err == nil {
-				results[page-1].rows, err = combinedParseHTML(strings.NewReader(content), target, pageReq)
-				results[page-1].body = content
-			}
-			results[page-1].err = err
+			results[page-1] = combinedFetchPage(ctx, target, page, reqPage)
 		}(page)
 	}
 	wg.Wait()
@@ -561,19 +549,60 @@ func combinedFilters(req HotelRequest) (string, error) {
 }
 
 func combinedFetchRendered(ctx context.Context, target, marker string) (string, error) {
-	return combinedFetchWithRoutes(ctx, target, marker, "")
+	return combinedFetchWithRoutes(ctx, target, marker, os.Getenv("TRVL_HOTEL_RENDER_CONFIG"), "")
 }
 
-func combinedFetchPage(ctx context.Context, target string, page int) (string, error) {
-	routes := os.Getenv("TRVL_HOTEL_RENDER_PAGE" + strconv.Itoa(page) + "_ROUTES")
-	if len(combinedRenderConfig("", routes).Routes) == 0 {
-		return "", errors.New("HotelsCombined pagination routes are not configured")
+type combinedPage struct {
+	body string
+	rows []models.HotelResult
+	err  error
+}
+
+func combinedFetchPage(ctx context.Context, target string, page int, req HotelRequest) combinedPage {
+	config := os.Getenv("TRVL_HOTEL_RENDER_CONFIG")
+	routeNames := os.Getenv("TRVL_HOTEL_RENDER_ROUTES")
+	if page > 1 {
+		routeNames = os.Getenv("TRVL_HOTEL_PAGINATION_ROUTES")
+		if config != "" {
+			config += ".page" + strconv.Itoa(page)
+		}
 	}
-	return combinedFetchWithRoutes(ctx, target, "primary-price", routes)
+	routes := combinedRenderConfig("", routeNames).Routes
+	if len(routes) == 0 {
+		if page > 1 {
+			return combinedPage{err: errors.New("HotelsCombined pagination routes are not configured")}
+		}
+		routes = []string{""}
+	}
+	return combinedSelectPage(ctx, page, routes, func(route string) combinedPage {
+		body, err := combinedFetchWithRoutes(ctx, target, "primary-price", config, route)
+		if err != nil {
+			return combinedPage{err: err}
+		}
+		rows, err := combinedParseHTML(strings.NewReader(body), target, req)
+		return combinedPage{body, rows, err}
+	})
 }
 
-func combinedFetchWithRoutes(ctx context.Context, target, marker, routeNames string) (string, error) {
-	routeConfig := os.Getenv("TRVL_HOTEL_RENDER_CONFIG")
+func combinedSelectPage(ctx context.Context, page int, routes []string, fetch func(string) combinedPage) combinedPage {
+	var failures []error
+	for _, route := range routes {
+		if err := ctx.Err(); err != nil {
+			return combinedPage{err: err}
+		}
+		result := fetch(route)
+		if result.err == nil {
+			if page == 1 || combinedHasPage(result.body, page, true) {
+				return result
+			}
+			result.err = fmt.Errorf("page %d was not selected", page)
+		}
+		failures = append(failures, fmt.Errorf("%s: %w", route, result.err))
+	}
+	return combinedPage{err: errors.Join(failures...)}
+}
+
+func combinedFetchWithRoutes(ctx context.Context, target, marker, routeConfig, routeNames string) (string, error) {
 	if routeConfig == "" {
 		return "", errors.New("HotelsCombined rendered-page routes are not configured")
 	}
@@ -599,7 +628,7 @@ func combinedRenderConfig(routeConfig, routeNames string) scraper.Config {
 			routes = append(routes, route)
 		}
 	}
-	return scraper.Config{RoutesConfig: routeConfig, Routes: routes, AllowedHosts: []string{"www.hotelscombined.com"}, EnvFrom: []string{"SCRAPEDO_API_KEY", "SCRAPERAPI_KEY", "SCRAPINGANT_API_KEY", "SCRAPEOPS_API_KEY", "ZENROWS_API_KEY", "DECODO_API_KEY", "BRIGHTDATA_TOKEN", "CONTEXT_DEV_API_KEY"}, MaxAttempts: len(routes), Timeout: 145 * time.Second}
+	return scraper.Config{RoutesConfig: routeConfig, Routes: routes, AllowedHosts: []string{"www.hotelscombined.com"}, EnvFrom: scraper.ProviderEnvironment(), MaxAttempts: len(routes), Timeout: 145 * time.Second}
 }
 
 // combinedParseHTML reads rendered search results, irrespective of the renderer.

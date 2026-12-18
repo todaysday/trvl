@@ -538,6 +538,9 @@ func SearchTrivago(ctx context.Context, location string, opts HotelSearchOptions
 			src.ChildrenAges = append([]int(nil), opts.ChildrenAges...)
 		}
 	}
+	if opts.MaxPages > 1 {
+		opts.markLimited("pagination_unsupported")
+	}
 	slog.Debug("trivago results", "count", len(hotels))
 	return hotels, nil
 }

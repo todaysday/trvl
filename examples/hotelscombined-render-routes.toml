@@ -112,62 +112,6 @@ kind = "raw_text"
 datacenter_proxy = true
 js = true
 
-# Page interaction is a renderer route; the HTML parser stays provider independent.
-[[route]]
-id = "scrapingant.js.page2"
-adapter = "direct_http"
-endpoint = "https://api.scrapingant.com/v2/general?url={{url}}&browser=true&proxy_type=datacenter&js_snippet=YXdhaXQgbmV3IFByb21pc2Uocj0%2Bc2V0VGltZW91dChyLDIwMDAwKSk7IGxldCBidG49ZG9jdW1lbnQucXVlcnlTZWxlY3RvcignYnV0dG9uW2FyaWEtbGFiZWw9IlBhZ2UgMiJdJyk7IGlmKGJ0bil7YnRuLmNsaWNrKCk7IGF3YWl0IG5ldyBQcm9taXNlKHI9PnNldFRpbWVvdXQociwxMDAwMCkpO30%3D"
-method = "GET"
-tier = 5
-cost = 50
-timeout_ms = 65000
-concurrency = 1
-
-[route.auth]
-kind = "api_key"
-header = "x-api-key"
-env = "SCRAPINGANT_API_KEY"
-
-[route.parse]
-kind = "raw_text"
-
-[route.cost_extract]
-kind = "header"
-name = "Ant-credits-cost"
-unit = "credits"
-
-[route.caps]
-datacenter_proxy = true
-js = true
-
-# Page interaction is a renderer route; the HTML parser stays provider independent.
-[[route]]
-id = "scrapingant.js.page3"
-adapter = "direct_http"
-endpoint = "https://api.scrapingant.com/v2/general?url={{url}}&browser=true&proxy_type=datacenter&js_snippet=YXdhaXQgbmV3IFByb21pc2Uocj0%2Bc2V0VGltZW91dChyLDIwMDAwKSk7IGxldCBidG49ZG9jdW1lbnQucXVlcnlTZWxlY3RvcignYnV0dG9uW2FyaWEtbGFiZWw9IlBhZ2UgMyJdJyk7IGlmKGJ0bil7YnRuLmNsaWNrKCk7IGF3YWl0IG5ldyBQcm9taXNlKHI9PnNldFRpbWVvdXQociwxMDAwMCkpO30%3D"
-method = "GET"
-tier = 5
-cost = 50
-timeout_ms = 65000
-concurrency = 1
-
-[route.auth]
-kind = "api_key"
-header = "x-api-key"
-env = "SCRAPINGANT_API_KEY"
-
-[route.parse]
-kind = "raw_text"
-
-[route.cost_extract]
-kind = "header"
-name = "Ant-credits-cost"
-unit = "credits"
-
-[route.caps]
-datacenter_proxy = true
-js = true
-
 # Wait for rates and expand the property's complete amenity list.
 [[route]]
 id = "scrapingant.js.details"

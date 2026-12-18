@@ -178,7 +178,10 @@ func TestSearchTrivagoNoSuggestionsCall(t *testing.T) {
 	trivagoHTTPClient = &http.Client{Transport: &rewriteTransport{target: srv.URL}}
 	defer func() { trivagoHTTPClient = origClient }()
 
+	coverage := &hotelPageCoverage{}
 	hotels, err := SearchTrivago(context.Background(), "San Francisco", HotelSearchOptions{
+		MaxPages:     5,
+		pageCoverage: coverage,
 		CheckIn:      "2026-09-05",
 		CheckOut:     "2026-09-09",
 		Guests:       4,
@@ -188,6 +191,9 @@ func TestSearchTrivagoNoSuggestionsCall(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("SearchTrivago: %v", err)
+	}
+	if coverage.reason != "pagination_unsupported" {
+		t.Fatalf("coverage: %+v", coverage)
 	}
 	if len(hotels) != 2 {
 		t.Fatalf("expected 2 hotels, got %d", len(hotels))
