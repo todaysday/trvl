@@ -9,14 +9,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: travelmcp-binaries-2.0.0.12
+  group: travelmcp-binaries-2.0.0.13
   cancel-in-progress: false
 
 env:
   SOURCE_COMMIT: ${{ github.sha }}
   RELEASE_REPOSITORY: todaysday/trvl
-  RELEASE_VERSION: 2.0.0-travelmcp.12
-  RELEASE_TAG: trvl-fork-2.0.0.12
+  RELEASE_VERSION: 2.0.0-travelmcp.13
+  RELEASE_TAG: trvl-fork-2.0.0.13
   GOTOOLCHAIN: local
   CGO_ENABLED: "0"
   TRVL_NO_BROWSER_COOKIES: "1"
@@ -229,7 +229,7 @@ jobs:
 
           Built from `${{ github.sha }}` for Linux amd64 and arm64. Both CLI and MCP report `${{ env.RELEASE_VERSION }}`.
 
-          HotelsCombined supports up to five pages with ordered renderer fallback. Trivago reports partial coverage for multi-page requests.
+          HotelsCombined supports up to five sequential pages with ordered renderer fallback and one account lease at a time. Trivago reports partial coverage for multi-page requests.
 
           Google Hotels HTML requests carry the stay, party and currency. Mismatched or undated prices remain unverified. OpenBNB keeps dated totals separate from estimates and uncertain charges.
 

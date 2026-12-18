@@ -389,3 +389,22 @@ func TestCombinedPageFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestCombinedPagesFollowEachSelectedPage(t *testing.T) {
+	for _, fail := range []int{0, 3} {
+		var tried []int
+		rows, err := combinedCollectPages(HotelRequest{MaxPages: 5}, func(page int) combinedPage {
+			tried = append(tried, page)
+			if page == fail {
+				return combinedPage{err: os.ErrDeadlineExceeded}
+			}
+			return combinedPage{body: fmt.Sprintf(`<button aria-label="Page %d"></button>`, page+1), rows: []models.HotelResult{{Name: fmt.Sprint(page)}}}
+		})
+		if fail == 0 && (len(rows) != 5 || !reflect.DeepEqual(tried, []int{1, 2, 3, 4, 5}) || err == nil || !strings.Contains(err.Error(), "first 5 pages")) {
+			t.Fatalf("rows=%d tried=%v err=%v", len(rows), tried, err)
+		}
+		if fail == 3 && (len(rows) != 2 || !reflect.DeepEqual(tried, []int{1, 2, 3}) || err == nil || !strings.Contains(err.Error(), "page 3")) {
+			t.Fatalf("rows=%d tried=%v err=%v", len(rows), tried, err)
+		}
+	}
+}

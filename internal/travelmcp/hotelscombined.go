@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/MikkoParkkola/trvl/internal/models"
@@ -289,43 +288,36 @@ func searchHotelsCombined(ctx context.Context, req HotelRequest) ([]models.Hotel
 	}
 	reqPage := req
 	reqPage.Limit = 0
-	first := combinedFetchPage(ctx, target, 1, reqPage)
-	if first.err != nil {
-		return nil, first.err
-	}
-	rows, body := first.rows, first.body
+	return combinedCollectPages(req, func(page int) combinedPage {
+		return combinedFetchPage(ctx, target, page, reqPage)
+	})
+}
+
+// Gottem holds one non-blocking lease per account. A parallel request would
+// skip the renderer that is still serving the previous page.
+func combinedCollectPages(req HotelRequest, fetch func(int) combinedPage) ([]models.HotelResult, error) {
+	var rows []models.HotelResult
+	var err error
+	var more bool
 	pages := combinedPageLimit(req.MaxPages)
-	results := make([]combinedPage, pages)
-	var wg sync.WaitGroup
-	for page := 2; page <= pages; page++ {
-		if !combinedHasPage(body, page, false) {
+	for page := 1; page <= pages; page++ {
+		result := fetch(page)
+		if result.err != nil {
+			err = fmt.Errorf("HotelsCombined page %d: %w", page, result.err)
 			break
 		}
-		wg.Add(1)
-		go func(page int) {
-			defer wg.Done()
-			results[page-1] = combinedFetchPage(ctx, target, page, reqPage)
-		}(page)
-	}
-	wg.Wait()
-	for page := 2; page <= pages; page++ {
-		if results[page-1].err != nil {
-			filtered := combinedFilterRows(rows, req)
-			combinedCacheSearchRows(filtered, req)
-			return filtered, fmt.Errorf("HotelsCombined page %d: %w", page, results[page-1].err)
+		rows = append(rows, result.rows...)
+		more = combinedHasPage(result.body, page+1, false)
+		if !more {
+			break
 		}
-		rows = append(rows, results[page-1].rows...)
-	}
-	lastBody := body
-	if pages > 1 && results[pages-1].body != "" {
-		lastBody = results[pages-1].body
 	}
 	filtered := combinedFilterRows(rows, req)
-	combinedCacheSearchRows(filtered, req)
-	if combinedHasPage(lastBody, pages+1, false) && (req.Limit <= 0 || len(filtered) < req.Limit) {
-		return filtered, fmt.Errorf("HotelsCombined returned only the first %d pages", pages)
+	if err == nil && more && (req.Limit <= 0 || len(filtered) < req.Limit) {
+		err = fmt.Errorf("HotelsCombined returned only the first %d pages", pages)
 	}
-	return filtered, nil
+	combinedCacheSearchRows(filtered, req)
+	return filtered, err
 }
 
 func combinedFilterRows(rows []models.HotelResult, req HotelRequest) []models.HotelResult {
