@@ -618,6 +618,14 @@ func roomOccupancyEvidence(room hotels.RoomType, need models.AccommodationNeed) 
 
 func offerIDForRoomGroup(hotel models.HotelResult, room hotels.RoomType) string {
 	id := strings.TrimSpace(hotel.HotelID)
+	if id == "" && room.MatchConfidence == models.RoomInventoryMatchPropertyLevelOnly {
+		for _, ref := range hotel.SourceRefs {
+			if ref.ID != "" {
+				id = ref.Source + ":" + ref.Namespace + ":" + ref.ID
+				break
+			}
+		}
+	}
 	if id == "" {
 		id = strings.TrimSpace(hotel.Name)
 	}

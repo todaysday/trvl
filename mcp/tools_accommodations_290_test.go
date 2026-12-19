@@ -10,10 +10,6 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/models"
 )
 
-// TestAccommodationCandidateLimitBounds pins the rate-limit guard that decides
-// how many properties get a per-hotel room-level lookup. Each candidate costs
-// one network round-trip to the provider, so this clamp is the ceiling on
-// upstream calls per search (issue #290, MIK-277G.2).
 func TestAccommodationCandidateLimitBounds(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -21,11 +17,11 @@ func TestAccommodationCandidateLimitBounds(t *testing.T) {
 		available int
 		want      int
 	}{
-		{"default when unset", 0, 20, 5},
-		{"negative coerced to default", -3, 20, 5},
+		{"default when unset", 0, 20, 20},
+		{"negative coerced to default", -3, 20, 20},
 		{"honours explicit request", 3, 20, 3},
-		{"hard cap at 8", 50, 20, 8},
-		{"cap applies even at the boundary", 9, 20, 8},
+		{"all available", 50, 20, 20},
+		{"allow ninth", 9, 20, 9},
 		{"clamped to available", 8, 4, 4},
 		{"no hotels means no lookups", 5, 0, 0},
 	}
@@ -38,11 +34,6 @@ func TestAccommodationCandidateLimitBounds(t *testing.T) {
 	}
 }
 
-// TestHandleSearchAccommodationsCapsRoomLookupCallCount proves the clamp holds
-// end to end: regardless of how many properties the discovery search returns or
-// how high the caller sets max_candidates, the handler never issues more than
-// the capped number of room-level lookups. This is the rate-limit-safety
-// guarantee in #290's title.
 func TestHandleSearchAccommodationsCapsRoomLookupCallCount(t *testing.T) {
 	homeDir := t.TempDir()
 	t.Setenv("HOME", homeDir)
@@ -96,7 +87,85 @@ func TestHandleSearchAccommodationsCapsRoomLookupCallCount(t *testing.T) {
 		}
 	}
 
-	t.Run("oversized request is capped at 8", func(t *testing.T) { run(t, 50, 8) })
+	t.Run("oversized request uses all properties", func(t *testing.T) { run(t, 50, 20) })
 	t.Run("explicit cap remains 5 on no matches", func(t *testing.T) { run(t, 5, 5) })
-	t.Run("default refills once up to 8 on no matches", func(t *testing.T) { run(t, 0, 8) })
+	t.Run("default checks all", func(t *testing.T) { run(t, 0, 20) })
+}
+
+func TestAccommodationOslobDiscovery(t *testing.T) {
+	rows := make([]models.HotelResult, 45)
+	for i := range rows {
+		rows[i] = models.HotelResult{Name: fmt.Sprintf("Oslob %02d", i), Price: 22, Currency: "USD", Sources: []models.PriceSource{{Provider: "trivago", Price: 22, NightlyPrice: 22, Currency: "USD", PriceBasis: models.PriceBasisRoomNightly}}}
+	}
+	t.Setenv("TRVL_DETAIL_CACHE_DIR", t.TempDir())
+	stubHotelSearch(t, rows)
+	args := map[string]any{"location": "Oslob", "check_in": futureDateAfter(30), "check_out": futureDateAfter(33), "adults": 2, "rooms": 1, "sources": []string{"trivago"}, "max_distance": 30}
+	for _, strict := range []bool{false, true} {
+		args["must_have_wifi"] = strict
+		_, v, err := handleSearchAccommodations(t.Context(), args, nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := v.(accommodationSearchResponse)
+		if r.CandidateCount != 45 || r.BookingReadyCount != 0 || r.MatchingCount != 0 || r.FinalTripCostReadyCount != 0 {
+			t.Fatalf("candidates=%d matching=%d ready=%d", r.CandidateCount, r.MatchingCount, r.BookingReadyCount)
+		}
+		if strict {
+			if len(r.Offers) > 0 || len(r.RejectedOffers) == 0 {
+				t.Fatal("required amenity lost")
+			}
+		} else if len(r.Offers) == 0 || len(r.RejectedOffers) > 0 || r.Offers[0].CriteriaMatched || r.Offers[0].BookingReadyStatus || len(r.Offers[0].UnknownCriteria) == 0 {
+			t.Fatal("expected unverified property prices without rejections")
+		}
+	}
+
+	delete(args, "must_have_wifi")
+	for _, scope := range [][]string{{"trivago"}, {"trivago", "pricewin", "hotelscombined"}, nil} {
+		delete(args, "sources")
+		if scope != nil {
+			args["sources"] = scope
+		}
+		compact := len(scope) != 1
+		args["compact"] = compact
+		got := callGroundTool(t, "search_accommodations", args)
+		seen := map[string]map[string]bool{"offers": {}, "candidates": {}}
+		for step := 0; ; step++ {
+			assertUnderPromise(t, got)
+			body := replyBody(t, got)
+			if bodyInt(body, "matching_count") > 0 || bodyInt(body, "booking_ready_count") > 0 {
+				t.Fatal("property estimate became a verified match")
+			}
+			if step > 12 || got.isError || body["page_unavailable"] == true {
+				t.Fatalf("page %d: %v", step, got.errText)
+			}
+			for section, field := range map[string]string{"offers": "property_name", "candidates": "name"} {
+				for _, name := range rowNames(body, section, field) {
+					if name == "" || seen[section][name] {
+						t.Fatalf("duplicate or blank %s: %s", section, name)
+					}
+					seen[section][name] = true
+				}
+			}
+			token := argString(body, "next_page_token")
+			if token == "" {
+				break
+			}
+			got = callGroundTool(t, "travel", map[string]any{"intent": "search_page", "params": map[string]any{"page_token": token}})
+		}
+		for section, names := range seen {
+			if len(names) != len(rows) {
+				t.Fatalf("compact=%v %s got %d want %d", compact, section, len(names), len(rows))
+			}
+		}
+	}
+}
+
+func TestAccommodationDistinctPropertyEstimates(t *testing.T) {
+	h := models.HotelResult{Name: "Cottages", SourceRefs: []models.SourceRef{{Source: "trivago", Namespace: "trivago_accommodation", ID: "1"}}}
+	room := hotels.RoomType{Name: "Property lead-in rate", MatchConfidence: models.RoomInventoryMatchPropertyLevelOnly}
+	a := offerIDForRoomGroup(h, room)
+	h.SourceRefs[0].ID = "2"
+	if a == offerIDForRoomGroup(h, room) {
+		t.Fatal("different provider listings shared a rate ID")
+	}
 }

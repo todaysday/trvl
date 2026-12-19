@@ -432,9 +432,13 @@ follow comparable totals. The default does not add Google searches.
 
 `search_accommodations` selects properties using the dated order. If
 discovery supplies no usable totals, the default prioritizes candidates
-that can be verified. It checks five properties first. If none matches,
-it can check up to three more within the same time budget. An explicit
-`max_candidates` sets a hard limit of at most eight. The returned room
+that can be verified. It considers all eligible properties unless the caller sets
+`max_candidates`. Six workers share a 45-second room lookup budget.
+When room inventory is the only unknown and no room requirements apply,
+`offers` can include property estimates marked `room_not_verified`.
+They never count as room matches, booking-ready offers or confirmed trip costs.
+Follow `next_page_token` with `search_page` until exhausted. Each page identifies
+its section. Candidates and offers describe different views of the same search. The returned room
 offers are ranked again before applying `max_offers`. A different
 explicit order is respected. Read separate alternative lists for other
 dates or rental periods.
@@ -648,7 +652,7 @@ a confirmed final total. A price with an unknown unit stays unconverted.
 | Search | Ordering and scope |
 | --- | --- |
 | Hotels | Use `sort` with `total_price` (default), `nightly_price`, `price`, `expensive`, `rating`, `stars`, `distance`, `recommended`, `newest` (alias `recent`) or `popularity`, plus the documented OpenBNB fields. Supported upstream sorts apply before provider page limits. Other sorts can rank only collected results with comparable fields. |
-| Accommodation | Discovery and room verification are separate steps. `max_candidates` limits properties checked for rooms, by default 5 and at most 8. `max_offers` limits matching offers, by default 12 and at most 40. |
+| Accommodation | Discovery and room verification are separate steps. `max_candidates` limits properties checked for rooms, by default all eligible properties. `max_offers` optionally limits offers before saved pagination. |
 | Flights | Use `sort_by` with `cheapest`, `duration`, `departure` or `arrival`. A single return ticket and a pair of one-way tickets remain distinct products. |
 | Ground | Use `sort` with `price`, `duration`, `departure`, `arrival` or `total_cost` within each direction. The default favors live prices and keeps different modes represented. At most 20 routes per direction are displayed, subject to the reply budget. `total_count` and `hidden_by_type` describe the collected routes. |
 

@@ -191,9 +191,12 @@ func (c *searchCapture) expandCompact(body map[string]any) {
 		omitted := list.n - n
 		if c.tool == "search_accommodations" {
 			omitted = argInt(body, "budget_omitted", list.n-len(current)) - (n - len(current))
-			bookable, priced := 0, 0
+			matched, bookable, priced := 0, 0, 0
 			for _, v := range rows[:n] {
 				r := v.(map[string]any)
+				if r["criteria_matched"] == true {
+					matched++
+				}
 				if r["booking_ready"] == true {
 					bookable++
 				}
@@ -201,7 +204,7 @@ func (c *searchCapture) expandCompact(body map[string]any) {
 					priced++
 				}
 			}
-			body["matching_count"], body["booking_ready_count"], body["final_trip_cost_ready_count"] = n, bookable, priced
+			body["matching_count"], body["booking_ready_count"], body["final_trip_cost_ready_count"] = matched, bookable, priced
 		}
 		delete(body, "budget_omitted")
 		if omitted > 0 {

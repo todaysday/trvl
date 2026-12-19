@@ -9,14 +9,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: travelmcp-binaries-2.0.0.15
+  group: travelmcp-binaries-2.0.0.16
   cancel-in-progress: false
 
 env:
   SOURCE_COMMIT: ${{ github.sha }}
   RELEASE_REPOSITORY: todaysday/trvl
-  RELEASE_VERSION: 2.0.0-travelmcp.15
-  RELEASE_TAG: trvl-fork-2.0.0.15
+  RELEASE_VERSION: 2.0.0-travelmcp.16
+  RELEASE_TAG: trvl-fork-2.0.0.16
   GOTOOLCHAIN: local
   CGO_ENABLED: "0"
   TRVL_NO_BROWSER_COOKIES: "1"
@@ -46,7 +46,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          go test -mod=readonly -short -count=1 -timeout 4m ./internal/batchexec ./internal/flights ./internal/hotels ./internal/detailcache ./internal/models ./internal/travelmcp ./internal/providers ./internal/mcpbridge ./internal/ground ./internal/searchctx ./mcp -run 'TestAgodaFivePages|TestTrivagoPriceOrder|TestCombined|TestSearchTrivagoNoSuggestionsCall|BatchDetails|CompactMode|MCPGoogleSavings|ProviderTimeoutBreakdown|OpenBNBFinalQuote|GoogleHTMLStay|BuildTravelURL|GoogleRoomParty|BuildHotelBookingURL|FallbackPriceWins|NoGoogleClauseWhenFallbackPricedFromGoogle|GoogleHealth|GoogleHybrid|GoogleCode13|FlightBridge|NativeReturnVariantsReuseEveryQuery|MCPTransportDiagnostics|Virail|PriceWinFlight|OpenBNBCharge|SavedPageDensity|CompactHotelReferences|ProviderHealthSurfaces|SavingsPass|ThroughEnvironmentProxy|GoogleDiscovery|GoogleRPC|SlidingExpirationByKey|PutManySharesCapacity|FinalizeHotelPriceTrust|SourceHealth|SourceSearchWritesHealth|GoogleProductCooldown|GoogleExplicitLimitStaysShared|GoogleGlobalAndProductDeadlinesCoexist|GoogleHotelRPCNoFlightReferer|HotelPageCacheSharesNoCachePolicy|GoogleFlightsBudget|GoogleBudgetKeepsPricewin|GoogleTransientAlternatives|SearchPagesPinnedRows|CompactDiscovery|StayAlternatives|CatalogIndependentOfBusySearchSlots|CatalogQueueHonorsDeadline|HealthSummaryPartial|ForkSourcesAppear|TestHealthLog|TestForkSourceHealth|HotelDiscoveryEnrichmentOptIn'
+          go test -mod=readonly -short -count=1 -timeout 4m ./internal/batchexec ./internal/flights ./internal/hotels ./internal/detailcache ./internal/models ./internal/travelmcp ./internal/providers ./internal/mcpbridge ./internal/ground ./internal/searchctx ./mcp -run 'TestAccommodationOslobDiscovery|TestAccommodationDistinctPropertyEstimates|TestAccommodationCandidate|TestHandleSearchAccommodationsCapsRoomLookupCallCount|TestReplyBudgetSearchAccommodations|TestAgodaFivePages|TestTrivagoPriceOrder|TestCombined|TestSearchTrivagoNoSuggestionsCall|BatchDetails|CompactMode|MCPGoogleSavings|ProviderTimeoutBreakdown|OpenBNBFinalQuote|GoogleHTMLStay|BuildTravelURL|GoogleRoomParty|BuildHotelBookingURL|FallbackPriceWins|NoGoogleClauseWhenFallbackPricedFromGoogle|GoogleHealth|GoogleHybrid|GoogleCode13|FlightBridge|NativeReturnVariantsReuseEveryQuery|MCPTransportDiagnostics|Virail|PriceWinFlight|OpenBNBCharge|SavedPageDensity|CompactHotelReferences|ProviderHealthSurfaces|SavingsPass|ThroughEnvironmentProxy|GoogleDiscovery|GoogleRPC|SlidingExpirationByKey|PutManySharesCapacity|FinalizeHotelPriceTrust|SourceHealth|SourceSearchWritesHealth|GoogleProductCooldown|GoogleExplicitLimitStaysShared|GoogleGlobalAndProductDeadlinesCoexist|GoogleHotelRPCNoFlightReferer|HotelPageCacheSharesNoCachePolicy|GoogleFlightsBudget|GoogleBudgetKeepsPricewin|GoogleTransientAlternatives|SearchPagesPinnedRows|CompactDiscovery|StayAlternatives|CatalogIndependentOfBusySearchSlots|CatalogQueueHonorsDeadline|HealthSummaryPartial|ForkSourcesAppear|TestHealthLog|TestForkSourceHealth|HotelDiscoveryEnrichmentOptIn'
           # Provider fixtures exercise both values of the local consent switches.
           # Keep their test-only environment separate from the packaged CLI.
           env -u TRVL_NO_BROWSER_COOKIES -u TRVL_NO_TIER2_CDP \
@@ -228,6 +228,8 @@ jobs:
           Standalone trvl Go CLI/MCP for Linux amd64 and arm64. Gottem is not bundled.
 
           Built from `${{ github.sha }}` for Linux amd64 and arm64. Both CLI and MCP report `${{ env.RELEASE_VERSION }}`.
+
+          Accommodation search pages all candidates and distinguishes provisional property rates from verified room offers.
 
           HotelsCombined supports up to five sequential pages with ordered renderer fallback and one account lease at a time. Agoda supports five native pages. Trivago expands coverage with ascending price bands and reports partial results. Price sorting is ascending in every search including Trivago.
 

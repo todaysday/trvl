@@ -58,15 +58,15 @@ func TestAccommodationCandidateQuoteRank(t *testing.T) {
 	}
 }
 
-func TestAccommodationCandidateRefill(t *testing.T) {
+func TestAccommodationCandidateCoverage(t *testing.T) {
 	for _, tc := range []struct {
 		name, availableID             string
 		limit, wantChecks, wantOffers int
 	}{
-		{"first batch succeeds", "ChIJ00", 0, 5, 1},
-		{"refill finds sixth", "ChIJ05", 0, 8, 1},
+		{"first batch succeeds", "ChIJ00", 0, 9, 1},
+		{"finds sixth", "ChIJ05", 0, 9, 1},
 		{"caller cap", "ChIJ05", 5, 5, 0},
-		{"ninth out of reach", "ChIJ08", 0, 8, 0},
+		{"ninth reachable", "ChIJ08", 0, 9, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rows := budgetHotelFixture(9, 0)

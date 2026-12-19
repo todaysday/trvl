@@ -380,20 +380,30 @@ func accommodationCandidateFromHotel(hotel models.HotelResult) accommodationCand
 	return candidate
 }
 
-const maxAccommodationCandidates = 8
-
 func accommodationCandidateLimit(requested, available int) int {
-	if available <= 0 {
-		return 0
-	}
 	if requested <= 0 {
-		requested = 5
-	}
-	requested = min(requested, maxAccommodationCandidates)
-	if requested > available {
 		return available
 	}
-	return requested
+	return min(requested, available)
+}
+
+func propertyEstimate(n models.AccommodationNeed, o models.AccommodationOffer) bool {
+	return o.InventoryCompleteness == models.RoomInventoryCompletenessPropertyLevelOnly &&
+		o.OccupancyMatched && len(o.MissingCriteria) == 0 && len(o.UnknownCriteria) == 1 && o.UnknownCriteria[0] == "room_inventory" &&
+		o.Currency != "" && (o.TotalPrice > 0 || o.NightlyPrice > 0 || o.LeadInPrice > 0) &&
+		n.AccommodationType == "" && n.MinBedrooms == 0 && n.MinBathrooms == 0 && n.MinBeds == 0 &&
+		len(n.RequiredAmenities) == 0 && !n.MustHaveKitchen && !n.MustHaveWifi && !n.MustHaveWorkspace &&
+		!n.BreakfastRequired && !n.RefundableRequired && !n.FreeCancellationRequired && n.MaxTotalPrice == 0
+}
+
+func countMatched(offers []models.AccommodationOffer) int {
+	n := 0
+	for _, o := range offers {
+		if o.CriteriaMatched {
+			n++
+		}
+	}
+	return n
 }
 
 func selectAccommodationCandidateHotels(hotels []models.HotelResult, limit int, need models.AccommodationNeed, order ...string) []models.HotelResult {
@@ -617,16 +627,6 @@ func accommodationSearchRoomTrustScore(room models.Room) int {
 	return score
 }
 
-func accommodationOfferLimit(requested int) int {
-	if requested <= 0 {
-		return 12
-	}
-	if requested > 40 {
-		return 40
-	}
-	return requested
-}
-
 // sortSearchOffers keeps provider ranking through verification for property
 // sorts, and replaces discovery estimates with actual offer prices for price
 // sorts. Currency normalization has already run on each offer.
@@ -767,6 +767,9 @@ func accommodationPriceDisplay(offer models.AccommodationOffer) string {
 
 func accommodationSearchWarnings(result *models.HotelSearchResult, offers, rejected []models.AccommodationOffer, evidence []models.AccommodationEvidence, candidateCount int) []string {
 	warnings := []string{"lead_in_prices_are_candidates_only"}
+	if countMatched(offers) < len(offers) {
+		warnings = []string{"property_prices_require_room_verification"}
+	}
 	if note := result.Completeness.IncompleteNote(); note != "" {
 		warnings = append(warnings, note)
 	}
@@ -843,6 +846,9 @@ func accommodationSearchSummaryText(resp accommodationSearchResponse) string {
 	}
 	if resp.Count == 0 {
 		return fmt.Sprintf("No criteria-matched accommodation offers found in %s after checking %d candidate properties. Discovery prices remain candidate-only; inspect rejected_offers and candidates for missing or unknown criteria.", location, resp.CandidateCount)
+	}
+	if resp.MatchingCount < len(resp.Offers) {
+		return fmt.Sprintf("%d room matches and %d provisional property prices in %s. Verify room availability and price before booking.", resp.MatchingCount, len(resp.Offers)-resp.MatchingCount, location)
 	}
 	summary := fmt.Sprintf("Found %d criteria-matched accommodation offer%s in %s after checking %d candidate properties.",
 		resp.Count, pluralSuffix(resp.Count), location, resp.CandidateCount)

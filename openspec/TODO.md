@@ -1,6 +1,6 @@
 # Follow-up
 
-- Verify the .15 release on CapRover with five native Agoda pages, Trivago price-band coverage and ascending prices in both standalone and mixed Trivago searches.
+- Check saved accommodation pages on CapRover after engine upgrades. Compare every section with the original candidate count and keep unverified property prices out of booking totals.
 - Before deploying unified source control, back up persistent trvl data and run the reviewed one-time source-state migration while the service is stopped; verify the migrated switches before restarting.
 - Add detail-operation health for the fork's sources; current metrics cover searches and explicit diagnostic searches.
 - Add a catalog of actually supported filters and sorting for each source, including Airbnb and HotelsCombined.
