@@ -80,7 +80,11 @@ func anyplaceNativeFilter(slug string, opts HotelSearchOptions) map[string]any {
 func searchAnyplaceNative(ctx context.Context, slug string, opts HotelSearchOptions) ([]models.HotelResult, error) {
 	opts = monthlyProviderOptions("anyplace", opts)
 	_, _, dated := stayDates(opts)
-	variables := map[string]any{"filter": anyplaceNativeFilter(slug, opts), "first": 20, "guests": max(1, opts.Guests+opts.Infants), "hasDates": dated}
+	filter := anyplaceNativeFilter(slug, opts)
+	if lo, hi, ok := nativeBudget(ctx, opts, "USD", 30); ok {
+		filter["priceMin"], filter["priceMax"] = lo, hi
+	}
+	variables := map[string]any{"filter": filter, "first": 20, "guests": max(1, opts.Guests+opts.Infants), "hasDates": dated}
 	if dated {
 		variables["moveInDate"], variables["moveOutDate"] = opts.CheckIn, opts.CheckOut
 	}

@@ -135,6 +135,10 @@ func haDatedSearch(ctx context.Context, city, country string, opts HotelSearchOp
 	}
 	// Otherwise HousingAnywhere expands both ends of the stay by two weeks.
 	q := url.Values{"startDate": {opts.CheckIn}, "endDate": {opts.CheckOut}, "flexDays": {"0"}, "currency": {"USD"}}
+	if lo, hi, ok := nativeBudget(ctx, opts, "USD", 3000); ok {
+		q.Set("priceMin", strconv.Itoa(lo))
+		q.Set("priceMax", strconv.Itoa(hi))
+	}
 	order := haDatedSort(nativeHotelOrder(opts))
 	if order != "" {
 		q.Set("sorting", order)

@@ -14,3 +14,4 @@ Budget validation — kept one guard for direct and routed calls. Explicit curre
 Hotel and flight result pins no longer move later-price recommendations ahead of earlier results during pagination. Page order follows search order across continuations; focused hotel/flight page test passed.
 Booking pagination — sequential 25-row offsets, explicit page cap, cross-page deduplication, and repeated-page stop. Focused tests cover raw offsets and repeat detection.
 Code Simplifier — shared budget classification for seller and room checks. Checked undated units, alternative dates and cross-page order. Short MCP suite passed, including both modes with only unverified rows.
+Code Simplifier — checked native units and cache keys. Booking uses its limiter on each offset. Offline Booking, budget, Landing and HotelsCombined tests passed. Currency-specific filters remain scoped to known markets.

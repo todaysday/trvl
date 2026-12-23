@@ -74,7 +74,12 @@ func landingPublicSearch(ctx context.Context, location string, opts HotelSearchO
 	if opts.MinBathrooms > 0 {
 		args["min_bathrooms"] = min(opts.MinBathrooms, 3)
 	}
-	if opts.MinPrice > 0 || opts.MaxPrice > 0 {
+	if opts.Currency != "" && opts.Currency != "USD" && opts.MaxPrice > 0 {
+		lo, hi, ok := nativeBudget(ctx, opts, "USD", 1)
+		if ok {
+			args["price_unit"], args["min_price"], args["max_price"] = "per_night", lo, hi
+		}
+	} else if opts.MinPrice > 0 || opts.MaxPrice > 0 {
 		args["price_unit"] = "per_night"
 		if opts.MinPrice > 0 {
 			args["min_price"] = opts.MinPrice

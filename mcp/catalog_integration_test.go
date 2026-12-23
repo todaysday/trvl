@@ -188,7 +188,12 @@ func TestTravelCatalogOccupancy(t *testing.T) {
 		}
 	}
 	fields := travelCatalog(t, s, "list_filters", map[string]any{"provider": "hotelscombined"}).BySource["hotelscombined"]
-	for _, key := range []string{"rooms", "children_ages", "min_price", "max_price", "currency"} {
+	for _, key := range []string{"min_price", "max_price"} {
+		if !slices.Contains(fields, key) {
+			t.Errorf("missing HotelsCombined filter %s", key)
+		}
+	}
+	for _, key := range []string{"rooms", "children_ages", "currency"} {
 		if slices.Contains(fields, key) {
 			t.Errorf("HotelsCombined does not send %s to the upstream search", key)
 		}

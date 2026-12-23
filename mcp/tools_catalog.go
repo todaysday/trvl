@@ -128,7 +128,7 @@ func (s *Server) sourceCatalog(ctx context.Context, name string, args map[string
 					byAmenity[key] = append(byAmenity[key], id)
 				}
 			case "list_filters":
-				perSource[id] = slices.DeleteFunc(searchFilters(c, id), func(key string) bool { return key == "currency" })
+				perSource[id] = slices.DeleteFunc(searchFilters(c, id), func(key string) bool { return c != sources.Hotels && key == "currency" })
 				if c == sources.Hotels {
 					sortingBySource[id] = sources.HotelSortCapabilities(id)
 				}
@@ -199,6 +199,7 @@ func (s *Server) sourceCatalog(ctx context.Context, name string, args map[string
 		result["request_currency"] = sources.RequestUSD
 		note = "Search requests ask for USD where supported. Quotes retain the currency actually returned. by_source lists supported upstream inputs. Other options may apply locally, during verification, or only to specific sources."
 		if category == sources.Hotels {
+			note = "Nightly budgets default to USD. by_source lists upstream filters where supported for the market. Search checks returned prices again."
 			result["sorting_by_source"] = sortingBySource
 			note += " sorting_by_source lists implemented source orders before source page limits. Their price_basis can differ from complete stay cost. Search ordering_by_source reports the requested order's scope; neither scope guarantees complete inventory coverage."
 		}
@@ -303,7 +304,6 @@ func searchFilters(c sources.Category, id string) []string {
 		case "pricewin":
 			fields = dated + " hotel_name area rooms children_ages min_price max_price max_pages"
 		case "hotelscombined":
-			// Only USD quotes are parsed. Price limits are checked locally.
 			fields = "location check_in check_out guests stars sort min_rating property_type max_pages free_cancellation refundable_required hotelscombined_sites hotelscombined_excluded_sites hotelscombined_types hotelscombined_styles hotelscombined_deals"
 		case "agoda":
 			fields = dated + " rooms children_ages sort sort_order"
@@ -331,6 +331,10 @@ func searchFilters(c sources.Category, id string) []string {
 			fields = "location check_in check_out guests sort max_pages property_type room_type min_bedrooms instant_book pets"
 		default:
 			fields = "location"
+		}
+		switch id {
+		case "hotelscombined", "agoda", "booking", "anyplace", "housinganywhere", "uniplaces", "wunderflats", "blueground", "spotahome", "flatio":
+			fields += " min_price max_price"
 		}
 		if len(sources.ListAmenities(id)) > 0 {
 			fields += " amenities"

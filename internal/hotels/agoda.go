@@ -237,8 +237,7 @@ func SearchAgoda(ctx context.Context, location string, opts HotelSearchOptions) 
 		return nil, fmt.Errorf("agoda: empty location")
 	}
 
-	// Share only the raw city page. MinRating and MaxPrice are applied
-	// separately on each parse, so a filtered list cannot hide a detail rate.
+	// Cache the source-filtered page with its price bounds and other wire options.
 	if cache := hotelCache(ctx); cache != nil {
 		sorting := agodaSearchSorting(opts)
 		wire := HotelSearchOptions{
@@ -246,7 +245,7 @@ func SearchAgoda(ctx context.Context, location string, opts HotelSearchOptions) 
 			Rooms: max(1, opts.Rooms), ChildrenAges: opts.ChildrenAges, Currency: opts.Currency,
 			Sort: sorting["sortField"].(string), SortOrder: sorting["sortOrder"].(string),
 			Amenities: agodaFilterCodes(opts),
-			MaxPages:  opts.MaxPages, Sources: []string{"agoda"},
+			MaxPages:  opts.MaxPages, Sources: []string{"agoda"}, MinPrice: opts.MinPrice, MaxPrice: opts.MaxPrice,
 		}
 		resp, err := cachedHotelLookup(ctx, &cache.agoda, hotelSearchKey(location, wire), func() (*agodaSearchResponse, error) {
 			return agodaCityPage(ctx, location, opts)

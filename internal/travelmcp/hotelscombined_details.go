@@ -187,7 +187,7 @@ type combinedOfferFilter struct {
 	freeCancellation bool
 }
 
-var combinedFilterPattern = regexp.MustCompile(`^(stars|extendedrating|freebies|amenities|property-type|ambiance|deals|providers)=[a-zA-Z0-9:.,_~-]+$`)
+var combinedFilterPattern = regexp.MustCompile(`^(stars|extendedrating|freebies|amenities|property-type|ambiance|deals|providers|price)=[a-zA-Z0-9:.,_~-]+$`)
 
 // Accept only the fs controls sent by combinedSearchOptions. Recheck
 // observable rate terms locally even if HC relaxes the original filter.
@@ -204,6 +204,16 @@ func combinedParseOfferFilter(scope string) (combinedOfferFilter, error) {
 		}
 		seen[name] = true
 		switch name {
+		case "price":
+			bounds := strings.Split(values, "-")
+			if len(bounds) != 2 {
+				return f, errors.New("invalid HotelsCombined price filter")
+			}
+			lo, err1 := strconv.ParseUint(bounds[0], 10, 31)
+			hi, err2 := strconv.ParseUint(bounds[1], 10, 31)
+			if err1 != nil || err2 != nil || hi < lo {
+				return f, errors.New("invalid HotelsCombined price filter")
+			}
 		case "providers":
 			if values[0] != '~' && values[0] != '-' {
 				return f, errors.New("invalid HotelsCombined seller filter")

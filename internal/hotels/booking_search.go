@@ -25,6 +25,7 @@ const (
 	bookingBaseURL    = "https://www.booking.com"
 	bookingWAFCookie  = "aws-waf-token"
 	bookingAcceptHTML = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+	bookingPageSize   = 25
 )
 
 // defaultSearchBooking fetches Booking.com search results without requiring the
@@ -34,37 +35,70 @@ const (
 // fingerprinted GET and parses the embedded Apollo JSON store. A 202 response
 // means the token is stale, so it re-harvests once and retries.
 func defaultSearchBooking(ctx context.Context, location string, opts HotelSearchOptions) ([]models.HotelResult, error) {
-	if err := bookingSearchLimiter.Wait(ctx); err != nil {
-		return nil, fmt.Errorf("booking rate limiter: %w", err)
-	}
-
 	adults, rooms := hotelAdults(opts), max(1, opts.Rooms)
-	searchURL := buildBookingSearchURL(location, opts.CheckIn, opts.CheckOut, opts.Currency, adults, 0, opts)
+	pageLimit := min(max(opts.MaxPages, 1), maxPages)
+	var hotels []models.HotelResult
+	seen := make(map[string]bool)
+	var previousPage string
+	for page := 0; page < pageLimit; page++ {
+		if err := bookingSearchLimiter.Wait(ctx); err != nil {
+			if page == 0 {
+				return nil, fmt.Errorf("booking rate limiter: %w", err)
+			}
+			opts.markLimited("page_failed")
+			break
+		}
+		searchURL := buildBookingSearchURL(location, opts.CheckIn, opts.CheckOut, opts.Currency, adults, page*bookingPageSize, opts)
+		body, err := bookingSearchPageFn(ctx, searchURL)
+		if err != nil {
+			if page == 0 {
+				return nil, fmt.Errorf("fetch booking search page: %w", err)
+			}
+			opts.markLimited("page_failed")
+			break
+		}
 
-	body, err := fetchBookingSearch(ctx, searchURL)
-	if err != nil {
-		return nil, fmt.Errorf("fetch booking search page: %w", err)
-	}
+		blob := extractBookingApolloBlob(body)
+		if blob == "" {
+			if page == 0 {
+				return nil, fmt.Errorf("booking search: apollo store not found in page")
+			}
+			opts.markLimited("page_failed")
+			break
+		}
+		rows, perr := parseBookingApollo(blob, "", agodaNights(opts.CheckIn, opts.CheckOut))
+		if perr != nil {
+			if page == 0 {
+				return nil, perr
+			}
+			opts.markLimited("page_failed")
+			break
+		}
+		if len(rows) == 0 {
+			break
+		}
 
-	blob := extractBookingApolloBlob(body)
-	if blob == "" {
-		return nil, fmt.Errorf("booking search: apollo store not found in page")
-	}
-	hotels, perr := parseBookingApollo(blob, opts.Currency, agodaNights(opts.CheckIn, opts.CheckOut))
-	if perr != nil {
-		return nil, perr
-	}
-
-	if len(hotels) >= 25 {
-		opts.markLimited("page_limit")
+		pageKey := bookingPageKey(rows)
+		if page > 0 && pageKey == previousPage {
+			opts.markLimited("page_repeated")
+			break
+		}
+		previousPage = pageKey
+		for _, h := range rows {
+			key := h.Name + "|" + h.BookingURL
+			if !seen[key] {
+				seen[key] = true
+				hotels = append(hotels, h)
+			}
+		}
+		if page+1 == pageLimit && (opts.MaxPages > 0 || len(rows) >= bookingPageSize) {
+			opts.markLimited("page_limit")
+		}
 	}
 
 	// Apply client-side filters.
 	var filtered []models.HotelResult
 	for _, h := range hotels {
-		if opts.MaxPrice > 0 && h.Price > opts.MaxPrice && (opts.Currency == "" || strings.EqualFold(h.Currency, opts.Currency)) {
-			continue
-		}
 		if opts.MinRating > 0 && h.Rating < opts.MinRating {
 			continue
 		}
@@ -81,6 +115,17 @@ func defaultSearchBooking(ctx context.Context, location string, opts HotelSearch
 	}
 
 	return filtered, nil
+}
+
+func bookingPageKey(hotels []models.HotelResult) string {
+	var key strings.Builder
+	for _, hotel := range hotels {
+		key.WriteString(hotel.HotelID)
+		key.WriteByte('|')
+		key.WriteString(hotel.BookingURL)
+		key.WriteByte('\n')
+	}
+	return key.String()
 }
 
 // buildBookingSearchURL builds a Booking.com searchresults.html URL. offset is
@@ -107,7 +152,12 @@ func buildBookingSearchURL(location, checkIn, checkOut, currency string, adults,
 		for _, age := range opts.ChildrenAges {
 			q.Add("age", strconv.Itoa(age))
 		}
-		if filters := sources.AmenityValues("booking", opts.Amenities); len(filters) > 0 {
+		filters := sources.AmenityValues("booking", opts.Amenities)
+		sourceCurrency := strings.ToUpper(strings.TrimSpace(currency))
+		if low, high, ok := nativeBudget(context.Background(), opts, sourceCurrency, 1); ok {
+			filters = append(filters, fmt.Sprintf("price=%s-%d-%d-1", sourceCurrency, low, high))
+		}
+		if len(filters) > 0 {
 			q.Set("nflt", strings.Join(filters, ";"))
 		}
 		if order := sources.HotelOrderingFor("booking", opts.Sort, opts.SortOrder).SourceOrder; order != "" {
@@ -130,6 +180,7 @@ func buildBookingSearchURL(location, checkIn, checkOut, currency string, adults,
 var (
 	bookingAcquireTokenFn = acquireBookingWAFToken
 	bookingGetFn          = bookingGet
+	bookingSearchPageFn   = fetchBookingSearch
 )
 
 // bookingWAFChallenged reports whether an HTTP status indicates the Booking.com

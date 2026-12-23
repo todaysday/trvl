@@ -476,8 +476,8 @@ func SearchHousingAnywhere(ctx context.Context, location string, opts HotelSearc
 	}
 
 	index := haIndexForSort(nativeHotelOrder(opts))
-	// Never apply per-night user bounds to a monthly rent (#802).
-	params := buildAlgoliaParams(city, haHitsPerPage, 0, 0, 0)
+	lo, hi, _ := nativeBudget(ctx, opts, "EUR", 30)
+	params := buildAlgoliaParams(city, haHitsPerPage, 0, float64(lo), float64(hi))
 
 	res, err := haSearchOnce(ctx, index, params)
 	if err != nil {
@@ -493,7 +493,7 @@ func SearchHousingAnywhere(ctx context.Context, location string, opts HotelSearc
 	}
 
 	results := haCollectPages(city, country, opts, res, func(page int) (*algoliaResult, error) {
-		return haSearchOnce(ctx, index, buildAlgoliaParams(city, haHitsPerPage, page, 0, 0))
+		return haSearchOnce(ctx, index, buildAlgoliaParams(city, haHitsPerPage, page, float64(lo), float64(hi)))
 	})
 	slog.Debug("housinganywhere results", "location", location, "count", len(results), "nbHits", res.NbHits)
 	return results, nil

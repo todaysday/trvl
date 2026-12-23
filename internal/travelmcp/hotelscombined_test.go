@@ -97,7 +97,7 @@ func TestCombinedSearchFilters(t *testing.T) {
 		t.Fatal(err)
 	}
 	u, err := url.Parse(got)
-	if err != nil || u.Query().Get("sort") != "price_b" || u.Query().Get("fs") != "stars=3,5;extendedrating=great;freebies=freecancellation;amenities=ac,fitness,pets;property-type=hostel" {
+	if err != nil || u.Query().Get("sort") != "price_b" || u.Query().Get("fs") != "price=40-300;stars=3,5;extendedrating=great;freebies=freecancellation;amenities=ac,fitness,pets;property-type=hostel" {
 		t.Fatalf("unexpected filters %s (%v)", got, err)
 	}
 	rows := combinedFilterRows([]models.HotelResult{{Name: "A", Price: 100, Rating: 8.4}, {Name: "B", Price: 100, Rating: 8.7}, {Name: "C", Price: 100, Rating: 0}}, req)

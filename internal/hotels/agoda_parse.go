@@ -13,7 +13,7 @@ import (
 )
 
 // parseAgodaSearch converts a citySearch response into HotelResults, applying
-// the client-side MaxPrice / MinRating filters that the other providers honor.
+// the client-side MinRating filter that the other providers honor.
 func parseAgodaSearch(resp *agodaSearchResponse, opts HotelSearchOptions) []models.HotelResult {
 	if resp == nil {
 		return nil
@@ -38,10 +38,7 @@ func parseAgodaSearch(resp *agodaSearchResponse, opts HotelSearchOptions) []mode
 
 		offerDetail := agodaFirstRoomOffer(p)
 		price, currency, crossedOut := offerDetail.exclusive, offerDetail.currency, offerDetail.crossedOut
-
-		// MaxPrice filter (per night). Skip priced properties above the cap;
-		// keep unpriced ones so callers still see availability.
-		if opts.MaxPrice > 0 && price > 0 && price*float64(max(1, opts.Rooms)) > opts.MaxPrice && (opts.Currency == "" || strings.EqualFold(currency, opts.Currency)) {
+		if !opts.SeparateUnverified && opts.MaxPrice > 0 && price > 0 && price*float64(max(1, opts.Rooms)) > opts.MaxPrice && (opts.Currency == "" || strings.EqualFold(currency, opts.Currency)) {
 			continue
 		}
 

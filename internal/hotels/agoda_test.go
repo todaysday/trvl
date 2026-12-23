@@ -148,15 +148,15 @@ func TestParseAgodaSearchFixtureVerifiedRoomLevel(t *testing.T) {
 	}
 }
 
-// TestParseAgodaSearchFilters covers the client-side MaxPrice and MinRating
+// TestParseAgodaSearchFilters covers the client-side MinRating
 // filters and the skip-unnamed guard.
 func TestParseAgodaSearchFilters(t *testing.T) {
 	resp := loadAgodaSearchFixture(t)
 
-	// MaxPrice below the second/third property drops them (Hoxton 79.71 stays).
-	capped := parseAgodaSearch(resp, HotelSearchOptions{MaxPrice: 80})
-	if len(capped) != 1 || capped[0].HotelID != "86662172" {
-		t.Fatalf("MaxPrice=80 -> want only Hoxton, got %d", len(capped))
+	// Central price filtering must see every offer, including uncertain prices.
+	capped := parseAgodaSearch(resp, HotelSearchOptions{MaxPrice: 80, SeparateUnverified: true})
+	if len(capped) != 3 {
+		t.Fatalf("MaxPrice=80 -> want all 3 for central filtering, got %d", len(capped))
 	}
 
 	// MinRating filters by guest score (0-10). All three fixtures score >= 8.0.

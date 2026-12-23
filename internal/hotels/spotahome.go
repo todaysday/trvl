@@ -91,8 +91,25 @@ func SearchSpotahome(ctx context.Context, location string, opts HotelSearchOptio
 	limit := min(max(opts.MaxPages, 1), maxPages)
 	var hotels []models.HotelResult
 	seen := make(map[string]bool)
+	cityName, countryName := haDestinationFromLocation(location)
+	country := haCountryMatchKey(countryName)
+	budget := ""
+	if (strings.EqualFold(cityName, "Berlin") && (countryName == "" || country == "de")) ||
+		(strings.EqualFold(cityName, "Lisbon") && (countryName == "" || country == "pt")) {
+		if lo, hi, ok := nativeBudget(ctx, opts, "EUR", 30); ok {
+			budget = fmt.Sprintf("%d-%d", lo, hi)
+		}
+	}
 	for page := 1; page <= limit; page++ {
-		raw, err := spotahomeGet(ctx, spotahomeDataURL(city, page, opts))
+		searchURL := spotahomeDataURL(city, page, opts)
+		if budget != "" {
+			u, _ := url.Parse(searchURL)
+			q := u.Query()
+			q.Set("budget", budget)
+			u.RawQuery = q.Encode()
+			searchURL = u.String()
+		}
+		raw, err := spotahomeGet(ctx, searchURL)
 		var rows []models.HotelResult
 		var total int
 		if err == nil {

@@ -208,7 +208,7 @@ func flatioParams(opts HotelSearchOptions) url.Values {
 // carry the currency actually published by Flatio.
 func flatioQuery(params url.Values) string {
 	var parts []string
-	for _, key := range []string{"f[fullApartment]", "f[singleRoom]", "f[person]", "f[from]", "f[to]", "f[bedrooms]", "f[animals]", "f[order]", "f[instantBooking]", "page"} {
+	for _, key := range []string{"f[fullApartment]", "f[singleRoom]", "f[person]", "f[from]", "f[to]", "f[bedrooms]", "f[animals]", "f[order]", "f[instantBooking]", "f[priceFrom]", "f[priceTo]", "page"} {
 		if v := params.Get(key); v != "" {
 			parts = append(parts, url.QueryEscape(key)+"="+url.QueryEscape(v))
 		}
@@ -239,6 +239,13 @@ func SearchFlatio(ctx context.Context, location string, opts HotelSearchOptions)
 		country = bluegroundCountries[bluegroundToken(location[i+1:])]
 	}
 	params := flatioParams(opts)
+	cityName, countryName := haDestinationFromLocation(location)
+	if strings.EqualFold(cityName, "Berlin") && (countryName == "" || haCountryMatchKey(countryName) == "de") {
+		if lo, hi, ok := nativeBudget(ctx, opts, "EUR", 1); ok {
+			params.Set("f[priceFrom]", strconv.Itoa(lo))
+			params.Set("f[priceTo]", strconv.Itoa(hi))
+		}
+	}
 	limit := min(max(opts.MaxPages, 1), maxPages)
 	var results []models.HotelResult
 	seen := make(map[string]bool)

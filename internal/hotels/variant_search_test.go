@@ -122,8 +122,8 @@ func TestHotelVariantAgodaCityReuse(t *testing.T) {
 		t.Fatalf("separate filter lost: %v, %d rows", err, len(rows))
 	}
 	rows, err := SearchAgoda(WithHotelSearchCache(ctx), "Berlin", opts)
-	if err != nil || len(rows) != 3 || rows[0].RoomTypes[0].Name == "changed" || hits.Load() != 1 {
-		t.Fatalf("expected one isolated city page: hits=%d, rows=%d, err=%v", hits.Load(), len(rows), err)
+	if err != nil || len(rows) != 3 || rows[0].RoomTypes[0].Name == "changed" || hits.Load() != 2 {
+		t.Fatalf("expected isolated city pages per budget: hits=%d, rows=%d, err=%v", hits.Load(), len(rows), err)
 	}
 	t.Logf("5 concurrent city calls + 2 completed lookups = %d Agoda POST", hits.Load())
 	for _, change := range []func(*HotelSearchOptions){
@@ -139,7 +139,7 @@ func TestHotelVariantAgodaCityReuse(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := SearchAgoda(WithHotelSearchCache(context.Background()), "Berlin", opts); err != nil || hits.Load() != 7 {
+	if _, err := SearchAgoda(WithHotelSearchCache(context.Background()), "Berlin", opts); err != nil || hits.Load() != 8 {
 		t.Fatalf("wrong scope or wire key: hits=%d, err=%v", hits.Load(), err)
 	}
 }

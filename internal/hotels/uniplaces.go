@@ -145,6 +145,13 @@ func SearchUniplaces(ctx context.Context, location string, opts HotelSearchOptio
 
 	opts = monthlyProviderOptions("uniplaces", opts)
 	params := url.Values{}
+	cityName, countryName := haDestinationFromLocation(location)
+	if strings.EqualFold(cityName, "Lisbon") && (countryName == "" || haCountryMatchKey(countryName) == "pt") {
+		if lo, hi, ok := nativeBudget(ctx, opts, "EUR", 3000); ok {
+			params.Set("budget-min", strconv.Itoa(lo))
+			params.Set("budget-max", strconv.Itoa(hi))
+		}
+	}
 	if opts.CheckIn != "" || opts.CheckOut != "" {
 		if _, _, valid := stayDates(opts); !valid {
 			return nil, fmt.Errorf("uniplaces: invalid rental dates")

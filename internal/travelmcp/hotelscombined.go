@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MikkoParkkola/trvl/internal/destinations"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/scraper"
 	"github.com/MikkoParkkola/trvl/internal/sources"
@@ -278,6 +280,16 @@ func combinedPageLimit(requested int) int {
 }
 
 func searchHotelsCombined(ctx context.Context, req HotelRequest) ([]models.HotelResult, error) {
+	if req.MaxPrice > 0 && req.Currency != "" && !strings.EqualFold(req.Currency, "USD") {
+		rate, code := destinations.ConvertCurrency(ctx, 1, strings.ToUpper(req.Currency), "USD")
+		if code == "USD" && rate > 0 {
+			req.MinPrice *= rate
+			req.MaxPrice *= rate
+			req.Currency = "USD"
+		} else {
+			req.MinPrice, req.MaxPrice = 0, 0
+		}
+	}
 	target, err := combinedSearchURL(ctx, req)
 	if err != nil {
 		return nil, err
@@ -354,12 +366,13 @@ func combinedFilterRows(rows []models.HotelResult, req HotelRequest) []models.Ho
 				}
 			}
 		}
-		if req.Currency == "" || strings.EqualFold(req.Currency, "USD") {
+
+		if !req.SeparateUnverified && (req.Currency == "" || strings.EqualFold(req.Currency, "USD")) {
 			if row.NightlyPrice == 0 {
 				basis := row.PriceBasis
 				if basis == "" {
 					basis = models.PriceBasisRoomNightly
-				} // pre-unit HC cards contained nightly prices
+				}
 				row.NightlyPrice, _ = models.NormalizeHotelPrice(row.Price, basis, req.CheckIn, req.CheckOut)
 			}
 			nightly := row.NightlyPrice
@@ -444,6 +457,9 @@ func combinedFilters(req HotelRequest) (string, error) {
 	var filters []string
 	if req.MinPrice < 0 || req.MaxPrice < 0 || req.MaxPrice > 0 && req.MinPrice > req.MaxPrice {
 		return "", errors.New("invalid HotelsCombined price range")
+	}
+	if req.MaxPrice > 0 && (req.Currency == "" || strings.EqualFold(req.Currency, "USD")) && req.MaxPrice <= math.MaxInt32 {
+		filters = append(filters, fmt.Sprintf("price=%d-%d", int(math.Floor(req.MinPrice)), int(math.Ceil(req.MaxPrice))))
 	}
 	if req.Stars != 0 {
 		if req.Stars < 1 || req.Stars > 5 {
