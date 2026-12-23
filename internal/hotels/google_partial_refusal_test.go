@@ -67,7 +67,7 @@ func refuseOne(t *testing.T, offset int, sort string) *bool {
 }
 
 func TestSearchHotels_LaterPageRefusalMarksGooglePartial(t *testing.T) {
-	ran := refuseOne(t, pageSize, "")
+	ran := refuseOne(t, pageSize, "8")
 	res, err := SearchHotels(context.Background(), "Corfu", HotelSearchOptions{
 		CheckIn: "2027-08-10", CheckOut: "2027-08-17", Currency: "EUR", MaxPages: 3,
 	})
@@ -83,23 +83,20 @@ func TestSearchHotels_LaterPageRefusalMarksGooglePartial(t *testing.T) {
 	}
 }
 
-func TestSearchHotels_SecondarySortRefusalMarksGooglePartial(t *testing.T) {
-	if len(googleSortOrders) < 2 {
-		t.Skip("no secondary sort order configured")
-	}
-	ran := refuseOne(t, 0, googleSortOrders[1])
+func TestSearchHotels_DefaultUsesOnlyPriceOrder(t *testing.T) {
+	var sorts []string
+	stubGooglePages(t, func(offset int, sort string) (parseResult, error) {
+		sorts = append(sorts, sort)
+		return parseResult{Hotels: googleHotels("price", 2)}, nil
+	})
 	res, err := SearchHotels(context.Background(), "Corfu", HotelSearchOptions{
-		CheckIn: "2027-08-10", CheckOut: "2027-08-17", Currency: "EUR", MaxPages: 3,
+		CheckIn: "2027-08-10", CheckOut: "2027-08-17", Currency: "EUR", MaxPages: 1,
 	})
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}
-	if !*ran {
-		t.Fatal("precondition: the secondary sort's first page was never requested")
-	}
-	row := googleRowOf(t, res.ProviderStatuses)
-	if row.Status != models.StatusRateLimited || row.Results == 0 {
-		t.Fatalf("google_hotels row = %+v, want rate_limited with the rows Google returned", row)
+	if len(sorts) != 1 || sorts[0] != "8" || googleRowOf(t, res.ProviderStatuses).Results != 2 {
+		t.Fatalf("sorts=%v result=%+v", sorts, res)
 	}
 }
 

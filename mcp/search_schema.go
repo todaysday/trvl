@@ -16,6 +16,7 @@ func searchPageOutputSchema() interface{} {
 		"status": schemaString(), "search_tool": schemaString(), "compact": schemaBool(),
 		"count": schemaInt(), "page_count": schemaInt(), "next_page_token": schemaString(),
 		"page_unavailable": schemaBool(), "detail_params": schemaObject(),
+		"price_unverified": schemaArray(schemaObject()), "price_unverified_count": schemaInt(),
 		"hotels": schemaArray(schemaObject()), "offers": schemaArray(schemaObject()),
 		"candidates": schemaArray(schemaObject()), "rejected_offers": schemaArray(schemaObject()),
 		"monthly_alternatives": schemaArray(schemaObject()), "date_alternatives": schemaArray(schemaObject()),

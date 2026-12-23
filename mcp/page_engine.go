@@ -86,7 +86,11 @@ func (c *searchCapture) renderSearchPages(body map[string]any) ([]ContentBlock, 
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	var rows []pageRow
-	for _, section := range append(searchSections(c.category), "split_stays") {
+	sections := searchSections(c.category)
+	if c.category == sources.Hotels {
+		sections = slices.Insert(sections, slices.Index(sections, "price_unverified"), "split_stays")
+	}
+	for _, section := range sections {
 		all, _ := body[section].([]any)
 		delete(body, section)
 		for _, v := range all {
@@ -105,27 +109,6 @@ func (c *searchCapture) renderSearchPages(body map[string]any) ([]ContentBlock, 
 		}
 	}
 	firstLimit := len(rows)
-	if c.tool == "search_hotels" || c.tool == "search_flights" {
-		primary := "hotels"
-		if c.tool == "search_flights" {
-			primary = "flights"
-		}
-		var pinned, other []pageRow
-		index := 0
-		for _, row := range rows {
-			if row.section == primary {
-				if c.pinned[index] {
-					pinned = append(pinned, row)
-				} else {
-					other = append(other, row)
-				}
-				index++
-			} else {
-				other = append(other, row)
-			}
-		}
-		rows = append(pinned, other...)
-	}
 	if c.tool == "search_ground" {
 		rows, firstLimit = groundPageOrder(rows, c.explicitOrder)
 	}
@@ -193,7 +176,7 @@ func (c *searchCapture) renderSearchPages(body map[string]any) ([]ContentBlock, 
 				page["next_page_token"] = "p_00000000000000000000000000000000"
 			}
 			visible := rows[start:end]
-			if !saved && (len(c.pinned) > 0 || c.tool == "search_ground") {
+			if !saved && c.tool == "search_ground" {
 				visible = slices.Clone(visible)
 				slices.SortFunc(visible, func(a, b pageRow) int { return cmp.Compare(a.order, b.order) })
 			}
@@ -305,6 +288,10 @@ func updatePageCounts(page map[string]any, tool string, saved bool) {
 	}
 	rows, _ := page[main].([]any)
 	page["count"] = len(rows)
+	if stayBudgetTool(tool) {
+		unknown, _ := page["price_unverified"].([]any)
+		page["price_unverified_count"] = len(unknown)
+	}
 	if tool == "search_accommodations" {
 		matching, booking, final := 0, 0, 0
 		for _, raw := range rows {
@@ -362,7 +349,7 @@ func persistPageDetails(page map[string]any) bool {
 
 func shortSearchCard(row map[string]any) map[string]any {
 	short := map[string]any{"detail_id": row["detail_id"], "truncated": true}
-	for _, k := range []string{"name", "property_name", "vehicle_name", "title", "type", "provider", "duration", "stops", "price", "total_price", "currency", "criteria_matched", "booking_ready", "final_trip_cost_ready"} {
+	for _, k := range []string{"name", "property_name", "vehicle_name", "title", "type", "provider", "duration", "stops", "price", "total_price", "currency", "price_reason", "criteria_matched", "booking_ready", "final_trip_cost_ready"} {
 		if v, ok := row[k]; ok && encodedSize(v) < 1024 {
 			short[k] = v
 		}

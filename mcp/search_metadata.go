@@ -20,7 +20,6 @@ type captureKey struct{}
 type searchCapture struct {
 	compact       bool
 	tool          string
-	pinned        map[int]bool
 	explicitOrder bool
 	extra         []ContentBlock
 	route         *searchRoute
@@ -51,7 +50,7 @@ func searchCategory(name string) sources.Category {
 func searchSections(category sources.Category) []string {
 	switch category {
 	case sources.Hotels:
-		return []string{"hotels", "offers", "candidates", "monthly_alternatives", "date_alternatives", "rejected_offers"}
+		return []string{"hotels", "offers", "candidates", "monthly_alternatives", "date_alternatives", "rejected_offers", "price_unverified"}
 	case sources.Flights:
 		return []string{"flights"}
 	case sources.Ground:
@@ -71,6 +70,10 @@ func withSearchMetadata(tool ToolDef) ToolDef {
 	props, _ := schema["properties"].(map[string]any)
 	if props == nil {
 		return tool
+	}
+	if stayBudgetTool(tool.Name) {
+		props["price_unverified"] = schemaArrayDesc("Candidates without a comparable price, excluded from matches. See price_reason.", schemaObject())
+		props["price_unverified_count"] = schemaIntDesc("Unverified price rows on this page.")
 	}
 	props["observed_sellers"] = map[string]any{"type": "object", "additionalProperties": schemaStringArray(), "description": "Unique seller names by channel in this search before the response-size limit."}
 	tool.Description += " Open one result with get_details(detail_id). If the ID expires, use that row's source_refs and its detail_params when present; otherwise use the response's detail_params."

@@ -115,6 +115,7 @@ func FinalizeHotelResultPriceTrust(h *HotelResult, preferredCurrency string, now
 			h.PriceScope = "entire_party"
 		}
 		h.Currency = selected.Currency
+		h.OriginalPrice, h.OriginalCurrency, h.ExchangeRateDate = 0, "", ""
 		// The headline credits the quote the trust rule picked; cheapest_source
 		// below may name a cheaper, less trusted one.
 		h.HeadlineProvider = selected.Provider
@@ -125,6 +126,7 @@ func FinalizeHotelResultPriceTrust(h *HotelResult, preferredCurrency string, now
 		h.PriceWarnings = withoutString(h.PriceWarnings, PriceWarningCurrencyNotConverted)
 		if preferredCurrency != "" && h.Currency != preferredCurrency {
 			if amount, ok := convertPrice(convert, h.Price, h.Currency, preferredCurrency); ok {
+				h.OriginalPrice, h.OriginalCurrency = h.Price, h.Currency
 				h.Price, h.Currency = amount, preferredCurrency
 			} else {
 				h.PriceWarnings = appendUniqueString(h.PriceWarnings, PriceWarningCurrencyNotConverted)

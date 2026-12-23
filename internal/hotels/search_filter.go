@@ -171,11 +171,6 @@ func filterByStars(hotels []models.HotelResult, minStars int) []models.HotelResu
 // For one fixed stay, monetary sorts can use the same provider ranking
 // before page limits. The OpenBNB bridge receives the original field.
 func nativeHotelOrder(opts HotelSearchOptions) string {
-	if strings.TrimSpace(opts.Sort) == "" && strings.TrimSpace(opts.SortOrder) == "" {
-		// An implicit default still permits providers' ordinary discovery
-		// modes, including Google's diverse multi-page exploration.
-		return ""
-	}
 	order, direction := sources.NormalizeHotelSort(opts.Sort, opts.SortOrder)
 	if order == "price" || order == "cheapest" || order == "nightly_price" || order == "total_price" {
 		if direction == "desc" {
@@ -734,6 +729,11 @@ func normalizeHotelCurrencies(ctx context.Context, hotels []models.HotelResult, 
 			continue
 		}
 		if converted, ok := conv(ctx, h.Price, h.Currency, target); ok && converted > 0 {
+			factor := converted / h.Price
+			h.OriginalPrice, h.OriginalCurrency = h.Price, h.Currency
+			h.NightlyPrice *= factor
+			h.TotalPrice *= factor
+			h.PerNightKey *= factor
 			h.Price = converted
 			h.Currency = target
 			h.ComparablePrice = converted

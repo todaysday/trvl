@@ -120,6 +120,18 @@ func TestReplyBudgetReverifyAccommodation(t *testing.T) {
 	assertEvidenceMatchesOffers(t, got.structured)
 }
 
+func TestReplyBudgetReverifyExcludesOutOfRangeRooms(t *testing.T) {
+	stubBudgetAccRooms(t, 2, 0)
+	args := budgetReverifyArgs(map[string]any{"min_price": 0, "max_price": 1})
+	got := callGroundTool(t, "search_accommodations", args)
+	if got.isError {
+		t.Fatalf("isError: %s", got.errText)
+	}
+	if len(offerIDs(got.structured, "offers")) != 0 {
+		t.Fatalf("out-of-range reverified room retained: offers=%v", offerIDs(got.structured, "offers"))
+	}
+}
+
 func TestReplyBudgetReverifySelectors(t *testing.T) {
 	stubBudgetAccRooms(t, 60, 1000)
 

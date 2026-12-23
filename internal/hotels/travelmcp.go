@@ -121,7 +121,8 @@ func bridgeHotelRequest(location string, opts HotelSearchOptions) travelmcp.Hote
 		Adults: max(1, opts.Guests-len(opts.ChildrenAges)), ChildrenAges: append([]int(nil), opts.ChildrenAges...), Rooms: opts.Rooms, MaxPages: opts.MaxPages,
 		Currency: opts.Currency, Sort: opts.Sort, PropertyType: opts.PropertyType,
 		Amenities: filters, MinPrice: opts.MinPrice, MaxPrice: opts.MaxPrice,
-		MinRating: opts.MinRating, Stars: opts.Stars, RefundableRequired: opts.RefundableRequired || opts.FreeCancellation,
+		SeparateUnverified: opts.SeparateUnverified,
+		MinRating:          opts.MinRating, Stars: opts.Stars, RefundableRequired: opts.RefundableRequired || opts.FreeCancellation,
 		MinBedrooms: opts.MinBedrooms, MinBeds: opts.MinBeds, MinBathrooms: opts.MinBathrooms,
 	}
 }

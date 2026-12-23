@@ -11,3 +11,6 @@ Verification passed with go test -short for mcp, internal/detailcache, internal/
 Code Simplifier review for .17 — kept a single page engine and direct ground route projection. Updated the release gate to exercise both modes and removed obsolete test selectors.
 Search rates — reviewed shared immutable table and outward rounding. Short destinations and hotels tests passed, including focused native budget tests.
 Budget validation — kept one guard for direct and routed calls. Explicit currency survives travel, zero minimum survives preferences. go test -short ./mcp passed.
+Hotel and flight result pins no longer move later-price recommendations ahead of earlier results during pagination. Page order follows search order across continuations; focused hotel/flight page test passed.
+Booking pagination — sequential 25-row offsets, explicit page cap, cross-page deduplication, and repeated-page stop. Focused tests cover raw offsets and repeat detection.
+Code Simplifier — shared budget classification for seller and room checks. Checked undated units, alternative dates and cross-page order. Short MCP suite passed, including both modes with only unverified rows.

@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-var searchRenderSections = map[string]bool{"hotels": true, "offers": true, "candidates": true, "rejected_offers": true, "monthly_alternatives": true, "date_alternatives": true, "split_stays": true, "flights": true, "routes": true, "budget_unverified": true, "cabin_unverified": true}
+var searchRenderSections = map[string]bool{"hotels": true, "price_unverified": true, "offers": true, "candidates": true, "rejected_offers": true, "monthly_alternatives": true, "date_alternatives": true, "split_stays": true, "flights": true, "routes": true, "budget_unverified": true, "cabin_unverified": true}
 
 // renderSearchContent keeps cards in exactly one response channel. The input is
 // already sanitized and is never modified.

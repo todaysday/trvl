@@ -153,7 +153,7 @@ func HotelSortCapabilities(source string) HotelSortingCapabilities {
 		add("distance", "asc", "distance_a", "")
 		cap.Limitations = []string{"no_native_ascending_rating", "no_native_ascending_stars", "no_native_descending_distance"}
 	case "trivago":
-		cap.Limitations = []string{"public_search_schema_has_no_sort_argument", "price_always_ascending_with_trivago", "additional_searches_use_ascending_price_bands"}
+		cap.Limitations = []string{"public_search_schema_has_no_sort_argument", "additional_searches_use_ascending_price_bands"}
 	case "openbnb":
 		cap.Limitations = []string{"bridge_sorts_cards_after_source_pagination"}
 	case "blueground":
@@ -175,18 +175,12 @@ func HotelSortCapabilities(source string) HotelSortingCapabilities {
 
 func HotelOrderingFor(source, sort, order string, context ...HotelOrderingContext) HotelOrdering {
 	source = canonical(source)
-	rawSort := strings.ToLower(strings.TrimSpace(sort))
-	rawOrder := strings.ToLower(strings.TrimSpace(order))
 	sort, order = NormalizeHotelSort(sort, order)
 	cap := HotelSortCapabilities(source)
 	result := HotelOrdering{Sort: sort, SortOrder: order, Scope: OrderingFetchedResults, Limitations: cap.Limitations}
 	key := sort
 	if key == "cheapest" || key == "nightly_price" || key == "total_price" {
 		key = "price"
-	}
-	if rawSort == "" && rawOrder == "" && hotelSortMember(source, "booking", "hotelscombined", "uniplaces", "landing", "housinganywhere") {
-		result.Limitations = append(result.Limitations, "implicit_default_keeps_source_discovery_order")
-		return result
 	}
 	if source == "google_hotels" && (len(context) == 0 || !context[0].GoogleRPC) {
 		// Area and by-name fallback requests can share the same result status.
@@ -241,13 +235,4 @@ func hotelOrderingFallback(result HotelOrdering) HotelOrdering {
 		result.Limitations = append(result.Limitations, "requested_order_not_comparable_locally_source_order_preserved")
 	}
 	return result
-}
-
-func hotelSortMember(value string, choices ...string) bool {
-	for _, choice := range choices {
-		if choice == value {
-			return true
-		}
-	}
-	return false
 }

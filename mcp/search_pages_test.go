@@ -37,12 +37,25 @@ func TestSearchPagesPinnedRowsAndExpiry(t *testing.T) {
 			}
 			original := token
 			seen := map[string]bool{}
+			lastPrice := -1.0
 			add := func(m map[string]any) {
 				for _, s := range rowNames(m, kind, field) {
 					if s == "" || seen[s] {
 						t.Fatal("missing/duplicate result")
 					}
 					seen[s] = true
+				}
+				rows, _ := m[kind].([]any)
+				for _, raw := range rows {
+					row := raw.(map[string]any)
+					price, ok := row["price"].(float64)
+					if !ok {
+						t.Fatalf("missing price in %s row: %v", kind, row)
+					}
+					if price < lastPrice {
+						t.Fatalf("%s page price order regressed: %.2f after %.2f", kind, price, lastPrice)
+					}
+					lastPrice = price
 				}
 			}
 			add(body)

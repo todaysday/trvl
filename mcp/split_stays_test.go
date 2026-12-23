@@ -164,3 +164,20 @@ func TestSplitStayRequirementsAndReplyLimit(t *testing.T) {
 		t.Fatal("lost split pair within full JSON budget")
 	}
 }
+
+func TestSplitSegmentRequiresNightlyBudgetAfterRoomVerification(t *testing.T) {
+	orig := searchHotelsFunc
+	t.Cleanup(func() { searchHotelsFunc = orig })
+	searchHotelsFunc = func(_ context.Context, _ string, _ hotels.HotelSearchOptions) (*models.HotelSearchResult, error) {
+		h := splitRoomFixture("budget", "booking", "2027-01-01", "2027-01-05", 404)
+		return &models.HotelSearchResult{Success: true, Hotels: []models.HotelResult{h}}, nil
+	}
+	req := hotelSearchRequest{Location: "test", CheckIn: "2027-01-01", CheckOut: "2027-01-05", Options: hotels.HotelSearchOptions{
+		Currency: "USD", MinPrice: 50, MaxPrice: 100, SeparateUnverified: true,
+	}}
+	need := models.AccommodationNeed{CheckIn: req.CheckIn, CheckOut: req.CheckOut, Adults: 2, Rooms: 1, Currency: "USD"}
+	rows, incomplete := searchSplitSegment(context.Background(), req, need, 0)
+	if incomplete || len(rows) != 0 {
+		t.Fatalf("over-budget room quote retained: incomplete=%v rows=%+v", incomplete, rows)
+	}
+}

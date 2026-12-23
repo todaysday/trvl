@@ -1,7 +1,11 @@
 package mcp
 
 import (
+	"context"
 	"fmt"
+	"github.com/MikkoParkkola/trvl/internal/destinations"
+	"github.com/MikkoParkkola/trvl/internal/hotels"
+	"github.com/MikkoParkkola/trvl/internal/models"
 	"math"
 	"strings"
 
@@ -27,4 +31,39 @@ func validateStayBudget(args map[string]any) error {
 		}
 	}
 	return nil
+}
+
+// Compare the whole stay before rounding a displayed nightly average.
+func stayOfferBudget(ctx context.Context, o models.AccommodationOffer, opts hotels.HotelSearchOptions) string {
+	if !opts.SeparateUnverified {
+		return ""
+	}
+	nights := float64(stayNights(opts.CheckIn, opts.CheckOut))
+	if nights <= 0 {
+		return "unknown_basis"
+	}
+	total := o.TotalPrice
+	if total <= 0 {
+		total = o.NightlyPrice * nights
+	}
+	if total <= 0 {
+		if o.LeadInPrice > 0 {
+			return "unknown_basis"
+		}
+		return "missing_price"
+	}
+	if o.Currency == "" {
+		return "currency_mismatch"
+	}
+	value, code := destinations.ConvertCurrency(ctx, total, strings.ToUpper(o.Currency), opts.Currency)
+	if code != opts.Currency {
+		return "currency_mismatch"
+	}
+	if value < opts.MinPrice*nights || value > opts.MaxPrice*nights {
+		return "outside"
+	}
+	if o.ChargeStatus.Approximate {
+		return "incomplete_quote"
+	}
+	return ""
 }

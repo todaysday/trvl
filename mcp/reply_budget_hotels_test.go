@@ -31,8 +31,7 @@ func budgetHotel(i int, price, rating float64, pad int) models.HotelResult {
 }
 
 // budgetHotelFixture returns n hotels sorted cheapest first, rated 7.0, except
-// the last (priciest) one, which is the highest rated: a naive tail cut would
-// drop the hotel the summary names.
+// the last (priciest) one, which is the highest rated.
 func budgetHotelFixture(n, pad int) []models.HotelResult {
 	rows := make([]models.HotelResult, n)
 	for i := range rows {
@@ -106,19 +105,19 @@ func TestReplyBudgetSearchHotels(t *testing.T) {
 			if c := bodyInt(body, "count"); c != len(names) {
 				t.Errorf("count = %d, want the %d rows in this response", c, len(names))
 			}
-			for _, want := range []string{"Hotel 000", "Hotel 299"} {
-				if !slices.Contains(names, want) {
-					t.Errorf("%s (named by the summary) was cut", want)
-				}
+			if names[0] != "Hotel 000" {
+				t.Errorf("first hotel = %q, want cheapest Hotel 000", names[0])
+			}
+			if slices.Contains(names, "Hotel 299") || strings.Contains(got.userText, "Hotel 299") {
+				t.Errorf("later highest-rated hotel absent from first page but still mentioned: %q", got.userText)
 			}
 			assertFullSearchSummary(t, got)
 		})
 	}
 }
 
-// TestReplyBudgetHotelsPinsCurrencyAwareLeadIn: under sort=rating the lead-in
-// sits last, and a nominally cheaper unconverted foreign price must not take
-// its pin.
+// Under sort=rating, the lead-in hotel sits after the first page and must not
+// be promoted ahead of earlier results.
 func TestReplyBudgetHotelsPinsCurrencyAwareLeadIn(t *testing.T) {
 	rows := make([]models.HotelResult, 300)
 	for i := range rows {
@@ -133,8 +132,11 @@ func TestReplyBudgetHotelsPinsCurrencyAwareLeadIn(t *testing.T) {
 	}
 	assertSearchResultUnder200K(t, got)
 	names := rowNames(got.structured, "hotels", "name")
-	if !slices.Contains(names, "Hotel 299") {
-		t.Errorf("the EUR 25 lead-in hotel was cut; shown %d rows", len(names))
+	if len(names) == 0 || names[0] != "Hotel 000" || slices.Contains(names, "Hotel 299") {
+		t.Errorf("rating order changed on first page: %v", names)
+	}
+	if strings.Contains(got.userText, "Hotel 299") {
+		t.Errorf("absent EUR 25 lead-in hotel still mentioned: %q", got.userText)
 	}
 }
 
@@ -168,8 +170,8 @@ func TestReplyBudgetHotelsUnderBudgetUnchanged(t *testing.T) {
 	}
 }
 
-// TestReplyBudgetHotelsFloor drives the cut to its floor: only the two pinned
-// rows fit, and they are what ships.
+// TestReplyBudgetHotelsFloor keeps an ordered prefix and leaves later rows on
+// continuation pages when only large cards fit.
 func TestReplyBudgetHotelsFloor(t *testing.T) {
 	stubHotelSearch(t, budgetHotelFixture(300, 20_000))
 	got := callGroundTool(t, "search_hotels", budgetHotelArgs)
@@ -178,8 +180,11 @@ func TestReplyBudgetHotelsFloor(t *testing.T) {
 	}
 	assertSearchResultUnder200K(t, got)
 	names := rowNames(got.structured, "hotels", "name")
-	if !slices.Contains(names, "Hotel 000") || !slices.Contains(names, "Hotel 299") {
-		t.Errorf("page lost pinned hotels: %v", names)
+	if len(names) == 0 || names[0] != "Hotel 000" || slices.Contains(names, "Hotel 299") {
+		t.Errorf("first page is not an ordered prefix: %v", names)
+	}
+	if argString(replyBody(t, got), "next_page_token") == "" {
+		t.Fatal("expected remaining hotels on continuation pages")
 	}
 }
 

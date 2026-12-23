@@ -98,7 +98,7 @@ func GoogleRPCSearch(opts HotelSearchOptions) bool {
 	}
 	switch nativeHotelOrder(opts) {
 	case "price", "cheapest", "expensive":
-		return opts.DefaultSort
+		return opts.DefaultSort || opts.Sort == "" && opts.SortOrder == ""
 	}
 	return true
 }
@@ -108,7 +108,7 @@ func googleRPCSort(opts HotelSearchOptions) any {
 	key, order := sources.NormalizeHotelSort(opts.Sort, opts.SortOrder)
 	switch key {
 	case "cheapest", "price", "total_price", "nightly_price":
-		if order == "asc" && (opts.Sort != "" || opts.SortOrder != "") {
+		if order == "asc" {
 			return 3
 		}
 	case "rating":

@@ -19,6 +19,7 @@ import (
 )
 
 type HotelRequest struct {
+	SeparateUnverified bool `json:"-"`
 	// OpenBNB accepts zero coordinates and a literal zero total budget.
 	PlaceID, Cursor, SortOrder                                 string
 	NELat, NELng, SWLat, SWLng, MaxTotalPrice                  *float64

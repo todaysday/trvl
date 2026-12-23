@@ -14,8 +14,8 @@ import (
 )
 
 func TestNativePriceDirectionMatchesFinalMonetaryOrder(t *testing.T) {
-	if nativeHotelOrder(HotelSearchOptions{}) != "" {
-		t.Fatal("implicit discovery default was replaced by an explicit native sort")
+	if nativeHotelOrder(HotelSearchOptions{}) != "cheapest" {
+		t.Fatal("implicit default must request the cheapest source order")
 	}
 	for _, key := range []string{"price", "cheapest", "nightly_price", "total_price"} {
 		opts := HotelSearchOptions{Sort: key, SortOrder: "desc", CheckIn: "2027-03-01", CheckOut: "2027-03-05", Currency: "EUR"}

@@ -236,19 +236,8 @@ func buildHotelSearchRequest(args map[string]any) (hotelSearchRequest, error) {
 		return hotelSearchRequest{}, err
 	}
 	// Resolve the order once for discovery, verification and saved pages.
-	// Google still distinguishes ordinary discovery from an explicit price sort.
 	if opts.Sort == "" {
 		opts.Sort, opts.DefaultSort = hotels.DefaultDatedSort, true
-	}
-
-	if sources.Allows(selected, "trivago") {
-		switch opts.Sort {
-		case "expensive", "price", "total_price", "nightly_price":
-			if opts.Sort == "expensive" {
-				opts.Sort = "price"
-			}
-			opts.SortOrder = "asc"
-		}
 	}
 
 	// Apply user preferences when MCP caller hasn't set these explicitly.
@@ -348,6 +337,7 @@ func handleSearchHotels(ctx context.Context, args map[string]any, elicit ElicitF
 		return nil, nil, err
 	}
 
+	req.Options.SeparateUnverified = req.Options.MaxPrice > 0
 	note := hotelOfferNote(ctx, offerRegistry.Load(), elicit) // #912: ask before searching
 	result, err := runHotelSearch(ctx, req)
 	if err != nil {
@@ -358,15 +348,6 @@ func handleSearchHotels(ctx context.Context, args map[string]any, elicit ElicitF
 	captureHotels(ctx, req, result.Hotels)
 	suggestions := staySuggestions(ctx, "search_hotels", args, result, req.Options)
 
-	if c, ok := ctx.Value(captureKey{}).(*searchCapture); ok {
-		pins := hotelSummaryPins(result.Hotels)
-		c.pinned = map[int]bool{}
-		for i, h := range result.Hotels {
-			if pins[hotelPinKey(h)] {
-				c.pinned[i] = true
-			}
-		}
-	}
 	resp := hotelSearchResponse{HotelSearchResult: result, Suggestions: suggestions}
 	return withOfferNote(note, nil), resp, nil
 }

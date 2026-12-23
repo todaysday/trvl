@@ -236,6 +236,9 @@ func searchSplitSegment(ctx context.Context, req hotelSearchRequest, need models
 		now := time.Now()
 		rooms := roomTypesFromHotelSearchInventory(*h, need, now)
 		for _, q := range accommodationOffersFromRooms(*h, rooms, need, now) {
+			if why := stayOfferBudget(ctx, q, *opts); why != "" {
+				continue
+			}
 			if !validSplitOffer(q, need, *opts) {
 				continue
 			}

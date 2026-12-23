@@ -179,16 +179,21 @@ const PriceWarningMonthlyRequiresLongerStay = "monthly_requires_longer_stay"
 
 // HotelResult represents a single hotel from a search.
 type HotelResult struct {
-	Name          string               `json:"name"`
-	HotelID       string               `json:"hotel_id"`
-	SourceRefs    []SourceRef          `json:"source_refs,omitempty"`
-	SourceDetails []HotelSourceDetails `json:"source_details,omitempty"`
-	Rating        float64              `json:"rating"`
-	RatingScale   float64              `json:"rating_scale,omitempty"`
-	ReviewCount   int                  `json:"review_count"`
-	Stars         int                  `json:"stars"`
-	Price         float64              `json:"price"` // Headline price: the most trusted source quote (see HeadlineProvider)
-	Currency      string               `json:"currency"`
+	PriceReason      string               `json:"price_reason,omitempty"`
+	OriginalPrice    float64              `json:"original_price,omitempty"`
+	OriginalCurrency string               `json:"original_currency,omitempty"`
+	OriginalSection  string               `json:"original_section,omitempty"`
+	ExchangeRateDate string               `json:"exchange_rate_date,omitempty"`
+	Name             string               `json:"name"`
+	HotelID          string               `json:"hotel_id"`
+	SourceRefs       []SourceRef          `json:"source_refs,omitempty"`
+	SourceDetails    []HotelSourceDetails `json:"source_details,omitempty"`
+	Rating           float64              `json:"rating"`
+	RatingScale      float64              `json:"rating_scale,omitempty"`
+	ReviewCount      int                  `json:"review_count"`
+	Stars            int                  `json:"stars"`
+	Price            float64              `json:"price"` // Headline price: the most trusted source quote (see HeadlineProvider)
+	Currency         string               `json:"currency"`
 	// These amounts preserve the provider's currency and party scope. Only a
 	// known unit and a dated stay justify computing the other amount.
 	NightlyPrice float64 `json:"nightly_price,omitempty"`
@@ -280,6 +285,7 @@ type HotelSearchMetadata struct {
 
 // HotelSearchResult is the top-level response for a hotel search.
 type HotelSearchResult struct {
+	PriceUnverified []HotelResult `json:"price_unverified,omitempty"`
 	// Render the provider's search coverage and alternatives separately,
 	// never inside generic provider health reports.
 	SearchMetadata *HotelSearchMetadata `json:"-"`

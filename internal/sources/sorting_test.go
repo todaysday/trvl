@@ -113,11 +113,11 @@ func TestGoogleOrderingDoesNotInferActualSearchScope(t *testing.T) {
 	}
 }
 
-func TestImplicitSourceDefaultsDoNotClaimPricePreselection(t *testing.T) {
-	for _, source := range []string{"booking", "hotelscombined", "uniplaces", "landing", "housinganywhere"} {
-		got := HotelOrderingFor(source, "", "")
-		if got.Scope != OrderingFetchedResults || got.SourceOrder != "" || !slices.Contains(got.Limitations, "implicit_default_keeps_source_discovery_order") {
-			t.Errorf("%s implicit default claimed native price: %+v", source, got)
+func TestImplicitSourceDefaultsRequestPricePreselection(t *testing.T) {
+	for _, source := range []string{"booking", "hotelscombined", "uniplaces", "landing", "housinganywhere", "agoda", "anyplace", "flatio", "spotahome", "google_hotels"} {
+		got := HotelOrderingFor(source, "", "", HotelOrderingContext{Dated: true, GoogleRPC: true})
+		if got.SourceOrder == "" || got.SortOrder != "asc" {
+			t.Errorf("%s implicit default omitted native price: %+v", source, got)
 		}
 	}
 }

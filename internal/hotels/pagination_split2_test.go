@@ -130,7 +130,7 @@ func TestSearchHotelsWithClient_CaseInsensitiveDedup(t *testing.T) {
 
 // --- Multi-sort diversity ---
 
-func TestSearchHotelsWithClient_SortDiversityAddsUniqueHotels(t *testing.T) {
+func TestSearchHotelsWithClient_DefaultUsesPriceSort(t *testing.T) {
 	// Simulate a server where different sort orders return different hotels.
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(200)
@@ -159,9 +159,8 @@ func TestSearchHotelsWithClient_SortDiversityAddsUniqueHotels(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	// Should have 4 unique hotels: A, B from default + C from sort=3 + D from sort=8.
-	if result.Count != 4 {
-		t.Errorf("expected 4 unique hotels from sort diversity, got %d", result.Count)
+	if result.Count != 1 || result.Hotels[0].Name != "Hotel D" {
+		t.Errorf("expected price-sorted Hotel D, got %d", result.Count)
 		for _, h := range result.Hotels {
 			t.Logf("  got: %s", h.Name)
 		}

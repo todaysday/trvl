@@ -13,8 +13,9 @@ import (
 )
 
 type accommodationSearchResponse struct {
-	SplitStays                 []splitStay      `json:"split_stays,omitempty"`
-	SplitStaySearch            *splitStaySearch `json:"split_stay_search,omitempty"`
+	PriceUnverified            []models.HotelResult `json:"price_unverified,omitempty"`
+	SplitStays                 []splitStay          `json:"split_stays,omitempty"`
+	SplitStaySearch            *splitStaySearch     `json:"split_stay_search,omitempty"`
 	searchMetadata             *models.HotelSearchMetadata
 	Success                    bool                           `json:"success"`
 	Need                       models.AccommodationNeed       `json:"need"`
@@ -88,6 +89,7 @@ var (
 // output, collected by a worker so the shortlist can be verified concurrently
 // while the final merge preserves deterministic candidate order.
 type accommodationVerifyResult struct {
+	unknown   *models.HotelResult
 	rooms     []hotels.RoomType
 	candidate accommodationCandidate
 	offers    []models.AccommodationOffer
@@ -269,7 +271,7 @@ func accommodationEvidenceSchema() map[string]interface{} {
 // here cover one date range. Monthly and flexible dates have separate lists.
 func sortStayOffers(offers, rejected []models.AccommodationOffer, candidates []models.HotelResult, opts hotels.HotelSearchOptions, need models.AccommodationNeed) {
 	offerSort := opts.Sort
-	if offerSort == "total_price" || offerSort == "nightly_price" {
+	if offerSort == "price" || offerSort == "total_price" || offerSort == "nightly_price" {
 		offerSort = "price"
 		if opts.SortOrder == "desc" {
 			offerSort = "expensive"
@@ -293,6 +295,7 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 	}
 	// Unlike a plain hotel listing, the stay planner uses room evidence
 	// for both the full stay and each independently priced segment.
+	req.Options.SeparateUnverified = req.Options.MaxPrice > 0
 	req.Options.EnrichRooms = argBool(normalizedArgs, "enrich_rooms", true)
 	// Discovery may compare a longer lease. Room verification keeps the
 	// originally requested dates and never consumes an extended quote.
@@ -422,6 +425,18 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 					res.candidate.OfferCount = len(roomOffers)
 					for _, offer := range roomOffers {
 						offer = withAccommodationPriceShockWarning(hotel, offer)
+						if why := stayOfferBudget(ctx, offer, req.Options); why != "" && (offer.CriteriaMatched || propertyEstimate(need, offer)) {
+							if why != "outside" && res.unknown == nil {
+								row := hotel
+								row.PriceReason = why
+								row.OriginalSection = "offers"
+								row.Currency = offer.Currency
+								row.NightlyPrice, row.TotalPrice = offer.NightlyPrice, offer.TotalPrice
+								row.Price, row.PriceBasis = offer.NightlyPrice, offer.PriceBasis
+								res.unknown = &row
+							}
+							continue
+						}
 						if offer.CriteriaMatched {
 							res.candidate.MatchingOfferCount++
 							res.offers = append(res.offers, offer)
@@ -453,6 +468,9 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 		return nil, nil, err
 	}
 	for _, res := range perHotel {
+		if res.unknown != nil && len(res.offers) == 0 {
+			result.PriceUnverified = append(result.PriceUnverified, *res.unknown)
+		}
 		captureSellers(ctx, res.rooms)
 		offers = append(offers, res.offers...)
 		rejected = append(rejected, res.rejected...)
@@ -504,6 +522,7 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 		Warnings:                   accommodationSearchWarnings(result, offers, rejected, evidence, len(candidateHotels)),
 		MaxDistanceKm:              result.MaxDistanceKm,
 		UnpricedOmitted:            result.UnpricedOmitted,
+		PriceUnverified:            result.PriceUnverified,
 		FartherOmitted:             result.FartherOmitted,
 		Error:                      result.Error,
 	}
@@ -627,12 +646,25 @@ func handleReverifyAccommodation(ctx context.Context, req hotelSearchRequest, ne
 
 	offers := make([]models.AccommodationOffer, 0, len(roomOffers))
 	rejected := make([]models.AccommodationOffer, 0, len(roomOffers))
+	priceUnverified := make([]models.HotelResult, 0, 1)
 	evidence := make([]models.AccommodationEvidence, 0, len(roomOffers)+1)
 	for _, offer := range roomOffers {
 		if selectorSet && !accommodationOfferMatchesSelector(offer, offerID, roomName) {
 			continue
 		}
 		offer = withAccommodationPriceShockWarning(hotel, offer)
+		if why := stayOfferBudget(ctx, offer, req.Options); why != "" && (offer.CriteriaMatched || propertyEstimate(need, offer)) {
+			if why != "outside" && len(priceUnverified) == 0 {
+				row := hotel
+				row.PriceReason = why
+				row.OriginalSection = "offers"
+				row.Currency = offer.Currency
+				row.NightlyPrice, row.TotalPrice = offer.NightlyPrice, offer.TotalPrice
+				row.Price, row.PriceBasis = offer.NightlyPrice, offer.PriceBasis
+				priceUnverified = append(priceUnverified, row)
+			}
+			continue
+		}
 		status := "reverified_rejected"
 		if offer.CriteriaMatched {
 			status = "reverified_match"
@@ -664,17 +696,18 @@ func handleReverifyAccommodation(ctx context.Context, req hotelSearchRequest, ne
 
 	sortStayOffers(offers, rejected, []models.HotelResult{hotel}, req.Options, need)
 	resp := accommodationSearchResponse{
-		Success:        availability == nil || availability.Success,
-		Need:           need,
-		Count:          len(offers),
-		MatchingCount:  len(offers),
-		CandidateCount: 1,
-		TotalAvailable: 1,
-		Offers:         offers,
-		RejectedOffers: rejected,
-		Candidates:     []accommodationCandidate{candidate},
-		Evidence:       evidence,
-		Warnings:       reverifiedAccommodationWarnings(offers, rejected, evidence, selectorSet),
+		Success:         availability == nil || availability.Success,
+		Need:            need,
+		Count:           len(offers),
+		MatchingCount:   len(offers),
+		CandidateCount:  1,
+		TotalAvailable:  1,
+		Offers:          offers,
+		RejectedOffers:  rejected,
+		Candidates:      []accommodationCandidate{candidate},
+		Evidence:        evidence,
+		Warnings:        reverifiedAccommodationWarnings(offers, rejected, evidence, selectorSet),
+		PriceUnverified: priceUnverified,
 	}
 	for _, offer := range offers {
 		if offer.BookingReadyStatus {

@@ -102,6 +102,7 @@ const DefaultDatedSort = "total_price"
 
 // HotelSearchOptions configures a hotel search.
 type HotelSearchOptions struct {
+	SeparateUnverified bool
 	// Per-provider local report. Never shared across concurrent providers.
 	pageCoverage *hotelPageCoverage
 	// A name search with an explicit city uses this for free-text backends.
@@ -440,7 +441,9 @@ googleSearch:
 	// successful probe. Zero results without an error counts as success.
 	addAux := func(id, name, source string, search func(context.Context, string, HotelSearchOptions) ([]models.HotelResult, error)) {
 		var timeout time.Duration
-		if (id == "agoda" || id == "trivago") && opts.MaxPages > 1 {
+		if id == "trivago" || id == "wunderflats" || id == "blueground" {
+			timeout = sharedHotelSearchTimeout
+		} else if id == "agoda" && opts.MaxPages > 1 {
 			timeout = time.Duration(min(opts.MaxPages, 5)) * hotelAuxProviderTimeout
 		}
 		auxTasks = append(auxTasks, hotelAuxTask{
@@ -765,10 +768,22 @@ googleSearch:
 		}
 	}
 
+	var unknown []models.HotelResult
 	if searchMetadata != nil && len(searchMetadata.Alternatives) > 0 {
 		// The same local criteria apply, but these quotes keep their own
 		// dates, price units and provider order. Never deduplicate by listing.
-		alts, _ := filterHotelsCounted(slices.Clone(searchMetadata.Alternatives), opts)
+		alts := make([]models.HotelResult, 0, len(searchMetadata.Alternatives))
+		for _, alt := range searchMetadata.Alternatives {
+			dates := opts
+			if len(alt.Sources) > 0 {
+				dates.CheckIn, dates.CheckOut = alt.Sources[0].CheckIn, alt.Sources[0].CheckOut
+			}
+			matched, _, _ := partitionBudget(ctx, []models.HotelResult{alt}, dates, &unknown)
+			alts = append(alts, matched...)
+		}
+		for i := range unknown {
+			unknown[i].OriginalSection = "date_alternatives"
+		}
 		for i := range alts {
 			alts[i].AdultsOnly = alts[i].AdultsOnly || models.IsAdultsOnly(alts[i].Name, alts[i].Description)
 		}
@@ -777,7 +792,7 @@ googleSearch:
 	if noExactOnGoogleFailure {
 		statuses := coalesceProviderStatuses(providerStatuses)
 		return &models.HotelSearchResult{
-			Hotels: []models.HotelResult{}, ProviderStatuses: statuses,
+			Hotels: []models.HotelResult{}, PriceUnverified: unknown, ProviderStatuses: statuses,
 			SearchMetadata: searchMetadata,
 			Completeness:   models.ComputeCompleteness(statuses),
 		}, googlePrimaryErr
@@ -794,7 +809,7 @@ googleSearch:
 	}
 
 	// Apply post-filters.
-	hotels, farther, unpriced := filterHotelRows(hotels, opts)
+	hotels, farther, unpriced := partitionBudget(ctx, hotels, opts, &unknown)
 	// The cap is only applied when the centre is known (same test as the filter).
 	appliedCapKm := 0.0
 	if opts.CenterLat != 0 || opts.CenterLon != 0 {
@@ -847,7 +862,7 @@ googleSearch:
 		annotateMonthlyRows(hotels, opts)
 		// A new verified price can cross a requested budget boundary.
 		var newlyUnpriced int
-		hotels, _, newlyUnpriced = filterHotelRows(hotels, opts)
+		hotels, _, newlyUnpriced = partitionBudget(ctx, hotels, opts, &unknown)
 		unpriced += newlyUnpriced
 		sortHotelSearch(hotels, opts)
 	}
@@ -891,12 +906,13 @@ googleSearch:
 	annotateHotelConfidence(hotels, time.Now())
 
 	result := &models.HotelSearchResult{
-		Success:          hotelSourcesAnswered(providerStatuses, len(hotels)),
+		Success:          hotelSourcesAnswered(providerStatuses, len(hotels)+len(unknown)),
 		Count:            len(hotels),
 		TotalAvailable:   totalAvailable,
 		MaxDistanceKm:    appliedCapKm,
 		FartherOmitted:   farther,
 		UnpricedOmitted:  unpriced,
+		PriceUnverified:  unknown,
 		MonthlyOmitted:   monthlyOmitted,
 		Hotels:           hotels,
 		ProviderStatuses: providerStatuses,
@@ -915,6 +931,10 @@ func cloneHotelSearchResult(shared *models.HotelSearchResult) *models.HotelSearc
 	// mutate nested hotel slices, so each caller needs an independent deep copy.
 	cp := *shared
 	cp.SearchMetadata = shared.SearchMetadata.Clone()
+	cp.PriceUnverified = slices.Clone(shared.PriceUnverified)
+	for i, h := range cp.PriceUnverified {
+		cp.PriceUnverified[i] = h.Clone()
+	}
 	if shared.Hotels != nil {
 		cp.Hotels = make([]models.HotelResult, len(shared.Hotels))
 		for i, hotel := range shared.Hotels {

@@ -502,10 +502,6 @@ func handleSearchFlights(ctx context.Context, args map[string]any, elicit Elicit
 		}
 	}
 
-	if c, ok := ctx.Value(captureKey{}).(*searchCapture); ok && len(result.Flights) > 0 && opts.SortBy == models.SortCheapest {
-		cheapest, nonstop := flightSummaryPicks(result.Flights)
-		c.pinned = map[int]bool{cheapest: true, nonstop: true}
-	}
 	return nil, resp, nil
 }
 

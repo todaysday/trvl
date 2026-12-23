@@ -11,7 +11,7 @@ import (
 // Carry the actual lease dates in the visible row and the disk snapshot so
 // cached and stateless details make the same property request.
 func attachMonthlyDetailParams(body, params map[string]any) {
-	for _, section := range []string{"hotels", "candidates", "monthly_alternatives"} {
+	for _, section := range []string{"hotels", "price_unverified", "candidates", "monthly_alternatives"} {
 		rows, _ := body[section].([]any)
 		for _, raw := range rows {
 			row, _ := raw.(map[string]any)

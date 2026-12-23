@@ -49,6 +49,10 @@ func TestGoogleRPCRequestGoldens(t *testing.T) {
 		{"detail_mode", "hotels", "ChkI-example-entity-key", HotelSearchOptions{CheckIn: "2026-07-22", CheckOut: "2026-07-26"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// Preserve upstream relevance fixtures; implicit searches now request price.
+			if tc.opts.Sort == "" {
+				tc.opts.Sort = "recommended"
+			}
 			payload, err := googleRPCPayload(tc.query, tc.opts, tc.key)
 			if err != nil {
 				t.Fatal(err)
@@ -68,6 +72,12 @@ func TestGoogleRPCRequestGoldens(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestGoogleRPCImplicitSortRequestsLowestPrice(t *testing.T) {
+	if got := googleRPCSort(HotelSearchOptions{}); got != 3 {
+		t.Fatalf("implicit RPC sort = %v, want price ascending", got)
 	}
 }
 

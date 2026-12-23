@@ -84,14 +84,15 @@ func hotelSearchKey(location string, opts HotelSearchOptions) string {
 	// page, even in a mixed search with other sources.
 	bridge := (len(opts.Sources) > 0 || config != "none") &&
 		(sources.Allows(opts.Sources, "openbnb") || sources.Allows(opts.Sources, "pricewin"))
+	preserveCap := bridge || sources.Allows(opts.Sources, "trivago") || sources.Allows(opts.Sources, "blueground") || sources.Allows(opts.Sources, "wunderflats")
 	onePageDefault := sources.Allows(opts.Sources, "flatio") || allowsMonthly(opts) &&
 		(sources.Allows(opts.Sources, "housinganywhere") || sources.Allows(opts.Sources, "blueground") ||
 			sources.Allows(opts.Sources, "landing") || sources.Allows(opts.Sources, "spotahome"))
-	if !bridge && onePageDefault && opts.MaxPages <= 0 {
+	if !preserveCap && onePageDefault && opts.MaxPages <= 0 {
 		opts.MaxPages = 0
-	} else if !bridge && (sources.Allows(opts.Sources, "agoda") || sources.Allows(opts.Sources, "trivago")) {
+	} else if !preserveCap && sources.Allows(opts.Sources, "agoda") {
 		opts.MaxPages = min(5, max(1, opts.MaxPages))
-	} else if !bridge {
+	} else if !preserveCap {
 		opts.MaxPages = hotelPageLimit(opts.MaxPages)
 	}
 	key := struct {
