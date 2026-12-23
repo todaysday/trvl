@@ -12,6 +12,7 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/batchexec"
 	"github.com/MikkoParkkola/trvl/internal/breaker"
 	"github.com/MikkoParkkola/trvl/internal/consent"
+	"github.com/MikkoParkkola/trvl/internal/destinations"
 	"github.com/MikkoParkkola/trvl/internal/logredact"
 	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/providers"
@@ -233,6 +234,7 @@ func SearchHotelsWithClient(ctx context.Context, client *batchexec.Client, locat
 // searchHotelsCore performs the actual hotel search without singleflight wrapping.
 // call records every Google request, in order, for the run's caller (#826).
 func searchHotelsCore(ctx context.Context, client *batchexec.Client, location string, opts HotelSearchOptions, call *googleCall) (*models.HotelSearchResult, error) {
+	ctx = destinations.WithSearchRates(ctx)
 	textQuery := cmp.Or(opts.propertyQuery, location)
 	googleLocation := normalizeHotelCity(textQuery)
 	pageLimit := hotelPageLimit(opts.MaxPages)

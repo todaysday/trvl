@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"sync"
 	"time"
@@ -19,12 +20,14 @@ var currencyCache = struct {
 	sync.RWMutex
 	rates   map[string]float64
 	fetched time.Time
+	date    string
 }{rates: make(map[string]float64)}
 
 const currencyCacheTTL = 6 * time.Hour
 
 // exchangeRateResponse is the JSON shape from exchangerate-api.com.
 type exchangeRateResponse struct {
+	Date  string             `json:"date"`
 	Base  string             `json:"base"`
 	Rates map[string]float64 `json:"rates"`
 }
@@ -81,6 +84,7 @@ func FetchCurrency(ctx context.Context, currencyCode string) (models.CurrencyInf
 
 	currencyCache.Lock()
 	currencyCache.rates = erResp.Rates
+	currencyCache.date = erResp.Date
 	currencyCache.fetched = time.Now()
 	currencyCache.Unlock()
 
@@ -99,6 +103,41 @@ func FetchCurrency(ctx context.Context, currencyCode string) (models.CurrencyInf
 	}, nil
 }
 
+type searchRatesKey struct{}
+type searchRates struct {
+	once  sync.Once
+	rates map[string]float64
+	date  string
+}
+
+// WithSearchRates pins the first successful table or failure across a search.
+// Cache updates replace the map, so old tables remain safe for concurrent readers.
+func WithSearchRates(ctx context.Context) context.Context {
+	if ctx.Value(searchRatesKey{}) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, searchRatesKey{}, &searchRates{})
+}
+
+func (s *searchRates) load(ctx context.Context) {
+	s.once.Do(func() {
+		if _, err := FetchCurrency(ctx, "EUR"); err != nil {
+			return
+		}
+		currencyCache.RLock()
+		defer currencyCache.RUnlock()
+		s.rates, s.date = currencyCache.rates, currencyCache.date
+	})
+}
+
+func SearchRateDate(ctx context.Context) string {
+	if s, ok := ctx.Value(searchRatesKey{}).(*searchRates); ok {
+		s.load(ctx)
+		return s.date
+	}
+	return ""
+}
+
 // ConvertCurrency converts an amount from one currency to another.
 // Uses EUR as the base (ExchangeRate-API returns rates vs EUR).
 // Returns the original amount and currency if conversion fails.
@@ -107,13 +146,18 @@ func ConvertCurrency(ctx context.Context, amount float64, from, to string) (floa
 		return amount, to
 	}
 
-	// Ensure rates are cached.
-	_, _ = FetchCurrency(ctx, from)
-
-	currencyCache.RLock()
-	fromRate, fromOK := currencyCache.rates[from]
-	toRate, toOK := currencyCache.rates[to]
-	currencyCache.RUnlock()
+	var rates map[string]float64
+	if s, ok := ctx.Value(searchRatesKey{}).(*searchRates); ok {
+		s.load(ctx)
+		rates = s.rates
+	} else {
+		_, _ = FetchCurrency(ctx, from)
+		currencyCache.RLock()
+		rates = currencyCache.rates
+		currencyCache.RUnlock()
+	}
+	fromRate, fromOK := rates[from]
+	toRate, toOK := rates[to]
 
 	// EUR is the base (rate = 1.0)
 	if from == "EUR" {
@@ -123,7 +167,7 @@ func ConvertCurrency(ctx context.Context, amount float64, from, to string) (floa
 		toRate, toOK = 1.0, true
 	}
 
-	if !fromOK || !toOK || fromRate == 0 {
+	if !fromOK || !toOK || !(fromRate > 0 && toRate > 0) || math.IsInf(fromRate, 1) || math.IsInf(toRate, 1) {
 		return amount, from // can't convert
 	}
 
