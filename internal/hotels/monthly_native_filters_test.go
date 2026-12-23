@@ -204,7 +204,7 @@ func TestBluegroundNativeUSDAndFiltersBeforePage(t *testing.T) {
 		bluegroundEnabled, bluegroundBaseURL, bluegroundClient, bluegroundLimiter = enabled, base, client, limiter
 	})
 	rows, err := SearchBlueground(context.Background(), "Athens", HotelSearchOptions{
-		CheckIn: "2027-03-01", CheckOut: "2027-04-01", MinBedrooms: 2, Amenities: []string{"washer", "pool"}, Sort: "total_price", MaxPages: 3,
+		CheckIn: "2027-03-01", CheckOut: "2027-04-01", MinBedrooms: 2, Amenities: []string{"washer", "pool"}, Sort: "total_price", MaxPages: 1,
 	})
 	if err != nil || len(rows) != 1 || calls != 2 || rows[0].Currency != "USD" || rows[0].Sources[0].Currency != "USD" || rows[0].Price != 3960 {
 		t.Fatalf("source USD or filter contract failed: calls=%d rows=%v err=%v", calls, rows, err)

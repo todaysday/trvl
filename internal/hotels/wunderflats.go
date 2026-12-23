@@ -39,11 +39,14 @@ package hotels
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -176,56 +179,100 @@ func SearchWunderflats(ctx context.Context, location string, opts HotelSearchOpt
 			return nil, fmt.Errorf("wunderflats: invalid rental dates")
 		}
 	}
-	limit := min(max(opts.MaxPages, 1), maxPages)
-	seen := make(map[string]bool)
+	lo, hi, bounded := nativeBudget(ctx, opts, "EUR", 30)
+	seenAll := make(map[string]bool)
 	var hotels []models.HotelResult
-	for page := 0; page < limit; page++ {
-		body, err := wunderflatsFetchCity(ctx, slug, page)
-		var pd *wunderflatsPageData
-		if err == nil {
-			pd, err = extractWunderflatsPageData(body)
-		}
-		if err == nil && pd.ListingResults.Page != page {
-			err = fmt.Errorf("wunderflats: catalogue returned the wrong page")
-		}
-		if err != nil {
-			if page == 0 {
-				return nil, fmt.Errorf("wunderflats search: %w", err)
+	requests := 0
+	stopped := false
+	var firstErr error
+	search := func(lo, hi int, bounded bool) bool {
+		seen := make(map[string]bool)
+		maxTotal := 0
+		for page := 0; ; page++ {
+			if opts.MaxPages > 0 && requests >= opts.MaxPages {
+				opts.markLimited("page_limit")
+				stopped = true
+				return false
 			}
-			opts.markLimited("page_failed")
-			break
-		}
-		lr := pd.ListingResults
-		before := len(seen)
-		filtered := wunderflatsListingResults{}
-		for _, item := range lr.Items {
-			if item.ID == "" || seen[item.ID] {
-				continue
+			requests++
+			body, err := wunderflatsFetchCity(ctx, slug, page, lo, hi, bounded)
+			var pd *wunderflatsPageData
+			if err == nil {
+				pd, err = extractWunderflatsPageData(body)
 			}
-			seen[item.ID] = true
-			if opts.MinBeds > 0 && item.Beds > 0 && item.Beds < opts.MinBeds {
-				continue
+			if err == nil && pd.ListingResults.Page != page {
+				err = fmt.Errorf("wunderflats: catalogue returned the wrong page")
 			}
-			if bedrooms, known := wunderflatsBedrooms(item); known && bedrooms < opts.MinBedrooms {
-				continue
+			if err != nil {
+				if requests == 1 {
+					firstErr = err
+				}
+				var status wunderflatsStatusError
+				if errors.As(err, &status) && status == http.StatusTooManyRequests {
+					stopped = true
+				}
+				if page == 0 || !errors.As(err, &status) || status != http.StatusNotFound {
+					opts.markLimited("page_failed")
+					stopped = true
+				}
+				return maxTotal > len(seen)
 			}
-			if opts.CheckIn != "" && len(item.AvailableFrom) >= 10 {
-				if date, err := time.Parse(time.DateOnly, item.AvailableFrom[:10]); err == nil && date.Format(time.DateOnly) > opts.CheckIn {
+			lr := pd.ListingResults
+			maxTotal = max(maxTotal, lr.Total)
+			before := len(seen)
+			filtered := wunderflatsListingResults{}
+			for _, item := range lr.Items {
+				if item.ID == "" || seen[item.ID] {
 					continue
 				}
+				seen[item.ID] = true
+				if seenAll[item.ID] {
+					continue
+				}
+				seenAll[item.ID] = true
+				if opts.MinBeds > 0 && item.Beds > 0 && item.Beds < opts.MinBeds {
+					continue
+				}
+				if bedrooms, known := wunderflatsBedrooms(item); known && bedrooms < opts.MinBedrooms {
+					continue
+				}
+				if opts.CheckIn != "" && len(item.AvailableFrom) >= 10 {
+					if date, err := time.Parse(time.DateOnly, item.AvailableFrom[:10]); err == nil && date.Format(time.DateOnly) > opts.CheckIn {
+						continue
+					}
+				}
+				filtered.Items = append(filtered.Items, item)
 			}
-			filtered.Items = append(filtered.Items, item)
+			hotels = append(hotels, wunderflatsRows(filtered, opts.Guests)...)
+			if len(lr.Items) == 0 || len(seen) == before || lr.Total > 0 && len(seen) >= lr.Total {
+				return maxTotal > len(seen)
+			}
 		}
-		hotels = append(hotels, wunderflatsRows(filtered, opts.Guests)...)
-		if lr.Total > 0 && len(seen) >= lr.Total || len(lr.Items) == 0 {
-			break
-		}
-		if page > 0 && len(seen) == before {
-			opts.markLimited("repeated_page")
-			break
-		}
-		if page+1 == limit && (lr.Total > len(seen) || lr.Total == 0 && lr.ItemsPerPage > 0 && len(lr.Items) >= lr.ItemsPerPage) {
-			opts.markLimited("page_limit")
+	}
+	shortfall := search(lo, hi, bounded)
+	if stopped && requests == 1 && len(seenAll) == 0 {
+		return nil, fmt.Errorf("wunderflats search: %w", firstErr)
+	}
+	if shortfall && !stopped {
+		opts.markLimited("catalogue_shortfall")
+	}
+	if shortfall && bounded && opts.MaxPrice-opts.MinPrice > 2 && !stopped {
+		requested := map[[2]int]bool{{lo, hi}: true}
+		for i := 0; !stopped; i++ {
+			start := opts.MinPrice + float64(i)*2
+			if start >= opts.MaxPrice {
+				break
+			}
+			band := opts
+			band.MinPrice, band.MaxPrice = start, min(start+2, opts.MaxPrice)
+			bandLo, bandHi, ok := nativeBudget(ctx, band, "EUR", 30)
+			if !ok || requested[[2]int{bandLo, bandHi}] {
+				continue
+			}
+			requested[[2]int{bandLo, bandHi}] = true
+			if search(bandLo, bandHi, true) && !stopped {
+				opts.markLimited("catalogue_shortfall")
+			}
 		}
 	}
 	// No native date/sort contract is claimed: this orders only the bounded
@@ -266,10 +313,18 @@ func wunderflatsSlug(location string) string {
 
 // wunderflatsFetchCity fetches the listing page HTML for a city slug and page
 // (0-based). The returned body is the raw HTML containing the data-hydrant blob.
-func wunderflatsFetchCity(ctx context.Context, slug string, page int) ([]byte, error) {
-	url := fmt.Sprintf("%s/en/furnished-apartments/%s?page=%d", wunderflatsBaseURL, slug, page)
-	return wunderflatsGet(ctx, url)
+func wunderflatsFetchCity(ctx context.Context, slug string, page, lo, hi int, bounded bool) ([]byte, error) {
+	params := url.Values{"page": {strconv.Itoa(page)}}
+	if bounded {
+		params.Set("minPrice", strconv.Itoa(lo))
+		params.Set("maxPrice", strconv.Itoa(hi))
+	}
+	return wunderflatsGet(ctx, fmt.Sprintf("%s/en/furnished-apartments/%s?%s", wunderflatsBaseURL, slug, params.Encode()))
 }
+
+type wunderflatsStatusError int
+
+func (e wunderflatsStatusError) Error() string { return fmt.Sprintf("unexpected status %d", e) }
 
 // wunderflatsGet performs a rate-limited GET with a realistic desktop UA and
 // Accept-Language, returning the response body. Non-2xx responses are errors.
@@ -290,7 +345,7 @@ func wunderflatsGet(ctx context.Context, url string) ([]byte, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("unexpected status %d for %s", resp.StatusCode, url)
+		return nil, wunderflatsStatusError(resp.StatusCode)
 	}
 	if err := validateDestinationResponseURL(req.URL, effectiveResponseURL(resp)); err != nil {
 		return nil, err

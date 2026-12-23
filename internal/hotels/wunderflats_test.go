@@ -273,7 +273,7 @@ func TestSearchWunderflatsEndToEnd(t *testing.T) {
 	defer func() { wunderflatsBaseURL, wunderflatsEnabled = origURL, origEnabled }()
 
 	coverage := &hotelPageCoverage{}
-	hotels, err := SearchWunderflats(context.Background(), "Munich", HotelSearchOptions{Currency: "EUR", pageCoverage: coverage})
+	hotels, err := SearchWunderflats(context.Background(), "Munich", HotelSearchOptions{Currency: "EUR", MaxPages: 1, pageCoverage: coverage})
 	if err != nil {
 		t.Fatalf("SearchWunderflats: %v", err)
 	}

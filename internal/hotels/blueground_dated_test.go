@@ -55,8 +55,7 @@ func bgServeDated(t *testing.T, first, second string) *atomic.Int64 {
 			}
 			fmt.Fprint(w, second)
 		default:
-			t.Errorf("unexpected page %s", r.URL)
-			http.NotFound(w, r)
+			fmt.Fprint(w, bgCatalogue(0, 2))
 		}
 	}))
 	t.Cleanup(srv.Close)
@@ -74,9 +73,9 @@ func TestBluegroundDatedSearchUsesOneCatalogueRequestPerPage(t *testing.T) {
 		pages, calls, count  int
 		lowest               float64
 	}{
-		{"one page by default plus city metadata", "", "page_limit", 0, 2, 1, 3960},
-		{"deduplicate and sort across pages", bgCatalogue(2, 2, bgAthens314, bgAthens813), "", 3, 3, 2, 2150},
-		{"repeated listings", bgCatalogue(2, 2, bgAthens314), "repeated_page", 3, 3, 1, 3960},
+		{"explicit one page plus city metadata", "", "page_limit", 1, 2, 1, 3960},
+		{"deduplicate and sort across pages", bgCatalogue(2, 2, bgAthens314, bgAthens813), "", 3, 4, 2, 2150},
+		{"repeated listings", bgCatalogue(2, 2, bgAthens314), "catalogue_shortfall", 3, 3, 1, 3960},
 		{"late error keeps dated results", "", "page_failed", 2, 3, 1, 3960},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -116,7 +115,7 @@ func TestBluegroundDatedSearchDistinguishesEmptyFromFailure(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requests := bgServeDated(t, tc.body, "")
-			got, err := SearchBlueground(context.Background(), "Athens", HotelSearchOptions{CheckIn: "2027-03-01", CheckOut: "2027-04-01"})
+			got, err := SearchBlueground(context.Background(), "Athens", HotelSearchOptions{CheckIn: "2027-03-01", CheckOut: "2027-04-01", MaxPages: 1})
 			if len(got) > 0 || requests.Load() != 2 || (err != nil) != tc.fail {
 				t.Fatalf("got %v requests=%d err=%v", got, requests.Load(), err)
 			}
@@ -138,7 +137,7 @@ func TestBluegroundUndatedFloorDoesNotAssumeFirstCalendarOption(t *testing.T) {
 // different checkout dates. The longer option must retain its headline rent.
 func TestBluegroundExtendedRentSurvivesHeadlineSelection(t *testing.T) {
 	bgServeDated(t, bgCatalogue(0, 1, bgAthens314), "")
-	opts := HotelSearchOptions{CheckIn: "2027-03-01", CheckOut: "2027-03-23", StayTerm: StayAuto, Currency: "USD", Guests: 2, Rooms: 1}
+	opts := HotelSearchOptions{MaxPages: 1, CheckIn: "2027-03-01", CheckOut: "2027-03-23", StayTerm: StayAuto, Currency: "USD", Guests: 2, Rooms: 1}
 	rows, err := SearchBlueground(context.Background(), "Athens", monthlyProviderOptions("blueground", opts))
 	if err != nil {
 		t.Fatal(err)

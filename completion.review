@@ -18,3 +18,4 @@ Code Simplifier — checked native units and cache keys. Booking uses its limite
 Code Simplifier — reviewed price ties, incomparable currencies and explicit orders. Short transport, tripsearch, hacks and MCP suites passed.
 Code Simplifier — checked explicit stops, cursor failure and narrow saturation. Offline wide and interval fixture produced 382 IDs. Short travelmcp suite passed.
 Code Simplifier — removed median splitting. Offline Trivago band and stop tests passed.
+Code Simplifier — reviewed monthly bounds, repeated pages and sequential shortfall recovery. Focused catalogue tests passed. HomeToGo remains deferred.

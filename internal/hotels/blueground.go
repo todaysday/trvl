@@ -259,10 +259,19 @@ func bluegroundDatedSearch(ctx context.Context, endpoint string, opts HotelSearc
 			params.Set(family, value)
 		}
 	}
-	limit := min(max(opts.MaxPages, 1), maxPages)
+	if lo, hi, ok := nativeBudget(ctx, opts, "USD", 30); ok {
+		params.Set("priceFrom", strconv.Itoa(lo))
+		params.Set("priceTo", strconv.Itoa(hi))
+	}
 	seen := make(map[string]bool)
 	var results []models.HotelResult
-	for page := 1; page <= limit; page++ {
+	maxTotal := 0
+	eligible := 0
+	for page := 1; ; page++ {
+		if opts.MaxPages > 0 && page > opts.MaxPages {
+			opts.markLimited("page_limit")
+			break
+		}
 		// offset is a zero-based page number in the site's public API.
 		params.Set("offset", strconv.Itoa(page-1))
 		state, err := bluegroundDatedPage(ctx, bluegroundBaseURL+"/api/sp?"+params.Encode(), page)
@@ -273,8 +282,8 @@ func bluegroundDatedSearch(ctx context.Context, endpoint string, opts HotelSearc
 			opts.markLimited("page_failed")
 			break
 		}
+		maxTotal = max(maxTotal, state.Properties.Meta.Total)
 		before := len(seen)
-		eligible := 0
 		for _, p := range state.Properties.AllProperties.Main {
 			if p.Path == "" || seen[p.Path] {
 				continue
@@ -300,19 +309,17 @@ func bluegroundDatedSearch(ctx context.Context, endpoint string, opts HotelSearc
 			h.Sources[0].TaxesFeesIncluded = &taxesIncluded
 			results = append(results, h)
 		}
-		if len(results) == 0 && eligible > 0 {
-			return nil, fmt.Errorf("blueground: no monthly rents matched the requested dates")
-		}
-		if len(seen) >= state.Properties.Meta.Total {
+		if len(state.Properties.AllProperties.Main) == 0 || len(seen) == before {
+			if maxTotal != len(seen) {
+				opts.markLimited("catalogue_shortfall")
+			} else if len(state.Properties.AllProperties.Main) > 0 {
+				opts.markLimited("repeated_page")
+			}
 			break
 		}
-		if len(seen) == before {
-			opts.markLimited("repeated_page")
-			break
-		}
-		if page == limit {
-			opts.markLimited("page_limit")
-		}
+	}
+	if len(results) == 0 && eligible > 0 {
+		return nil, fmt.Errorf("blueground: no monthly rents matched the requested dates")
 	}
 	sortHotels(results, nativeHotelOrder(opts), opts.CenterLat, opts.CenterLon)
 	return results, nil
