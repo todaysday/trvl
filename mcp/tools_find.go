@@ -133,10 +133,10 @@ func handleFindInteractive(ctx context.Context, args map[string]any, elicit Elic
 	}
 
 	// Step: if 2+ bundles and sampling is available, ask the LLM to break
-	// ties using user profile context. The LLM's pick is hoisted to index 0.
+	// ties using user profile context. The LLM's pick is identified separately.
 	if sampling != nil && len(result.Flights) >= 2 {
-		if pick := sampleBestPick(result, sampling); pick > 0 && pick < len(result.Flights) {
-			reorderFlightsFirst(result, pick)
+		if pick := sampleBestPick(result, sampling); pick >= 0 && pick < len(result.Flights) {
+			result.RecommendedIndex = &pick
 		}
 	}
 
@@ -245,24 +245,6 @@ func sampleBestPick(result *tripsearch.Result, sampling SamplingFunc) int {
 		return -1
 	}
 	return n
-}
-
-// reorderFlightsFirst moves the bundle at idx to position 0, preserving the
-// relative order of the remaining bundles.
-func reorderFlightsFirst(result *tripsearch.Result, idx int) {
-	if idx <= 0 || idx >= len(result.Flights) {
-		return
-	}
-	picked := result.Flights[idx]
-	out := make([]models.FlightResult, 0, len(result.Flights))
-	out = append(out, picked)
-	for i, f := range result.Flights {
-		if i == idx {
-			continue
-		}
-		out = append(out, f)
-	}
-	result.Flights = out
 }
 
 // --- Shared helpers ---
@@ -378,6 +360,7 @@ func findOutputSchema() interface{} {
 			"trip_type":         schemaString(),
 			"origins":           schemaStringArray(),
 			"pre_filter_count":  schemaInt(),
+			"recommended_index": schemaIntDesc("Zero-based index of the sampled recommendation in flights."),
 			"provider_statuses": schemaArrayDesc("Per-provider outcome of the flight search; failed entries carry error and reason.", searchProviderStatusSchema()),
 			"completeness": map[string]interface{}{
 				"type":        "object",

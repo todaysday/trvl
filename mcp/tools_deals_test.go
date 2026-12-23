@@ -157,3 +157,18 @@ func TestProbeConvertDealPrices_Converts(t *testing.T) {
 		t.Errorf("Price = %v, want a positive converted value", got.Price)
 	}
 }
+
+func TestSortDealPricesWithinComparableGroups(t *testing.T) {
+	rows := []deals.Deal{
+		{Origin: "A", Destination: "B", DateRange: "dates", Type: "deal", Price: 40, Currency: "EUR", URL: "b"},
+		{Origin: "A", Destination: "B", DateRange: "dates", Type: "deal", Price: 1, Currency: "JPY", URL: "c"},
+		{Origin: "A", Destination: "B", DateRange: "dates", Type: "deal", Price: 20, Currency: "EUR", URL: "a"},
+		{Origin: "C", Destination: "D", DateRange: "dates", Type: "deal", Price: 5, Currency: "EUR", URL: "d"},
+	}
+	sortDealPrices(rows, "EUR")
+	for i, want := range []string{"a", "b", "c", "d"} {
+		if rows[i].URL != want {
+			t.Fatalf("row %d: %s, want %s", i, rows[i].URL, want)
+		}
+	}
+}

@@ -172,3 +172,13 @@ func TestExpandMatrix_TieBreakOnRiskWhenPriceEqual(t *testing.T) {
 		t.Errorf("equal price: lower risk should sort first; got %d then %d", got[0].LayoverRisk, got[1].LayoverRisk)
 	}
 }
+
+func TestHiddenCityCurrenciesAreNotNumericallyMixed(t *testing.T) {
+	rows := sampleOffers()[:2]
+	rows[0].Price, rows[0].Currency = 1, "JPY"
+	rows[1].Price, rows[1].Currency = 100, "EUR"
+	got := ExpandMatrix(rows, MatrixOptions{AllowHiddenCity: true, MaxLayoverRisk: 100, TopK: 2})
+	if len(got) != 2 || got[0].Currency != "EUR" || got[1].Currency != "JPY" {
+		t.Fatalf("currency groups: %+v", got)
+	}
+}

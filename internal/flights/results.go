@@ -293,8 +293,13 @@ func (a flightRank) compare(b flightRank, order models.SortBy, target string) in
 			return strings.Compare(strings.ToUpper(a.currency), strings.ToUpper(b.currency))
 		}
 	}
-	if cmp = compareFlightPrices(a.price, b.price); cmp != 0 {
-		return cmp
+	if a.currency != "" && b.currency != "" {
+		if cmp = compareFlightPrices(a.price, b.price); cmp != 0 {
+			return cmp
+		}
+	}
+	if order == models.SortCheapest {
+		return 0
 	}
 	if cmp = compareFlightPrices(float64(a.duration), float64(b.duration)); cmp != 0 {
 		return cmp

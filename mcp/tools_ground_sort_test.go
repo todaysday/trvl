@@ -65,3 +65,15 @@ func TestGroundSortLocalTimes(t *testing.T) {
 		}
 	}
 }
+
+func TestGroundPriceTiesUseIdentityAndSource(t *testing.T) {
+	rows := []models.GroundRoute{
+		{Price: 10, Currency: "EUR", Provider: "z", SourceRefs: []models.SourceRef{{ID: "b"}}},
+		{Price: 10, Currency: "EUR", Provider: "z", SourceRefs: []models.SourceRef{{ID: "a"}}},
+		{Price: 10, Currency: "EUR", Provider: "a", SourceRefs: []models.SourceRef{{ID: "a"}}},
+	}
+	sortGroundDisplay(rows, "price", "EUR")
+	if rows[0].Provider != "a" || rows[1].SourceRefs[0].ID != "a" || rows[2].SourceRefs[0].ID != "b" {
+		t.Fatalf("unexpected tie order: %+v", rows)
+	}
+}

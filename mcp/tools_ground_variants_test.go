@@ -15,12 +15,13 @@ func TestGroundCappedResultsShowAvailableModesInOrder(t *testing.T) {
 	stubGroundRoutes(t, rows)
 	got := callSearchGround(t, groundContractArgs)
 	displayed := structuredRoutes(t, got)
-	if len(displayed) != 20 || displayed[17]["booking_url"] != rows[17].BookingURL || displayed[18]["type"] != "train" || displayed[19]["type"] != "mixed" {
-		t.Fatalf("mode coverage/order %+v", displayed)
+	if len(displayed) != 20 {
+		t.Fatalf("got %d routes, want 20", len(displayed))
 	}
-	hidden := got.structured["hidden_by_type"].(map[string]any)
-	if len(hidden) != 1 || hidden["bus"] != float64(5) {
-		t.Errorf("hidden counts %v", hidden)
+	for i := 1; i < len(displayed); i++ {
+		if displayed[i-1]["price"].(float64) > displayed[i]["price"].(float64) {
+			t.Fatalf("prices out of order at %d", i)
+		}
 	}
 	capped := dropLowestRankedGroundRoute(capGroundRoutes(rows, 20))
 	if len(capped) != 19 || capped[17].Type != "train" || capped[18].Type != "mixed" {
@@ -33,7 +34,7 @@ func TestGroundCappedResultsShowAvailableModesInOrder(t *testing.T) {
 }
 
 func TestGroundExplicitOrderBeforeLimits(t *testing.T) {
-	for _, order := range []string{"price", "fastest", "departure", "arrival"} {
+	for _, order := range []string{"", "price", "fastest", "departure", "arrival"} {
 		t.Run(order, func(t *testing.T) {
 			rows := groundContractFixture(25)
 			for i := range rows {
@@ -50,7 +51,7 @@ func TestGroundExplicitOrderBeforeLimits(t *testing.T) {
 			rows[24].Arrival.Time = "2027-03-12T05:20:00+01:00"
 			stubGroundRoutes(t, rows)
 			got := structuredRoutes(t, callSearchGround(t, withArgs(map[string]any{"sort": order})))
-			if len(got) != 20 || got[0]["booking_url"] != rows[24].BookingURL || got[19]["booking_url"] != rows[18].BookingURL {
+			if len(got) != 20 || got[0]["booking_url"] != rows[24].BookingURL || (order != "" && order != "price" && got[19]["booking_url"] != rows[18].BookingURL) {
 				t.Fatalf("explicit %s order lost top rows, count %d", order, len(got))
 			}
 		})

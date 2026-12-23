@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 
 	"github.com/MikkoParkkola/trvl/internal/deals"
@@ -95,6 +96,7 @@ func handleSearchDeals(ctx context.Context, args map[string]any, elicit ElicitFu
 
 	// Convert prices when a target currency is requested (mirror CLI --currency).
 	convertDealPrices(ctx, currency, result)
+	sortDealPrices(result.Deals, currency)
 
 	// Build summary.
 	var sb strings.Builder
@@ -169,4 +171,46 @@ func convertDealPrices(ctx context.Context, targetCurrency string, result *deals
 			d.Currency = cur
 		}
 	}
+}
+
+// Deal prices are comparable only within the same itinerary and deal type.
+func sortDealPrices(rows []deals.Deal, target string) {
+	group := func(d deals.Deal) string {
+		if d.Origin == "" || d.Destination == "" || d.DateRange == "" || d.Type == "package" {
+			return strings.Join([]string{d.Source, d.URL, d.Title}, "\x00")
+		}
+		return strings.Join([]string{d.Origin, d.Destination, d.DateRange, d.Type}, "\x00")
+	}
+	groups := map[string]int{}
+	for _, d := range rows {
+		key := group(d)
+		if _, ok := groups[key]; !ok {
+			groups[key] = len(groups)
+		}
+	}
+	target = strings.ToUpper(strings.TrimSpace(target))
+	sort.SliceStable(rows, func(i, j int) bool {
+		a, b := rows[i], rows[j]
+		if groups[group(a)] != groups[group(b)] {
+			return groups[group(a)] < groups[group(b)]
+		}
+		ac, bc := strings.ToUpper(a.Currency), strings.ToUpper(b.Currency)
+		av, bv := a.Price > 0 && ac != "", b.Price > 0 && bc != ""
+		if av != bv {
+			return av
+		}
+		if target != "" && (ac == target) != (bc == target) {
+			return ac == target
+		}
+		if ac != bc {
+			return ac < bc
+		}
+		if av && a.Price != b.Price {
+			return a.Price < b.Price
+		}
+		if a.URL != b.URL {
+			return a.URL < b.URL
+		}
+		return a.Source < b.Source
+	})
 }

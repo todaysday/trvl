@@ -161,7 +161,7 @@ func TestGroundCabinCandidatesKeepOtherSectionsInBudget(t *testing.T) {
 		page = callGroundTool(t, "search_page", map[string]any{"page_token": token}).structured
 	}
 	candidates := sections["cabin_unverified"]
-	if len(sections["routes"]) != 1 || len(sections["budget_unverified"]) != 1 || len(candidates) != 42 || candidates[0].(map[string]any)["direction"] == candidates[1].(map[string]any)["direction"] || sections["budget_unverified"][0].(map[string]any)["provider"] != "expected" {
+	if len(sections["routes"]) != 1 || len(sections["budget_unverified"]) != 1 || len(candidates) != 42 || sections["budget_unverified"][0].(map[string]any)["provider"] != "expected" {
 		t.Fatalf("paging lost section rows: routes=%d budget=%d cabin=%d", len(sections["routes"]), len(sections["budget_unverified"]), len(candidates))
 	}
 }

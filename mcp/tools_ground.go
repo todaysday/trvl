@@ -34,7 +34,7 @@ func searchGroundTool() ToolDef {
 				"date":                    {Type: "string", Description: "Departure date (YYYY-MM-DD)"},
 				"currency":                {Type: "string", Description: "Price currency (default: EUR)"},
 				"type":                    {Type: "string", Description: "Transport mode, e.g. bus, train, ferry or mixed. Omit for all modes."},
-				"sort":                    {Type: "string", Description: "Order each direction before the display limit. price (cheapest) ranks comparable fares first, duration (fastest) ranks faster services first, departure and arrival sort known instants first, then unresolved local clocks. total_cost sorts party fares plus known transfer_costs, with incomplete totals last. Omit for live fares first with coverage across modes."},
+				"sort":                    {Type: "string", Description: "Order each direction before the display limit. price (cheapest) ranks comparable fares first, duration (fastest) ranks faster services first, departure and arrival sort known instants first, then unresolved local clocks. total_cost sorts party fares plus known transfer_costs, with incomplete totals last. Default: price."},
 				"max_price":               {Type: "number", Description: "Maximum per-person fare excluding transfers. Unknown units or currency conversion appear in budget_unverified, outside the matches. Zero means no limit."},
 				"fare_class":              {Type: "string", Description: "Exact carrier fare class label, case insensitive, e.g. CABIN FOR 2. This alone does not establish exclusive use."},
 				"private_cabin_for_two":   {Type: "boolean", Description: "Require an explicitly private two-person cabin for adults=2. Check cabin_unverified separately for 12Go cabins lacking proof of exclusive occupancy."},
@@ -269,6 +269,9 @@ func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitF
 	case "", "price", "cheapest", "duration", "fastest", "departure", "arrival", "total_cost":
 	default:
 		return nil, nil, fmt.Errorf("unsupported ground sort %q", order)
+	}
+	if order == "" {
+		order = "price"
 	}
 	display, err := parseGroundDisplayOptions(args)
 	if err != nil {
@@ -507,18 +510,19 @@ func handleSearchAirportTransfers(ctx context.Context, args map[string]any, elic
 		return []ContentBlock{{Type: "text", Text: msg}}, result, nil
 	}
 
-	// Rows are indices into result.Routes. The cheapest and the fastest route
-	// are pinned, so the comparison's cheapest and fastest labels are the
-	// same as for the full list; the match counts and the rest of the
-	// comparison describe the routes listed.
+	// Keep exact and broader city matches separate while ranking each group.
+	result.Routes = slices.Clone(result.Routes)
+	exact := min(max(result.ExactMatches, 0), len(result.Routes))
+	sortGroundDisplay(result.Routes[:exact], "price", input.Currency)
+	sortGroundDisplay(result.Routes[exact:], "price", input.Currency)
+
+	// Rows are indices into result.Routes, ranked before response trimming.
 	total := len(result.Routes)
 	idx := make([]int, total)
 	for i := range idx {
 		idx[i] = i
 	}
-	cheapestAt, fastestAt := transferPicks(result.Routes)
-	pinned := func(i int) bool { return i == cheapestAt || i == fastestAt }
-	return fitReply(idx, dropTail(pinned), func(rows []int, trimmed bool) (string, any) {
+	return fitReply(idx, dropTail[int](nil), func(rows []int, trimmed bool) (string, any) {
 		view := *result
 		view.Routes = make([]models.GroundRoute, len(rows))
 		view.ExactMatches = 0
@@ -536,7 +540,7 @@ func handleSearchAirportTransfers(ctx context.Context, args map[string]any, elic
 		)
 		if trimmed {
 			summary += budgetNote(len(shown), total, "routes", "type, provider or max_price") +
-				" The match counts and the comparison cover the routes listed; the cheapest and fastest routes are always among them."
+				" The match counts and the comparison cover the routes listed."
 		}
 		if result.ArrivalTime != "" {
 			summary += fmt.Sprintf("\n\nFiltered to departures at or after %s.", result.ArrivalTime)
@@ -557,23 +561,6 @@ func handleSearchAirportTransfers(ctx context.Context, args map[string]any, elic
 		}
 		return summary, airportTransferResponse{AirportTransferResult: &view, Comparison: comparison, BudgetOmitted: total - len(shown)}
 	})
-}
-
-// transferPicks returns the indices of the routes behind the comparison's
-// cheapest and fastest labels: the first lowest positive price and the first
-// shortest positive duration (transfer.BuildOptions copies both from the
-// route), or -1.
-func transferPicks(routes []models.GroundRoute) (cheapest, fastest int) {
-	cheapest, fastest = -1, -1
-	for i, r := range routes {
-		if r.Price > 0 && (cheapest < 0 || r.Price < routes[cheapest].Price) {
-			cheapest = i
-		}
-		if r.Duration > 0 && (fastest < 0 || r.Duration < routes[fastest].Duration) {
-			fastest = i
-		}
-	}
-	return cheapest, fastest
 }
 
 // airportTransferResponse extends the legacy AirportTransferResult with the

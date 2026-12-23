@@ -9,8 +9,7 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/models"
 )
 
-// Explicit sorting is applied to all resolved routes, before per-direction
-// caps or the reply byte budget. Equal keys retain the default ranking.
+// Sorting is applied before per-direction caps or the reply byte budget.
 func sortGroundDisplay(rows []models.GroundRoute, order, currency string) {
 	if currency == "" {
 		currency = "EUR"
@@ -28,6 +27,14 @@ func sortGroundDisplay(rows []models.GroundRoute, order, currency string) {
 			return 0, "", r.Price
 		}
 		return 1, strings.ToUpper(r.Currency), r.Price
+	}
+	identity := func(r models.GroundRoute) string {
+		for _, ref := range r.SourceRefs {
+			if ref.ID != "" {
+				return ref.ID
+			}
+		}
+		return r.BookingURL
 	}
 	seq := map[string]int{}
 	// Parse each distinct timestamp once. A row keeps the same key even
@@ -55,7 +62,7 @@ func sortGroundDisplay(rows []models.GroundRoute, order, currency string) {
 		case "price", "cheapest":
 			x, c, p := priceKey(a)
 			y, d, q := priceKey(b)
-			return cmp.Or(cmp.Compare(x, y), cmp.Compare(c, d), cmp.Compare(p, q))
+			return cmp.Or(cmp.Compare(x, y), cmp.Compare(c, d), cmp.Compare(p, q), cmp.Compare(identity(a), identity(b)), cmp.Compare(a.Provider, b.Provider))
 		case "duration", "fastest":
 			if a.Duration <= 0 || b.Duration <= 0 {
 				return cmp.Compare(max(0, b.Duration), max(0, a.Duration))

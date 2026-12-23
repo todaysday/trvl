@@ -67,7 +67,7 @@ func carSearchOutputSchema() interface{} {
 					"passengers":        schemaInt(),
 					"pickup":            carEndpointSchema(),
 					"dropoff":           carEndpointSchema(),
-					"price":             schemaNum(),
+					"price":             schemaNumDesc("Total rental price; zero means the source did not provide a price."),
 					"currency":          schemaString(),
 					"taxes_and_fees":    schemaNum(),
 					"free_cancellation": schemaBool(),
@@ -202,7 +202,14 @@ func buildCarSearchSummary(result *models.CarSearchResult, opts cars.SearchOptio
 		if name == "" {
 			name = offer.VehicleClass
 		}
-		_, _ = fmt.Fprintf(&sb, "%d. %s — %s %.2f", i+1, name, offer.Currency, offer.Price)
+		_, _ = fmt.Fprintf(&sb, "%d. %s — ", i+1, name)
+		if offer.Price <= 0 {
+			sb.WriteString("price unknown")
+		} else if offer.Currency == "" {
+			_, _ = fmt.Fprintf(&sb, "%.2f (currency unknown)", offer.Price)
+		} else {
+			_, _ = fmt.Fprintf(&sb, "%s %.2f", offer.Currency, offer.Price)
+		}
 		if offer.VehicleClass != "" {
 			sb.WriteString(" · " + offer.VehicleClass)
 		}

@@ -298,7 +298,7 @@ func routeURLs(routes []map[string]any) []string {
 }
 
 // TestSearchGroundDefaultCapsBothCopiesAt20 pins the default result size: the
-// first 20 rows in search order reach both copies, count says 20 and
+// first 20 rows in price order reach both copies, count says 20 and
 // total_count says how many were found.
 func TestSearchGroundDefaultCapsBothCopiesAt20(t *testing.T) {
 	t.Setenv("TRVL_DETAIL_CACHE_DIR", t.TempDir())
@@ -312,9 +312,9 @@ func TestSearchGroundDefaultCapsBothCopiesAt20(t *testing.T) {
 	if len(routes) != 20 {
 		t.Fatalf("structured routes = %d, want 20", len(routes))
 	}
-	for i, u := range routeURLs(routes) {
-		if u != fixture[i].BookingURL {
-			t.Errorf("route %d = %s, want fixture row %d in order", i, u, i)
+	for i := 1; i < len(routes); i++ {
+		if routes[i-1]["price"].(float64) > routes[i]["price"].(float64) {
+			t.Errorf("route prices out of order at %d", i)
 		}
 	}
 	if c, _ := got.structured["count"].(float64); c != 20 {

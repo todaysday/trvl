@@ -208,10 +208,8 @@ func TestReplyBudgetTransfersMatchCountsAndLabels(t *testing.T) {
 		t.Fatalf("isError: %s", got.errText)
 	}
 	keys := transferKeys(got.structured)
-	for _, want := range []string{budgetTransferURL(59), budgetTransferURL(58)} {
-		if !slices.Contains(keys, want) {
-			t.Errorf("%s (the cheapest or fastest route) was cut", want)
-		}
+	if len(keys) == 0 || keys[0] != budgetTransferURL(0) {
+		t.Fatalf("lowest exact transfer lost: %v", keys)
 	}
 	wantExact := 0
 	for _, k := range keys {

@@ -126,19 +126,39 @@ func ExpandMatrix(offers []HiddenCityOffer, opt MatrixOptions) []HiddenCityCandi
 			BookingURL:  bookingURLFor(o, opt.DepartDate),
 		}
 		c.Reason = describeRisk(o, risk, c.Carrier)
-		applySavings(&c, opt.DirectBaseline)
 		out = append(out, c)
 	}
 	if len(out) == 0 {
 		return nil
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		// Prefer cheaper, then lower risk on ties so the deterministic
-		// "best" candidate is the user's likely click.
-		if out[i].Price != out[j].Price {
-			return out[i].Price < out[j].Price
+	currency := strings.ToUpper(strings.TrimSpace(out[0].Currency))
+	for _, c := range out[1:] {
+		if !strings.EqualFold(strings.TrimSpace(c.Currency), currency) {
+			currency = ""
+			break
 		}
-		return out[i].LayoverRisk < out[j].LayoverRisk
+	}
+	if currency != "" {
+		for i := range out {
+			applySavings(&out[i], opt.DirectBaseline)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		ac, bc := strings.ToUpper(strings.TrimSpace(a.Currency)), strings.ToUpper(strings.TrimSpace(b.Currency))
+		if (ac == "") != (bc == "") {
+			return ac != ""
+		}
+		if ac != bc {
+			return ac < bc
+		}
+		if ac != "" && a.Price != b.Price {
+			return a.Price < b.Price
+		}
+		if a.BookingURL != b.BookingURL {
+			return a.BookingURL < b.BookingURL
+		}
+		return a.Carrier < b.Carrier
 	})
 	if opt.TopK < len(out) {
 		out = out[:opt.TopK]

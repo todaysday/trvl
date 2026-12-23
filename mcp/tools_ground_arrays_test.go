@@ -110,3 +110,22 @@ func TestSearchGroundDeclaredArraysNeverNull(t *testing.T) {
 	stubGroundRoutes(t, routes)
 	assertDeclaredArraysNotNull(t, "search_ground", structuredRoutes(t, callSearchGround(t, groundContractArgs)))
 }
+
+func TestAirportTransfersRankBeforeDisplay(t *testing.T) {
+	stubAirportTransfers(t, &trip.AirportTransferResult{
+		Success: true, AirportCode: "CDG", Airport: "CDG", Destination: "Louvre", Date: "2027-03-12", Count: 4, ExactMatches: 3,
+		Routes: []models.GroundRoute{
+			{Provider: "expensive", Price: 50, Currency: "EUR"},
+			{Provider: "unknown"},
+			{Provider: "cheap", Price: 10, Currency: "EUR"},
+			{Provider: "city", Price: 5, Currency: "EUR"},
+		},
+	})
+	got := callGroundTool(t, "search_airport_transfers", airportArgs)
+	rows := structuredRoutes(t, got)
+	for i, want := range []string{"cheap", "expensive", "unknown", "city"} {
+		if rows[i]["provider"] != want {
+			t.Fatalf("row %d: got %v, want %s", i, rows[i]["provider"], want)
+		}
+	}
+}

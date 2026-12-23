@@ -91,6 +91,9 @@ type Result struct {
 	// Count is len(Flights) after top-N slicing.
 	Count int `json:"count"`
 
+	// RecommendedIndex identifies the sampled recommendation in Flights, if any.
+	RecommendedIndex *int `json:"recommended_index,omitempty"`
+
 	// TripType is "one_way" or "round_trip", mirroring the underlying search.
 	TripType string `json:"trip_type"`
 

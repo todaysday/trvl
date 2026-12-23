@@ -18,7 +18,7 @@ func TestCarResultWaitsForCompletedSnapshot(t *testing.T) {
 			_, _ = w.Write([]byte(`{"status":"incomplete","offers":[{"name":"first","total":80}]}`))
 			return
 		}
-		_, _ = w.Write([]byte(`{"status":"complete","offers":[{"name":"first","total":75},{"name":"last","total":20}]}`))
+		_, _ = w.Write([]byte(`{"status":"complete","offers":[{"name":"first","total":75,"currency":"EUR"},{"name":"last","total":20,"currency":"EUR"}]}`))
 	}))
 	defer server.Close()
 	restore := setSkyscannerBaseURLForTest(server.URL)
@@ -87,5 +87,21 @@ func TestCarSessionRequestsUSDAndPreservesQuotedCurrency(t *testing.T) {
 	opts.MaxPrice = 100
 	if got := filterAndSortOffers(rows, opts); len(got) != 0 {
 		t.Fatalf("foreign currency compared as USD %+v", got)
+	}
+}
+
+func TestCarUnknownAndForeignPricesFollowComparable(t *testing.T) {
+	rows := []models.CarOffer{
+		{VehicleName: "unknown"},
+		{VehicleName: "foreign", Price: 1, Currency: "JPY"},
+		{VehicleName: "expensive", Price: 90, Currency: "EUR"},
+		{VehicleName: "cheap", Price: 20, Currency: "EUR"},
+	}
+	got := filterAndSortOffers(rows, SearchOptions{Currency: "EUR"})
+	if len(got) != 4 || got[0].VehicleName != "cheap" || got[1].VehicleName != "expensive" {
+		t.Fatalf("ranking: %+v", got)
+	}
+	if offer, ok := normalizeCarOffer(map[string]any{"name": "unpriced"}, SearchOptions{Currency: "EUR"}); !ok || offer.Price != 0 || offer.Currency != "" {
+		t.Fatalf("unknown quote: %+v, %v", offer, ok)
 	}
 }

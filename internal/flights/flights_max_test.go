@@ -324,8 +324,8 @@ func TestSortFlightResults_ByDuration(t *testing.T) {
 
 func TestSortFlightResults_SameDuration_FallbackToPrice(t *testing.T) {
 	flights := []models.FlightResult{
-		{Price: 500, Duration: 120},
-		{Price: 100, Duration: 120},
+		{Price: 500, Currency: "EUR", Duration: 120},
+		{Price: 100, Currency: "EUR", Duration: 120},
 	}
 	sortFlightResults(flights, models.SortDuration)
 	if flights[0].Price != 100 {
@@ -333,14 +333,14 @@ func TestSortFlightResults_SameDuration_FallbackToPrice(t *testing.T) {
 	}
 }
 
-func TestSortFlightResults_Default_FallbackToDuration(t *testing.T) {
+func TestSortFlightResults_Default_TiebreakerByProvider(t *testing.T) {
 	flights := []models.FlightResult{
-		{Price: 200, Duration: 600},
-		{Price: 200, Duration: 120},
+		{Price: 200, Currency: "EUR", Duration: 120, Provider: "z"},
+		{Price: 200, Currency: "EUR", Duration: 600, Provider: "a"},
 	}
-	sortFlightResults(flights, 0) // default sort
-	if flights[0].Duration != 120 {
-		t.Errorf("expected shorter duration first when price equal, got %d", flights[0].Duration)
+	sortFlightResults(flights, 0)
+	if flights[0].Provider != "a" {
+		t.Errorf("expected provider tie-break, got %s", flights[0].Provider)
 	}
 }
 

@@ -138,17 +138,3 @@ func TestPlanFlightBundleTool_SchemaShape(t *testing.T) {
 		t.Errorf("OutputSchema.type = %v", schema["type"])
 	}
 }
-
-func TestReorderFlightsFirst_HoistsPicked(t *testing.T) {
-	t.Parallel()
-	result := &tripsearch.Result{
-		Flights: makeFakeFlightsByCode("AMS", "BRU", "CDG", "DUS"),
-	}
-	reorderFlightsFirst(result, 2) // move "CDG" to index 0
-	if got := result.Flights[0].Legs[0].DepartureAirport.Code; got != "CDG" {
-		t.Errorf("hoisted bundle should be first, got %q", got)
-	}
-	if len(result.Flights) != 4 {
-		t.Errorf("length changed: %d", len(result.Flights))
-	}
-}

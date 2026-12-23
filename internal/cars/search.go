@@ -374,20 +374,13 @@ func findCarOfferMaps(root any) []map[string]any {
 }
 
 func looksLikeCarOffer(m map[string]any) bool {
-	hasPrice := firstFloat(m, "price.amount", "price.total", "totalPrice.amount", "total_price.amount", "total", "amount") > 0
 	hasVehicle := firstString(m, "vehicleClass", "vehicle_class", "class", "category", "sipp", "vehicleName", "vehicle_name", "vehicle.name", "name", "model") != ""
-	return hasPrice && hasVehicle
+	return hasVehicle
 }
 
 func normalizeCarOffer(m map[string]any, opts SearchOptions) (models.CarOffer, bool) {
 	price := firstFloat(m, "price.amount", "price.total", "totalPrice.amount", "total_price.amount", "total", "amount")
-	if price <= 0 {
-		return models.CarOffer{}, false
-	}
 	currency := strings.ToUpper(firstString(m, "price.currency", "totalPrice.currency", "total_price.currency", "currency"))
-	if currency == "" {
-		currency = opts.Currency
-	}
 
 	offer := models.CarOffer{
 		Provider:     firstString(m, "provider", "providerName", "agent", "broker"),
@@ -463,10 +456,10 @@ func filterAndSortOffers(offers []models.CarOffer, opts SearchOptions) []models.
 	seen := map[offerKey]bool{}
 	for _, offer := range offers {
 		offer.Currency = strings.ToUpper(strings.TrimSpace(offer.Currency))
-		if offer.Price <= 0 || offer.Seats > 0 && offer.Seats < opts.Passengers {
+		if offer.Seats > 0 && offer.Seats < opts.Passengers {
 			continue
 		}
-		if opts.MaxPrice > 0 && (offer.Price > opts.MaxPrice || wantCurrency != "" && offer.Currency != wantCurrency) {
+		if opts.MaxPrice > 0 && (offer.Price <= 0 || offer.Price > opts.MaxPrice || offer.Currency != wantCurrency) {
 			continue
 		}
 		if wantClass != "" && !strings.Contains(strings.ToLower(offer.VehicleClass+" "+offer.VehicleName), wantClass) {
@@ -481,13 +474,18 @@ func filterAndSortOffers(offers []models.CarOffer, opts SearchOptions) []models.
 	}
 	sort.SliceStable(filtered, func(i, j int) bool {
 		a, b := filtered[i], filtered[j]
-		if a.Currency != b.Currency {
-			if a.Currency == wantCurrency || b.Currency == wantCurrency {
-				return a.Currency == wantCurrency
-			}
-			return a.Currency < b.Currency
+		ac := a.Price > 0 && a.Currency != "" && a.Currency == wantCurrency
+		bc := b.Price > 0 && b.Currency != "" && b.Currency == wantCurrency
+		if ac != bc {
+			return ac
 		}
-		return a.Price < b.Price
+		if ac && a.Price != b.Price {
+			return a.Price < b.Price
+		}
+		if a.BookingURL != b.BookingURL {
+			return a.BookingURL < b.BookingURL
+		}
+		return a.Provider < b.Provider
 	})
 	return filtered
 }
