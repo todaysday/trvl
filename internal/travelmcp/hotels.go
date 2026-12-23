@@ -2,7 +2,10 @@ package travelmcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"math/big"
+	"strconv"
 	"strings"
 	"time"
 
@@ -110,37 +113,161 @@ func openBNBSearchArgs(req HotelRequest) map[string]any {
 }
 
 func searchOpenBNB(ctx context.Context, client *mcpbridge.Client, req HotelRequest) ([]models.HotelResult, *models.HotelSearchMetadata, error) {
-	r, err := client.Call(ctx, "airbnb_search", openBNBSearchArgs(req))
-	if err != nil {
-		return nil, nil, err
-	}
-	m, err := payload(r)
-	if err != nil {
-		return nil, nil, err
-	}
-	rows, err := requireArray(m, "searchResults")
-	if err != nil {
-		return nil, nil, err
-	}
-	meta := &models.HotelSearchMetadata{Metadata: openBNBMetadata(m, req.Cursor)}
 	var hotels []models.HotelResult
-	for _, row := range rows {
-		h, ok := mapOpenBNB(object(row), req)
-		if !ok {
-			continue
-		}
-		switch h.Sources[0].Availability {
-		case "partial_stay", "alternative_dates", "suggested_dates":
-			meta.Alternatives = append(meta.Alternatives, h)
-		default:
-			hotels = append(hotels, h)
+	meta := &models.HotelSearchMetadata{}
+	seen := map[string]int{}
+	alternativeSeen := map[string]int{}
+	var coverage error
+	pagesTotal, resultsTotal := 0, 0
+	read := func(query HotelRequest) (int, bool) {
+		pages := 0
+		cursors := map[string]bool{query.Cursor: true}
+		for {
+			if (req.MaxPages > 0 && pagesTotal >= req.MaxPages) || (req.TargetResults > 0 && resultsTotal >= req.TargetResults) {
+				coverage = fmt.Errorf("OpenBNB pagination incomplete: explicit limit")
+				return pages, false
+			}
+			if req.MaxPages > 0 {
+				query.MaxPages = min(5, req.MaxPages-pagesTotal)
+			}
+			if req.TargetResults > 0 {
+				query.TargetResults = min(100, req.TargetResults-resultsTotal)
+			}
+			if query.Cursor != "" && req.Cursor == "" && query.TargetResults == 0 {
+				query.TargetResults = 100
+			}
+			r, err := client.Call(ctx, "airbnb_search", openBNBSearchArgs(query))
+			if err != nil {
+				coverage = err
+				return pages, false
+			}
+			m, err := payload(r)
+			if err != nil {
+				coverage = err
+				return pages, false
+			}
+			rows, err := requireArray(m, "searchResults")
+			if err != nil {
+				coverage = err
+				return pages, false
+			}
+			batchPages := int(number(object(m["autoPagination"])["pagesFetched"]))
+			if batchPages < 1 {
+				batchPages = 1
+			}
+			pages += batchPages
+			pagesTotal += batchPages
+
+			meta.Metadata = openBNBMetadata(m, query.Cursor)
+			parsed := 0
+			for _, row := range rows {
+				h, ok := mapOpenBNB(object(row), query)
+				if !ok {
+					continue
+				}
+				parsed++
+				switch h.Sources[0].Availability {
+				case "partial_stay", "alternative_dates", "suggested_dates":
+					mergeOpenBNB(&meta.Alternatives, alternativeSeen, h)
+				default:
+					mergeOpenBNB(&hotels, seen, h)
+				}
+			}
+			resultsTotal = len(seen) + len(alternativeSeen)
+			next := openBNBNextCursor(m, query.Cursor)
+			auto := object(m["autoPagination"])
+			reason := text(auto, "stopReason")
+			// Batch and target stops are resumable only with a provider cursor.
+			if reason == "page_limit" || reason == "target_reached" {
+				if err := checkArrayParse(len(rows), parsed); err != nil {
+					coverage = err
+					return pages, false
+				}
+				if number(object(m["partialStayDiscovery"])["failedSearches"]) > 0 || number(object(m["partialStayDiscovery"])["skippedSearches"]) > 0 || number(object(m["parseDiagnostics"])["skippedMalformedListings"]) > 0 || (auto["error"] != nil && auto["error"] != "") {
+					coverage = fmt.Errorf("OpenBNB pagination incomplete")
+					return pages, false
+				}
+				if next == "" {
+					coverage = fmt.Errorf("OpenBNB pagination incomplete: missing cursor")
+					return pages, false
+				}
+			} else if err := openBNBCoverageError(m, len(rows), parsed); err != nil {
+				coverage = err
+				return pages, false
+			}
+			if next == "" {
+				return pages, true
+			}
+			if cursors[next] {
+				coverage = fmt.Errorf("OpenBNB pagination incomplete: repeated cursor")
+				return pages, false
+			}
+			if req.Cursor != "" || (req.MaxPages > 0 && pagesTotal >= req.MaxPages) || (req.TargetResults > 0 && resultsTotal >= req.TargetResults) {
+				if req.Cursor == "" {
+					coverage = fmt.Errorf("OpenBNB pagination incomplete: explicit limit")
+				}
+				return pages, false
+			}
+			cursors[next] = true
+			query.Cursor = next
 		}
 	}
-	parsed := len(hotels) + len(meta.Alternatives)
+	widePages, complete := read(req)
+	if complete && widePages >= 15 && req.MaxPrice > 0 && ((req.MaxPages > 0 && pagesTotal >= req.MaxPages) || (req.TargetResults > 0 && resultsTotal >= req.TargetResults)) {
+		coverage = fmt.Errorf("OpenBNB pagination incomplete: explicit limit")
+		complete = false
+	}
+	if complete && widePages >= 15 && req.MaxPrice > 0 {
+		low, okLow := new(big.Rat).SetString(strconv.FormatFloat(req.MinPrice, 'f', -1, 64))
+		high, okHigh := new(big.Rat).SetString(strconv.FormatFloat(req.MaxPrice, 'f', -1, 64))
+		two := big.NewRat(2, 1)
+		if !okLow || !okHigh || new(big.Rat).Sub(high, low).Cmp(two) <= 0 {
+			coverage = fmt.Errorf("OpenBNB price interval may have incomplete coverage")
+		} else {
+			for start := new(big.Rat).Set(low); start.Cmp(high) < 0; {
+				end := new(big.Rat).Add(start, two)
+				if end.Cmp(high) > 0 {
+					end.Set(high)
+				}
+				query := req
+				query.MinPrice, _ = start.Float64()
+				query.MaxPrice, _ = end.Float64()
+				count, done := read(query)
+				if !done {
+					break
+				}
+				if count >= 15 {
+					coverage = fmt.Errorf("OpenBNB price interval may have incomplete coverage")
+				}
+				start = end
+			}
+		}
+	}
 	if len(meta.Alternatives) == 0 && len(meta.Metadata) == 0 {
 		meta = nil
 	}
-	return hotels, meta, openBNBCoverageError(m, len(rows), parsed)
+	return hotels, meta, coverage
+}
+
+// Preserve distinct quotes for each listing while discarding repeated cards.
+func mergeOpenBNB(rows *[]models.HotelResult, seen map[string]int, h models.HotelResult) {
+	key := h.HotelID + "|" + h.Sources[0].Availability + "|" + h.Sources[0].CheckIn + "|" + h.Sources[0].CheckOut
+	if index, ok := seen[key]; ok {
+		for _, offer := range (*rows)[index].Sources {
+			offer.RetrievedAt = time.Time{}
+			newOffer := h.Sources[0]
+			newOffer.RetrievedAt = time.Time{}
+			a, _ := json.Marshal(offer)
+			b, _ := json.Marshal(newOffer)
+			if string(a) == string(b) {
+				return
+			}
+		}
+		(*rows)[index].Sources = append((*rows)[index].Sources, h.Sources...)
+		return
+	}
+	seen[key] = len(*rows)
+	*rows = append(*rows, h)
 }
 
 func openBNBCoverageError(m map[string]any, raw, parsed int) error {

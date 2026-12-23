@@ -16,3 +16,4 @@ Booking pagination — sequential 25-row offsets, explicit page cap, cross-page 
 Code Simplifier — shared budget classification for seller and room checks. Checked undated units, alternative dates and cross-page order. Short MCP suite passed, including both modes with only unverified rows.
 Code Simplifier — checked native units and cache keys. Booking uses its limiter on each offset. Offline Booking, budget, Landing and HotelsCombined tests passed. Currency-specific filters remain scoped to known markets.
 Code Simplifier — reviewed price ties, incomparable currencies and explicit orders. Short transport, tripsearch, hacks and MCP suites passed.
+Code Simplifier — checked explicit stops, cursor failure and narrow saturation. Offline wide and interval fixture produced 382 IDs. Short travelmcp suite passed.
