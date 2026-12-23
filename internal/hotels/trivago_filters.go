@@ -3,9 +3,7 @@ package hotels
 import (
 	"fmt"
 	"math"
-	"slices"
 
-	"github.com/MikkoParkkola/trvl/internal/models"
 	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
@@ -57,41 +55,4 @@ func trivagoSearchFilters(opts HotelSearchOptions) map[string]any {
 		args["price_range"] = band
 	}
 	return args
-}
-
-// The MCP has no cursor. Use the initial median to adapt the lower bands to
-// local prices and currency. The final band keeps the user's upper bound.
-func trivagoBands(rows []models.HotelResult, opts HotelSearchOptions) []any {
-	var prices []float64
-	for _, h := range rows {
-		if h.NightlyPrice > 0 {
-			prices = append(prices, h.NightlyPrice)
-		}
-	}
-	if len(prices) == 0 {
-		return nil
-	}
-	slices.Sort(prices)
-	mid := prices[len(prices)/2]
-	if opts.MaxPrice > 0 {
-		mid = min(mid, opts.MaxPrice)
-	}
-	n := min(opts.MaxPages, 5) - 1
-	steps := max(1, n-1)
-	part := opts
-	var bands []any
-	for i := 1; i <= steps; i++ {
-		high := math.Floor(opts.MinPrice + (mid-opts.MinPrice)*float64(i)/float64(steps))
-		if high <= part.MinPrice || (opts.MaxPrice > 0 && high >= opts.MaxPrice) {
-			continue
-		}
-		part.MaxPrice = high
-		bands = append(bands, trivagoSearchFilters(part)["price_range"])
-		part.MinPrice = high
-	}
-	if n > 1 && len(bands) > 0 {
-		part.MaxPrice = opts.MaxPrice
-		bands = append(bands, trivagoSearchFilters(part)["price_range"])
-	}
-	return bands
 }

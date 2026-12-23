@@ -20,6 +20,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -517,44 +518,110 @@ func SearchTrivago(ctx context.Context, location string, opts HotelSearchOptions
 	for key, value := range trivagoSearchFilters(opts) {
 		accomArgs[key] = value
 	}
-	fetch := func() ([]models.HotelResult, error) {
-		raw, err := trivagoMCPCall(ctx, sessionID, toolName, accomArgs)
-		if err != nil {
-			return nil, fmt.Errorf("trivago accommodation search: %w", err)
+	type response struct {
+		rows  []models.HotelResult
+		count int
+	}
+	cache := map[string]response{}
+	seen := map[string]int{}
+	var hotels []models.HotelResult
+	calls := 0
+	stopped := false
+	var firstErr error
+	var visit func(float64, float64, float64)
+	visit = func(low, high, step float64) {
+		if stopped {
+			return
 		}
-		return parseTrivagoAccommodations(raw, currency)
-	}
-	hotels, err := fetch()
-	if err != nil {
-		return nil, err
-	}
-	if opts.MaxPages > 1 && len(hotels) > 0 {
-		opts.markLimited("price_bands")
-		seen := map[string]bool{}
-		key := func(h models.HotelResult) string {
-			if len(h.SourceRefs) > 0 && h.SourceRefs[0].ID != "" {
-				return h.SourceRefs[0].ID
+		part := opts
+		part.MinPrice, part.MaxPrice = low, high
+		band := trivagoSearchFilters(part)["price_range"]
+		keyBytes, _ := json.Marshal(band)
+		key := string(keyBytes)
+		result, cached := cache[key]
+		if !cached {
+			if opts.MaxPages > 0 && calls >= opts.MaxPages {
+				opts.markLimited("page_limit")
+				stopped = true
+				return
 			}
-			return h.Name + "|" + h.Address
-		}
-		for _, h := range hotels {
-			seen[key(h)] = true
-		}
-		for _, band := range trivagoBands(hotels, opts) {
-			accomArgs["price_range"] = band
-			rows, err := fetch()
+			if band == nil {
+				delete(accomArgs, "price_range")
+			} else {
+				accomArgs["price_range"] = band
+			}
+			calls++
+			raw, err := trivagoMCPCall(ctx, sessionID, toolName, accomArgs)
+			if err == nil {
+				result.rows, err = parseTrivagoAccommodations(raw, currency)
+			}
 			if err != nil {
-				opts.markLimited("price_band_failed")
-				break
+				if calls == 1 {
+					firstErr = fmt.Errorf("trivago accommodation search: %w", err)
+				} else {
+					opts.markLimited("price_band_failed")
+				}
+				stopped = true
+				return
 			}
-			for _, h := range rows {
-				k := key(h)
-				if !seen[k] {
-					seen[k] = true
+			var outer map[string]json.RawMessage
+			if json.Unmarshal(raw, &outer) == nil {
+				for _, field := range []string{"accommodations", "hotels", "results", "data"} {
+					var cards []json.RawMessage
+					if value, ok := outer[field]; ok && json.Unmarshal(value, &cards) == nil {
+						result.count = len(cards)
+						break
+					}
+				}
+			}
+			cache[key] = result
+			for _, h := range result.rows {
+				id := h.Name + "|" + h.Address
+				if len(h.SourceRefs) > 0 && h.SourceRefs[0].ID != "" {
+					id = h.SourceRefs[0].ID
+				}
+				if index, ok := seen[id]; ok {
+					for _, source := range h.Sources {
+						found := false
+						for _, existing := range hotels[index].Sources {
+							if reflect.DeepEqual(source, existing) {
+								found = true
+								break
+							}
+						}
+						if !found {
+							hotels[index].Sources = append(hotels[index].Sources, source)
+						}
+					}
+				} else {
+					seen[id] = len(hotels)
 					hotels = append(hotels, h)
 				}
 			}
 		}
+		if result.count < 25 {
+			return
+		}
+		if high-low <= 1 || high <= 0 {
+			opts.markLimited("price_band_saturated")
+			return
+		}
+		if high-low <= 2 {
+			step = 1
+		}
+		for start := low; start < high && !stopped; {
+			end := min(start+step, high)
+			if end <= start {
+				opts.markLimited("price_band_saturated")
+				return
+			}
+			visit(start, end, 1)
+			start = end
+		}
+	}
+	visit(opts.MinPrice, opts.MaxPrice, 2)
+	if firstErr != nil {
+		return nil, firstErr
 	}
 
 	for i := range hotels {

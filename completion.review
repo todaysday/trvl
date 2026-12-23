@@ -17,3 +17,4 @@ Code Simplifier — shared budget classification for seller and room checks. Che
 Code Simplifier — checked native units and cache keys. Booking uses its limiter on each offset. Offline Booking, budget, Landing and HotelsCombined tests passed. Currency-specific filters remain scoped to known markets.
 Code Simplifier — reviewed price ties, incomparable currencies and explicit orders. Short transport, tripsearch, hacks and MCP suites passed.
 Code Simplifier — checked explicit stops, cursor failure and narrow saturation. Offline wide and interval fixture produced 382 IDs. Short travelmcp suite passed.
+Code Simplifier — removed median splitting. Offline Trivago band and stop tests passed.

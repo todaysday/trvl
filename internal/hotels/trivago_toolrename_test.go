@@ -192,7 +192,7 @@ func TestSearchTrivagoNoSuggestionsCall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SearchTrivago: %v", err)
 	}
-	if coverage.reason != "price_bands" {
+	if coverage.reason != "" {
 		t.Fatalf("coverage: %+v", coverage)
 	}
 	if len(hotels) != 2 {
@@ -203,8 +203,8 @@ func TestSearchTrivagoNoSuggestionsCall(t *testing.T) {
 			t.Fatalf("SearchTrivago must not call trivago-search-suggestions; called: %v", calledTools)
 		}
 	}
-	if len(calledTools) != 5 || calledTools[0] != "trivago-accommodation-search" || lastArgs["price_range"] == nil {
-		t.Fatalf("expected five price-filtered searches including discovery, got %v", calledTools)
+	if len(calledTools) != 1 || calledTools[0] != "trivago-accommodation-search" {
+		t.Fatalf("expected one price-filtered search, got %v", calledTools)
 	}
 	if q, _ := lastArgs["query"].(string); q != "San Francisco" {
 		t.Errorf("expected query=San Francisco, got %v", lastArgs["query"])
