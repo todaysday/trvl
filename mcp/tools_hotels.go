@@ -50,7 +50,7 @@ func searchHotelsTool() ToolDef {
 		InputSchema: InputSchema{
 			Type:       "object",
 			Properties: hotelSearchInputProperties(),
-			Required:   []string{"location", "check_in", "check_out"},
+			Required:   []string{"location", "check_in", "check_out", "min_price", "max_price"},
 		},
 		OutputSchema: hotelSearchOutputSchema(),
 		Annotations: &ToolAnnotations{
@@ -262,7 +262,7 @@ func buildHotelSearchRequest(args map[string]any) (hotelSearchRequest, error) {
 		if opts.MaxPrice == 0 && prefs.BudgetPerNightMax > 0 {
 			opts.MaxPrice = prefs.BudgetPerNightMax
 		}
-		if opts.MinPrice == 0 && prefs.BudgetPerNightMin > 0 {
+		if _, explicit := args["min_price"]; !explicit && prefs.BudgetPerNightMin > 0 {
 			opts.MinPrice = prefs.BudgetPerNightMin
 		}
 	}

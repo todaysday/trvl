@@ -42,7 +42,7 @@ func TestMonthlyComparisonInMCP(t *testing.T) {
 		}
 		return &hotels.RoomAvailability{}, nil
 	}
-	args := map[string]any{"compact": false, "location": "Vienna", "check_in": "2027-02-01", "check_out": "2027-02-23", "sort": "price"}
+	args := map[string]any{"compact": false, "min_price": 0, "max_price": 10000, "location": "Vienna", "check_in": "2027-02-01", "check_out": "2027-02-23", "sort": "price"}
 	for _, tool := range []string{"search_hotels", "search_hotels_with_details"} {
 		request := args
 		if tool == "search_hotels_with_details" {
@@ -181,7 +181,7 @@ func TestMonthlyListingsKeepVerificationSlots(t *testing.T) {
 	} {
 		monthly := models.HotelResult{Name: "Flat", HotelID: "/g/flat", PriceBasis: models.PriceBasisMonthly, Price: tc.price, Currency: "USD", MinStayMonths: 1}
 		rows = []models.HotelResult{monthly, monthly, {Name: "Hotel", HotelID: "/g/nightly", Price: 40, Currency: "USD", PriceBasis: models.PriceBasisRoomNightly}}
-		args := map[string]any{"compact": false, "location": "Vienna", "check_in": "2027-02-01", "check_out": tc.co, "max_candidates": 1}
+		args := map[string]any{"compact": false, "min_price": 0, "max_price": 10000, "location": "Vienna", "check_in": "2027-02-01", "check_out": tc.co, "max_candidates": 1}
 		checks.Store(0)
 		summary, structured, failed := callTool(t, NewServer(), "search_accommodations", args)
 		var body accommodationSearchResponse

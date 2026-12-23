@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MikkoParkkola/trvl/internal/destinations"
 	"github.com/MikkoParkkola/trvl/internal/sources"
 	"github.com/MikkoParkkola/trvl/internal/telemetry"
 	"github.com/MikkoParkkola/trvl/internal/travelmcp"
@@ -206,7 +207,12 @@ func registerTools(s *Server) {
 // search in trip state. name is used for slog metrics.
 func (s *Server) wrapHandler(name string, inner ToolHandler) ToolHandler {
 	return func(ctx context.Context, args map[string]any, elicit ElicitFunc, sampling SamplingFunc, progress ProgressFunc) ([]ContentBlock, interface{}, error) {
-		if requestsProviderPrices(name) {
+		if stayBudgetTool(name) {
+			if err := validateStayBudget(args); err != nil {
+				return nil, nil, err
+			}
+			ctx = destinations.WithSearchRates(ctx)
+		} else if requestsProviderPrices(name) {
 			ctx = sources.WithUSDQuotes(ctx)
 		}
 		args, scopeErr := domainSourceArgs(name, searchRequestArgs(name, args))

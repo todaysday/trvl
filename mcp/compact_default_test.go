@@ -24,6 +24,10 @@ func TestCompactDefaultAcrossSearchTools(t *testing.T) {
 				return pointerContentBlocks("Selected"), map[string]any{"success": true, "count": 1, tc.section: []any{row}}, nil
 			})
 			for _, args := range []map[string]any{{}, {"compact": true}, {"compact": false}} {
+				if stayBudgetTool(tc.name) {
+					args["min_price"] = 0
+					args["max_price"] = 100
+				}
 				msg, res, failed := callTool(t, s, tc.name, args)
 				want := args["compact"] != false
 				if failed || res["compact"] != want {
@@ -49,7 +53,7 @@ func TestCompactDefaultAcrossSearchTools(t *testing.T) {
 				}
 			}
 			for _, invalid := range []any{"false", nil} {
-				msg, _, failed := callTool(t, s, tc.name, map[string]any{"compact": invalid})
+				msg, _, failed := callTool(t, s, tc.name, map[string]any{"compact": invalid, "min_price": 0, "max_price": 100})
 				if !failed || !strings.Contains(msg, "compact") {
 					t.Fatalf("accepted invalid compact=%v: %s", invalid, msg)
 				}

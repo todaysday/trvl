@@ -29,7 +29,7 @@ func TestHotelListsShowMonthlyRentalForMonthLongStay(t *testing.T) {
 				Sources: []models.PriceSource{{Provider: "wunderflats", Price: 1200, Currency: "EUR", PriceBasis: models.PriceBasisMonthly}}},
 		}}, nil
 	}
-	long := map[string]any{"location": "Vienna", "check_in": "2027-04-10", "check_out": "2027-05-10"}
+	long := map[string]any{"min_price": 0, "max_price": 10000, "location": "Vienna", "check_in": "2027-04-10", "check_out": "2027-05-10"}
 	for _, tool := range []string{"search_hotels", "search_hotels_with_details"} {
 		args := long
 		if tool == "search_hotels" {

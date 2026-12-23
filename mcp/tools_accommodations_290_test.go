@@ -99,7 +99,7 @@ func TestAccommodationOslobDiscovery(t *testing.T) {
 	}
 	t.Setenv("TRVL_DETAIL_CACHE_DIR", t.TempDir())
 	stubHotelSearch(t, rows)
-	args := map[string]any{"location": "Oslob", "check_in": futureDateAfter(30), "check_out": futureDateAfter(33), "adults": 2, "rooms": 1, "sources": []string{"trivago"}, "max_distance": 30}
+	args := map[string]any{"min_price": 0, "max_price": 10000, "location": "Oslob", "check_in": futureDateAfter(30), "check_out": futureDateAfter(33), "adults": 2, "rooms": 1, "sources": []string{"trivago"}, "max_distance": 30}
 	for _, strict := range []bool{false, true} {
 		args["must_have_wifi"] = strict
 		_, v, err := handleSearchAccommodations(t.Context(), args, nil, nil, nil)

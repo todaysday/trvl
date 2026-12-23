@@ -160,11 +160,16 @@ func searchRequestArgs(name string, args map[string]any) map[string]any {
 	out := make(map[string]any, len(args)+1)
 	maps.Copy(out, args)
 	out["currency"] = sources.RequestUSD
+	if stayBudgetTool(name) {
+		if code := strings.ToUpper(strings.TrimSpace(argString(args, "currency"))); code != "" {
+			out["currency"] = code
+		}
+	}
 	return out
 }
 
 func withSourcesSchema(tool ToolDef) ToolDef {
-	if requestsProviderPrices(tool.Name) {
+	if requestsProviderPrices(tool.Name) && !stayBudgetTool(tool.Name) {
 		tool.InputSchema.Properties = maps.Clone(tool.InputSchema.Properties)
 		delete(tool.InputSchema.Properties, "currency")
 	}

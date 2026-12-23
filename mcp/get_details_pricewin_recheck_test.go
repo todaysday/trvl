@@ -43,7 +43,7 @@ func TestGetDetailsPriceWinHotelRedirects(t *testing.T) {
 		return nil, nil
 	}
 	msg, search, failed := callTool(t, s, "search_hotels", map[string]any{"compact": false,
-		"location": "Cebu", "check_in": in, "check_out": out, "guests": 4, "rooms": 2, "children_ages": []int{6}, "sources": []string{"pricewin"},
+		"min_price": 0, "max_price": 10000, "location": "Cebu", "check_in": in, "check_out": out, "guests": 4, "rooms": 2, "children_ages": []int{6}, "sources": []string{"pricewin"},
 	})
 	rows, _ := search["hotels"].([]any)
 	if failed || len(rows) != 1 {

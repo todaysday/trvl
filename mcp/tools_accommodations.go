@@ -137,7 +137,7 @@ func searchAccommodationsTool() ToolDef {
 		InputSchema: InputSchema{
 			Type:       "object",
 			Properties: props,
-			Required:   []string{"location", "check_in", "check_out"},
+			Required:   []string{"location", "check_in", "check_out", "min_price", "max_price"},
 		},
 		OutputSchema: accommodationSearchOutputSchema(),
 		Annotations: &ToolAnnotations{

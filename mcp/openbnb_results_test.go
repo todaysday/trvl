@@ -83,7 +83,7 @@ func TestOpenBNBAlternativeDatesKeepOwnDetailParams(t *testing.T) {
 		}
 		stubDateAlternatives(t, exact, 1)
 		for _, tool := range []string{"search_hotels", "search_accommodations", "search_hotels_with_details"} {
-			args := map[string]any{"location": "Berlin", "check_in": "2027-02-01", "check_out": "2027-02-23", "sources": []string{"openbnb", "wunderflats"}, "discover_partial_stays": true, "infants": 1, "pets": 2, "compact": false}
+			args := map[string]any{"min_price": 0, "max_price": 10000, "location": "Berlin", "check_in": "2027-02-01", "check_out": "2027-02-23", "sources": []string{"openbnb", "wunderflats"}, "discover_partial_stays": true, "infants": 1, "pets": 2, "compact": false}
 			got := callGroundTool(t, tool, args)
 			if got.isError {
 				t.Fatalf("%s failed: %s", tool, got.errText)
@@ -132,7 +132,7 @@ func TestOpenBNBAlternativeDatesKeepOwnDetailParams(t *testing.T) {
 func TestOpenBNBAlternativeBudget(t *testing.T) {
 	t.Setenv("TRVL_DETAIL_CACHE_DIR", t.TempDir())
 	stubDateAlternatives(t, budgetHotelFixture(200, 800), 100)
-	args := map[string]any{"location": "Berlin", "check_in": "2027-02-01", "check_out": "2027-02-23", "discover_partial_stays": true, "compact": true}
+	args := map[string]any{"min_price": 0, "max_price": 10000, "location": "Berlin", "check_in": "2027-02-01", "check_out": "2027-02-23", "discover_partial_stays": true, "compact": true}
 	got := callGroundTool(t, "search_hotels", args)
 	assertCompactLimits(t, got)
 	body := replyBody(t, got)

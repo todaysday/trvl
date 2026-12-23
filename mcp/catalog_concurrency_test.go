@@ -39,7 +39,7 @@ func TestCatalogIndependentOfBusySearchSlots(t *testing.T) {
 		t.Fatal("search consumed a catalog slot")
 		return nil, nil, nil
 	})
-	if _, _, err := search(queued, map[string]any{}, nil, nil, nil); !errors.Is(err, context.DeadlineExceeded) {
+	if _, _, err := search(queued, budgetHotelArgs, nil, nil, nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected search queue timeout, got %v", err)
 	}
 }

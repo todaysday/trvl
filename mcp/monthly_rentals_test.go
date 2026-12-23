@@ -48,7 +48,7 @@ func stubNightlyAndMonthly(t *testing.T) *[]hotels.StayTerm {
 	return &terms
 }
 
-var stayArgs = map[string]any{"location": "Vienna", "check_in": "2027-04-10", "check_out": "2027-04-12"}
+var stayArgs = map[string]any{"min_price": 0, "max_price": 10000, "location": "Vienna", "check_in": "2027-04-10", "check_out": "2027-04-12"}
 
 func hotelNamesIn(v any) []string {
 	var names []string
@@ -104,7 +104,7 @@ func TestNightlyHotelListsLeaveMonthlyRentalsOut(t *testing.T) {
 // monthly rentals belong; the rental stays, labelled with its monthly basis.
 func TestAccommodationsKeepMonthlyRentalsLabelled(t *testing.T) {
 	terms := stubNightlyAndMonthly(t)
-	long := map[string]any{"compact": false, "location": "Vienna", "check_in": "2027-04-10", "check_out": "2027-05-10"}
+	long := map[string]any{"compact": false, "min_price": 0, "max_price": 10000, "location": "Vienna", "check_in": "2027-04-10", "check_out": "2027-05-10"}
 	text, structured, isErr := callTool(t, NewServer(), "search_accommodations", long)
 	if isErr {
 		t.Fatalf("isError: %s", text)

@@ -6,7 +6,6 @@ import (
 
 	"github.com/MikkoParkkola/trvl/internal/hotels"
 	"github.com/MikkoParkkola/trvl/internal/models"
-	"github.com/MikkoParkkola/trvl/internal/sources"
 )
 
 func TestSearchRequestsUSD(t *testing.T) {
@@ -14,16 +13,21 @@ func TestSearchRequestsUSD(t *testing.T) {
 	orig := searchHotelsFunc
 	t.Cleanup(func() { searchHotelsFunc = orig })
 	var calls int
+	var want string
 	searchHotelsFunc = func(ctx context.Context, _ string, opts hotels.HotelSearchOptions) (*models.HotelSearchResult, error) {
 		calls++
-		if opts.Currency != "USD" || sources.RequestCurrency(ctx) != "USD" {
+		if opts.Currency != want {
 			t.Fatalf("provider asked for %q", opts.Currency)
 		}
 		return &models.HotelSearchResult{Success: true}, nil
 	}
 	for _, tool := range []string{"search_hotels", "travel"} {
 		for _, currency := range []string{"", "EUR"} {
-			params := map[string]any{"location": "Manila", "check_in": futureDateAfter(30), "check_out": futureDateAfter(33)}
+			want = "USD"
+			if currency != "" {
+				want = currency
+			}
+			params := map[string]any{"min_price": 0, "max_price": 100, "location": "Manila", "check_in": futureDateAfter(30), "check_out": futureDateAfter(33)}
 			if currency != "" {
 				params["currency"] = currency
 			}
@@ -43,7 +47,7 @@ func TestSearchRequestsUSD(t *testing.T) {
 	if calls != 4 {
 		t.Fatalf("got %d provider calls", calls)
 	}
-	for _, name := range []string{"search_accommodations", "search_hotels", "hotel_rooms", "search_flights", "search_ground", "search_cars", "plan_trip"} {
+	for _, name := range []string{"hotel_rooms", "search_flights", "search_ground", "search_cars", "plan_trip"} {
 		if _, ok := s.toolDefs[name].InputSchema.Properties["currency"]; ok {
 			t.Errorf("%s exposes currency", name)
 		}

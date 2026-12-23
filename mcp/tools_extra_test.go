@@ -404,10 +404,10 @@ func TestSearchHotelsTool_FilterProperties(t *testing.T) {
 	}
 }
 
-func TestSearchHotelsTool_RequiredUnchanged(t *testing.T) {
+func TestSearchHotelsTool_RequiredBudget(t *testing.T) {
 	t.Parallel()
 	tool := searchHotelsTool()
-	required := map[string]bool{"location": false, "check_in": false, "check_out": false}
+	required := map[string]bool{"min_price": false, "max_price": false, "location": false, "check_in": false, "check_out": false}
 	for _, r := range tool.InputSchema.Required {
 		if _, ok := required[r]; ok {
 			required[r] = true
@@ -418,9 +418,9 @@ func TestSearchHotelsTool_RequiredUnchanged(t *testing.T) {
 			t.Errorf("required field %q missing from schema", k)
 		}
 	}
-	// Filter fields should NOT be required.
+	// Other filter fields should NOT be required.
 	for _, r := range tool.InputSchema.Required {
-		if r == "min_price" || r == "max_price" || r == "min_rating" || r == "max_distance" {
+		if r == "min_rating" || r == "max_distance" {
 			t.Errorf("filter field %q should not be required", r)
 		}
 	}

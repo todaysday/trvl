@@ -69,7 +69,7 @@ func TestDatedStayDefaultBeforeChecksAndOffersLimit(t *testing.T) {
 		want  string
 		total float64
 	}{{1, "Lower total", 200}, {2, "Lower base", 160}} {
-		args := map[string]any{"location": "Vienna", "check_in": futureDateAfter(10), "check_out": futureDateAfter(12), "currency": "USD", "adults": 2, "compact": false, "max_candidates": tc.limit, "max_offers": 1}
+		args := map[string]any{"min_price": 0, "max_price": 10000, "location": "Vienna", "check_in": futureDateAfter(10), "check_out": futureDateAfter(12), "currency": "USD", "adults": 2, "compact": false, "max_candidates": tc.limit, "max_offers": 1}
 		got := callGroundTool(t, "search_accommodations", args)
 		body := replyBody(t, got)
 		offers, _ := body["offers"].([]any)

@@ -57,7 +57,7 @@ func TestSplitStayEndToEnd(t *testing.T) {
 		}
 		return &models.HotelSearchResult{Success: true, Count: 1, Hotels: []models.HotelResult{h}}, nil
 	}
-	args := map[string]any{"compact": false, "location": "Boracay", "adults": 2, "rooms": 1, "check_in": start, "check_out": end, "currency": "USD", "sources": []string{"booking", "agoda"}}
+	args := map[string]any{"compact": false, "min_price": 0, "max_price": 10000, "location": "Boracay", "adults": 2, "rooms": 1, "check_in": start, "check_out": end, "currency": "USD", "sources": []string{"booking", "agoda"}}
 	single := callGroundTool(t, "search_accommodations", args)
 	if calls.Load() != 1 || single.structured["split_stays"] != nil || single.isError {
 		t.Fatalf("default search changed %+v", single)

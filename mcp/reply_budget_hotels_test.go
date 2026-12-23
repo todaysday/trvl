@@ -14,7 +14,7 @@ import (
 )
 
 // These contracts cover full rows in structuredContent and compact rows in TSV.
-var budgetHotelArgs = map[string]any{"compact": false, "location": "Vienna", "check_in": "2027-03-10", "check_out": "2027-03-11"}
+var budgetHotelArgs = map[string]any{"compact": false, "min_price": 0, "max_price": 10000, "location": "Vienna", "check_in": "2027-03-10", "check_out": "2027-03-11"}
 
 // budgetHotel is a hotel row padded to roughly pad bytes, priced in EUR with
 // a comparable price so the currency-aware lead-in selection applies.

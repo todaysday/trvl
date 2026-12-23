@@ -68,7 +68,7 @@ func TestMonthlyShortlistChecksDatedTotalBeforeBudget(t *testing.T) {
 		}
 		return facts, nil
 	}
-	args := map[string]any{"compact": false, "location": "Miami", "check_in": "2027-02-01", "check_out": "2027-02-23", "adults": 2, "max_candidates": 2, "max_total_price": 700, "sources": []any{"anyplace"}}
+	args := map[string]any{"compact": false, "min_price": 0, "max_price": 10000, "location": "Miami", "check_in": "2027-02-01", "check_out": "2027-02-23", "adults": 2, "max_candidates": 2, "max_total_price": 700, "sources": []any{"anyplace"}}
 	s := NewServer()
 	read := func() accommodationSearchResponse {
 		t.Helper()

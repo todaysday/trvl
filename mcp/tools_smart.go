@@ -390,7 +390,7 @@ func (s *Server) handleTravel(ctx context.Context, args map[string]any, elicit E
 		}, nil
 	}
 	// The legacy search currency is ignored before validation and echoing.
-	if requestsProviderPrices(target) {
+	if requestsProviderPrices(target) && !stayBudgetTool(target) {
 		delete(params, "currency")
 	}
 	renamed := applyParamAliases(target, def, params)

@@ -10,3 +10,4 @@ Search response pages — removed the 12-offer and 40-candidate pre-pagination s
 Verification passed with go test -short for mcp, internal/detailcache, internal/hotels, internal/ground, internal/flights and internal/cars. Rental tests distinguish absent fees from zero, false from unknown, and retain both endpoints and two tariffs from the same supplier.
 Code Simplifier review for .17 — kept a single page engine and direct ground route projection. Updated the release gate to exercise both modes and removed obsolete test selectors.
 Search rates — reviewed shared immutable table and outward rounding. Short destinations and hotels tests passed, including focused native budget tests.
+Budget validation — kept one guard for direct and routed calls. Explicit currency survives travel, zero minimum survives preferences. go test -short ./mcp passed.
