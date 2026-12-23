@@ -229,3 +229,16 @@ func TestPureProviderParsingHelpers(t *testing.T) {
 		t.Fatal("boolValue maybe should be unknown")
 	}
 }
+
+func TestRentalFeeZeroAndUnknown(t *testing.T) {
+	row := map[string]any{"amount": 100, "vehicleName": "Hatchback"}
+	unknown, ok := normalizeCarOffer(row, SearchOptions{})
+	if !ok || unknown.TaxesAndFees != nil {
+		t.Fatal("missing fee was inferred")
+	}
+	row["fees"] = 0
+	known, ok := normalizeCarOffer(row, SearchOptions{})
+	if !ok || known.TaxesAndFees == nil || *known.TaxesAndFees != 0 {
+		t.Fatal("explicit zero was lost")
+	}
+}

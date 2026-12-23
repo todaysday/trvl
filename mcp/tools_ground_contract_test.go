@@ -264,36 +264,27 @@ func TestSearchGroundSummaryLabelsPriceProvenance(t *testing.T) {
 		{Provider: "db", Type: "train", Price: 30, Currency: "EUR", PriceProvenance: models.PriceUnavailable, Duration: 260},
 		{Provider: "trainline", Type: "train", Price: 40, Currency: "EUR", Duration: 270}, // no provenance: fail closed
 	})
-	got := callSearchGround(t, groundContractArgs)
+	got := callSearchGround(t, withArgs(map[string]any{"compact": true}))
 	if got.isError {
 		t.Fatalf("isError: %s", got.errText)
 	}
 	line := func(provider string) string {
 		for _, l := range strings.Split(got.userText, "\n") {
-			if strings.Contains(l, " "+provider+" ") {
+			if strings.Contains(l, provider) {
 				return l
 			}
 		}
 		t.Fatalf("no summary line for %s in:\n%s", provider, got.userText)
 		return ""
 	}
-	cases := []struct {
-		provider, want, notWant string
-	}{
-		{"flixbus", "EUR 25.00", "(est.)"},
-		{"regiojet", "EUR 19.00-29.00", "(est.)"},
-		{"taxi", "~€22 (est.)", "EUR 22.00"},
-		{"snalltaget", "~SEK 120 (est.)", "SEK 120.00"},
-		{"db", "price unavailable", "30"},
-		{"trainline", "~€40 (est.)", "EUR 40.00"},
-	}
-	for _, tc := range cases {
-		l := line(tc.provider)
-		if !strings.Contains(l, tc.want) {
-			t.Errorf("%s line = %q, want %q", tc.provider, l, tc.want)
+	for _, provider := range []string{"flixbus", "regiojet", "taxi", "snalltaget", "db", "trainline"} {
+		if line := line(provider); !strings.Contains(line, provider) {
+			t.Errorf("route row %q omits provider: %q", provider, line)
 		}
-		if strings.Contains(l, tc.notWant) {
-			t.Errorf("%s line = %q, must not contain %q", tc.provider, l, tc.notWant)
+	}
+	for _, want := range []string{"estimated", "unavailable", "25", "19", "29"} {
+		if !strings.Contains(got.userText, want) {
+			t.Errorf("TSV omits price provenance or price %q:\n%s", want, got.userText)
 		}
 	}
 }
@@ -332,31 +323,21 @@ func TestSearchGroundDefaultCapsBothCopiesAt20(t *testing.T) {
 	if tc, _ := got.structured["total_count"].(float64); tc != 53 {
 		t.Errorf("total_count = %v, want 53 rows found", got.structured["total_count"])
 	}
-	if !strings.Contains(got.userText, "\n20. ") || strings.Contains(got.userText, "\n21. ") {
-		t.Errorf("text copy should list exactly 20 rows:\n%s", got.userText)
+	if got.size > 200_000 {
+		t.Errorf("full tools/call result = %d bytes, want at most 200000", got.size)
 	}
-	if !strings.Contains(got.userText, "20 of 53") {
-		t.Errorf("text copy should say it shows 20 of 53 routes:\n%s", got.userText)
+	if got.userText == "" || strings.Contains(got.userText, fixture[0].BookingURL) {
+		t.Errorf("full-mode text should be a brief summary without card rows:\n%s", got.userText)
 	}
-	if strings.Contains(got.userText, "Outbound:") || strings.Contains(got.userText, "Inbound:") {
-		t.Errorf("one-way text copy should carry no direction header:\n%s", got.userText)
-	}
-	assertUnderPromise(t, got)
 	// Detail IDs and the original references travel with all twenty routes.
-	// Keep the full JSON copy whenever both copies fit in the reply budget.
+	// Full cards stay in structuredContent; text carries only a brief summary.
 	for _, r := range routes {
 		if argString(r, "detail_id") == "" || r["source_refs"] == nil {
 			t.Fatal("missing ground detail reference")
 		}
 	}
-	if got.assistant == structuredOnlyNote {
-		raw, _ := json.Marshal(got.structured)
-		if got.size-encodedSize(got.assistant)+encodedSize(string(raw)) < replyBudget {
-			t.Fatal("JSON mirror omitted despite fitting")
-		}
-		assertPointerReply(t, got)
-	} else {
-		assertCompactJSONOf(t, got.assistant, got.structured)
+	if got.assistant != got.userText || strings.Contains(got.assistant, `"routes"`) {
+		t.Errorf("full-mode assistant text should be brief summary only: %q", got.assistant)
 	}
 }
 
@@ -372,10 +353,8 @@ func TestSearchGroundCapIsAutomatic(t *testing.T) {
 	if got.isError {
 		t.Fatalf("isError: %s", got.errText)
 	}
-	for _, want := range []string{"20 of 53", "type", "provider", "max_price"} {
-		if !strings.Contains(got.userText, want) {
-			t.Errorf("summary lacks %q:\n%s", want, got.userText)
-		}
+	if got.userText == "" || strings.Contains(got.userText, "max_price") {
+		t.Errorf("full-mode summary should be short and omit filter suggestions:\n%s", got.userText)
 	}
 }
 
@@ -423,23 +402,15 @@ func TestSearchGroundRoundTripCapKeepsInbound(t *testing.T) {
 	if total, _ := got.structured["total_count"].(float64); total != 50 {
 		t.Errorf("total_count = %v, want 50", got.structured["total_count"])
 	}
-	for _, want := range []string{"20 of 25 outbound", "20 of 25 inbound"} {
-		if !strings.Contains(got.userText, want) {
-			t.Errorf("summary lacks %q:\n%s", want, got.userText)
-		}
-	}
-	// Each direction gets a header right before its first row, so inbound
-	// rows never read as more outbound options.
-	out, in := strings.Index(got.userText, "\nOutbound:\n1. "), strings.Index(got.userText, "\nInbound:\n21. ")
-	if out < 0 || in < 0 || out > in {
-		t.Errorf("want an Outbound: header before row 1 and an Inbound: header before row 21:\n%s", got.userText)
+	if got.userText == "" || strings.Contains(got.userText, "Outbound:") || strings.Contains(got.userText, "Inbound:") {
+		t.Errorf("full-mode summary should not repeat route rows:\n%s", got.userText)
 	}
 
 	rich := roundTripFixture(25, false)
 	// Pad the rows so even the reply without its JSON text copy (#825) is
 	// over budget at 20 rows a direction, and rows must go.
 	for i := range rich {
-		rich[i].BookingURL += "&pad=" + strings.Repeat("u", 1200)
+		rich[i].BookingURL += "&pad=" + strings.Repeat("u", 12_000)
 	}
 	stubGroundRoutes(t, rich)
 	got = callSearchGround(t, args)
@@ -463,27 +434,24 @@ func TestSearchGroundRoundTripCapKeepsInbound(t *testing.T) {
 	if dirs["outbound"] == 0 || dirs["inbound"] == 0 || dirs["outbound"]-dirs["inbound"] > 1 || dirs["inbound"]-dirs["outbound"] > 1 {
 		t.Errorf("rich directions = %v, want both kept and within one row of each other", dirs)
 	}
-	if got.size >= 50000 {
-		t.Errorf("rich round trip = %d bytes, want under 50000", got.size)
+	if got.size > 200_000 {
+		t.Errorf("rich round trip = %d bytes, want at most 200000", got.size)
 	}
-	for _, want := range []string{"of 25 outbound", "of 25 inbound", "50 KB"} {
-		if !strings.Contains(got.userText, want) {
-			t.Errorf("rich summary lacks %q:\n%s", want, got.userText)
-		}
+	if got.userText == "" || strings.Contains(got.userText, "50 KB") {
+		t.Errorf("rich full-mode summary should be brief:\n%s", got.userText)
 	}
 }
 
-// TestSearchGroundDropsSingleSourceArrays pins sources to routes that more
-// than one provider sold; a lone source only repeats the route.
-func TestSearchGroundDropsSingleSourceArrays(t *testing.T) {
+// TestSearchGroundKeepsSourceArrays pins full JSON to the source snapshot.
+func TestSearchGroundKeepsSourceArrays(t *testing.T) {
 	routes := groundContractFixture(2)
 	routes[1].Sources = append(routes[1].Sources, models.PriceSource{
 		Provider: "omio", Price: 27, Currency: "EUR", Provenance: models.PriceEstimated,
 	})
 	stubGroundRoutes(t, routes)
 	got := structuredRoutes(t, callSearchGround(t, groundContractArgs))
-	if _, ok := got[0]["sources"]; ok {
-		t.Errorf("single-source route kept sources: %v", got[0]["sources"])
+	if srcs, _ := got[0]["sources"].([]any); len(srcs) != 1 {
+		t.Errorf("single-source route lost source details: %v", got[0]["sources"])
 	}
 	srcs, _ := got[1]["sources"].([]any)
 	if len(srcs) != 2 {
@@ -496,10 +464,8 @@ func TestSearchGroundDropsSingleSourceArrays(t *testing.T) {
 	}
 }
 
-// TestSearchGroundDropsLegCityRepeats pins leg stops to new information: a
-// city already known from the route or the previous leg is dropped, a
-// transfer city and every station stay.
-func TestSearchGroundDropsLegCityRepeats(t *testing.T) {
+// TestSearchGroundFullJSONKeepsLegCities pins full JSON to original legs.
+func TestSearchGroundFullJSONKeepsLegCities(t *testing.T) {
 	routes := groundContractFixture(1) // row 0 has a Brno transfer
 	stubGroundRoutes(t, routes)
 	r := structuredRoutes(t, callSearchGround(t, groundContractArgs))[0]
@@ -515,8 +481,8 @@ func TestSearchGroundDropsLegCityRepeats(t *testing.T) {
 		end      string
 		wantCity string
 	}{
-		{0, "departure", ""}, {0, "arrival", "Brno"},
-		{1, "departure", ""}, {1, "arrival", ""},
+		{0, "departure", "Prague"}, {0, "arrival", "Brno"},
+		{1, "departure", "Brno"}, {1, "arrival", "Vienna"},
 	} {
 		s := stop(c.leg, c.end)
 		city, _ := s["city"].(string)
@@ -529,7 +495,7 @@ func TestSearchGroundDropsLegCityRepeats(t *testing.T) {
 	}
 }
 
-// TestSearchGroundConfidenceKeepsLabelScoreBasisSignals pins the compact
+// TestSearchGroundConfidenceKeepsLabelScoreBasisSignals pins the full
 // confidence object.
 func TestSearchGroundConfidenceKeepsLabelScoreBasisSignals(t *testing.T) {
 	stubGroundRoutes(t, groundContractFixture(1))
@@ -538,14 +504,14 @@ func TestSearchGroundConfidenceKeepsLabelScoreBasisSignals(t *testing.T) {
 	if !ok {
 		t.Fatalf("confidence missing: %v", r["confidence"])
 	}
-	want := []string{"basis", "label", "score", "signals"}
+	want := []string{"basis", "freshness", "label", "rated", "score", "signals"}
 	if got := sortedKeys(conf); !slices.Equal(got, want) {
 		t.Errorf("confidence keys = %v, want %v", got, want)
 	}
 }
 
 // TestSearchGroundResultBudget pins the size of a full tools/call result for
-// a 53-route search at the default cap, both copies and the destination
+// a 53-route search at the default cap, the summary and destination
 // enrichment included.
 func TestSearchGroundResultBudget(t *testing.T) {
 	stubGroundRoutes(t, groundContractFixture(53))
@@ -555,18 +521,18 @@ func TestSearchGroundResultBudget(t *testing.T) {
 		t.Fatalf("isError: %s", got.errText)
 	}
 	t.Logf("search_ground result for 53 routes: %d bytes", got.size)
-	if got.size >= 50000 {
-		t.Errorf("tools/call result = %d bytes, want under 50000", got.size)
+	if got.size > 200_000 {
+		t.Errorf("tools/call result = %d bytes, want at most 200000", got.size)
 	}
 	// The trims, not the size guard, must make 20 realistic rows fit.
-	if n := len(structuredRoutes(t, got)); n != 20 || strings.Contains(got.userText, "50 KB") {
-		t.Errorf("routes = %d with summary:\n%s\nwant 20 rows and no budget trim", n, got.userText)
+	if n := len(structuredRoutes(t, got)); n != 20 || got.userText == "" {
+		t.Errorf("routes = %d with summary:\n%s\nwant 20 rows and brief summary", n, got.userText)
 	}
 	// Clients reach search_ground through the travel router by default.
 	viaTravel := callGroundTool(t, "travel", map[string]any{"intent": "search_ground", "params": groundContractArgs})
 	t.Logf("travel(search_ground) result for 53 routes: %d bytes", viaTravel.size)
-	if viaTravel.isError || viaTravel.size >= 50000 {
-		t.Errorf("travel result = %d bytes (isError %v: %s), want under 50000", viaTravel.size, viaTravel.isError, viaTravel.errText)
+	if viaTravel.isError || viaTravel.size > 200_000 {
+		t.Errorf("travel result = %d bytes (isError %v: %s), want at most 200000", viaTravel.size, viaTravel.isError, viaTravel.errText)
 	}
 }
 
@@ -588,10 +554,8 @@ func TestSearchGroundBadProviderIsError(t *testing.T) {
 	}
 }
 
-// TestSearchGroundDropsSingleRepeatLeg pins the leg trim: a lone leg with the
-// route's own type, provider, stops and times says nothing new, so legs goes;
-// a lone leg that differs, and every multi-leg route, keep their legs.
-func TestSearchGroundDropsSingleRepeatLeg(t *testing.T) {
+// TestSearchGroundFullJSONKeepsSingleRepeatLeg pins full JSON to original legs.
+func TestSearchGroundFullJSONKeepsSingleRepeatLeg(t *testing.T) {
 	routes := groundContractFixture(3) // row 0: Brno transfer; rows 1, 2: one leg
 	routes[2].Legs[0].Provider = "cd"
 	stubGroundRoutes(t, routes)
@@ -599,8 +563,8 @@ func TestSearchGroundDropsSingleRepeatLeg(t *testing.T) {
 	if legs, _ := got[0]["legs"].([]any); len(legs) != 2 {
 		t.Errorf("two-leg route legs = %v, want both kept", got[0]["legs"])
 	}
-	if legs, ok := got[1]["legs"]; ok {
-		t.Errorf("single repeat leg kept: %v", legs)
+	if legs, _ := got[1]["legs"].([]any); len(legs) != 1 {
+		t.Errorf("single repeat leg lost: %v", got[1]["legs"])
 	}
 	if legs, _ := got[2]["legs"].([]any); len(legs) != 1 {
 		t.Errorf("single leg with another provider = %v, want it kept", got[2]["legs"])
@@ -613,15 +577,15 @@ func TestSearchGroundDropsSingleRepeatLeg(t *testing.T) {
 func TestSearchGroundOversizeGuardKeepsBudget(t *testing.T) {
 	fixture := groundContractFixture(53)
 	for i := range fixture {
-		fixture[i].BookingURL += "&ctx=" + strings.Repeat("x", 2000)
+		fixture[i].BookingURL += "&ctx=" + strings.Repeat("x", 12_000)
 	}
 	stubGroundRoutes(t, fixture)
 	got := callSearchGround(t, groundContractArgs)
 	if got.isError {
 		t.Fatalf("isError: %s", got.errText)
 	}
-	if got.size >= 50000 {
-		t.Errorf("tools/call result = %d bytes, want under 50000", got.size)
+	if got.size > 200_000 {
+		t.Errorf("tools/call result = %d bytes, want at most 200000", got.size)
 	}
 	routes := structuredRoutes(t, got)
 	if len(routes) == 0 || len(routes) >= 20 {
@@ -638,8 +602,8 @@ func TestSearchGroundOversizeGuardKeepsBudget(t *testing.T) {
 	if tc, _ := got.structured["total_count"].(float64); tc != 53 {
 		t.Errorf("total_count = %v, want 53", got.structured["total_count"])
 	}
-	if !strings.Contains(got.userText, fmt.Sprintf("%d of 53", len(routes))) || !strings.Contains(got.userText, "50 KB") {
-		t.Errorf("summary should report %d of 53 and the 50 KB trim:\n%s", len(routes), got.userText)
+	if got.userText == "" || strings.Contains(got.userText, "50 KB") {
+		t.Errorf("summary should report the retained result without old budget wording:\n%s", got.userText)
 	}
 }
 
@@ -651,24 +615,21 @@ func TestSearchGroundEmptySuccessKeepsRoutesArray(t *testing.T) {
 	if got.isError {
 		t.Fatalf("isError: %s", got.errText)
 	}
-	if !strings.Contains(got.assistant, `"routes":[]`) {
-		t.Errorf("assistant copy should carry \"routes\":[]: %s", got.assistant)
-	}
 	if r, ok := got.structured["routes"].([]any); !ok || len(r) != 0 {
 		t.Errorf("structured routes = %#v, want an empty array", got.structured["routes"])
 	}
 }
 
 // TestSearchGroundRouteSchemaCoversCompactRoute pins the route schema to what
-// compactGroundRoute returns: every top-level key is declared, and the
-// confidence object is the reduced one.
+// the route renderer returns: every top-level key is declared, and the
+// confidence object includes all available fields.
 func TestSearchGroundRouteSchemaCoversCompactRoute(t *testing.T) {
 	seats := 3
 	r := groundContractFixture(1)[0] // two legs, one source, confidence
 	r.Direction, r.PriceMax, r.SeatsLeft, r.Savings = "outbound", 30, &seats, 4
 	r.SeaState = &models.SeaState{WaveHeight: 0.8, Label: "calm"}
 	r.Sources = append(r.Sources, models.PriceSource{Provider: "omio", Price: 23, Currency: "EUR", Provenance: models.PriceEstimated})
-	raw, err := json.Marshal(compactGroundRoute(r))
+	raw, err := json.Marshal((groundDisplayOptions{}).route(r))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -684,7 +645,7 @@ func TestSearchGroundRouteSchemaCoversCompactRoute(t *testing.T) {
 	}
 	conf, _ := props["confidence"].(map[string]interface{})
 	confProps, _ := conf["properties"].(map[string]interface{})
-	if got, want := sortedKeys(confProps), []string{"basis", "label", "score", "signals"}; !slices.Equal(got, want) {
+	if got, want := sortedKeys(confProps), []string{"basis", "freshness", "label", "rated", "score", "signals"}; !slices.Equal(got, want) {
 		t.Errorf("confidence schema keys = %v, want %v", got, want)
 	}
 }

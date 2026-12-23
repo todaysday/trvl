@@ -3,7 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
-	"strings"
+	"reflect"
 	"testing"
 
 	"github.com/MikkoParkkola/trvl/internal/models"
@@ -29,7 +29,7 @@ func TestSearchCarsToolSchema(t *testing.T) {
 func TestHandleSearchCars_NoProviderGivesSensibleStatus(t *testing.T) {
 	t.Setenv("SKYSCANNER_API_KEY", "")
 
-	content, structured, err := handleSearchCars(context.Background(), map[string]any{
+	_, structured, err := handleSearchCars(context.Background(), map[string]any{
 		"pickup_location": "Helsinki Airport",
 		"pickup_date":     futureDateAfter(30),
 		"dropoff_date":    futureDateAfter(33),
@@ -46,9 +46,6 @@ func TestHandleSearchCars_NoProviderGivesSensibleStatus(t *testing.T) {
 	}
 	if len(result.ProviderStatuses) != 1 || result.ProviderStatuses[0].FixHintCode != "MISSING_CREDENTIAL" {
 		t.Fatalf("provider statuses = %#v", result.ProviderStatuses)
-	}
-	if len(content) == 0 || !strings.Contains(content[0].Text, "SKYSCANNER_API_KEY") {
-		t.Fatalf("content should explain setup requirement: %#v", content)
 	}
 }
 
@@ -131,5 +128,47 @@ func TestCarSourcesDirectAndTravel(t *testing.T) {
 		if len(result.ProviderStatuses) != 1 || result.ProviderStatuses[0].ID != "skyscanner" || result.ProviderStatuses[0].FixHintCode != "MISSING_CREDENTIAL" {
 			t.Fatalf("unexpected provider status for %+v: %+v", tc, payload)
 		}
+	}
+}
+
+func TestRentalTermsInBothModes(t *testing.T) {
+	t.Setenv("TRVL_DETAIL_CACHE_DIR", t.TempDir())
+	no, zero := false, 0.0
+	first := models.CarOffer{Provider: "Agent", Supplier: "Rental", VehicleName: "City", Pickup: models.CarEndpoint{Location: "Vienna", Time: "10:30", Address: "North"}, Dropoff: models.CarEndpoint{Location: "Graz", Time: "14:00", Address: "South"}, Currency: "EUR", Price: 100, TaxesAndFees: &zero, FreeCancellation: &no, UnlimitedMileage: &no}
+	second := first
+	second.Price, second.Currency, second.TaxesAndFees, second.FreeCancellation, second.UnlimitedMileage = 130, "USD", nil, nil, nil
+	result := models.CarSearchResult{Success: true, Count: 2, Offers: []models.CarOffer{first, second}}
+	c := searchCapture{server: NewServer(), tool: "search_cars", category: searchCategory("search_cars"), compact: true}
+	blocks, _, err := c.prepareSearchPages(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := compactSectionRows(blocks[0].Text, "offers")
+	if len(rows) != 2 {
+		t.Fatalf("rates=%d", len(rows))
+	}
+	for key, value := range map[string]string{"pickup_address": "North", "pickup_time": "10:30", "dropoff_address": "South", "dropoff_time": "14:00", "currency": "EUR", "price": "100", "free_cancellation": "false", "unlimited_mileage": "false", "taxes_and_fees": "0"} {
+		if rows[0][key] != value {
+			t.Fatalf("%s=%q", key, rows[0][key])
+		}
+	}
+	if rows[1]["currency"] != "USD" || rows[1]["price"] != "130" || rows[1]["free_cancellation"] != "" || rows[1]["unlimited_mileage"] != "" || rows[1]["taxes_and_fees"] != "" {
+		t.Fatal("unknown terms lost")
+	}
+	c.compact = false
+	_, raw, err := c.prepareSearchPages(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var full models.CarSearchResult
+	data, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(data, &full); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(full, result) {
+		t.Fatal("changed full rental terms")
 	}
 }

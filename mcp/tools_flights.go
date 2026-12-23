@@ -473,7 +473,7 @@ func handleSearchFlights(ctx context.Context, args map[string]any, elicit Elicit
 		// (MIK-7989); dropping them made failed providers invisible.
 		ProviderStatuses []models.ProviderStatus `json:"provider_statuses,omitempty"`
 		Completeness     models.Completeness     `json:"completeness,omitempty"`
-		// BudgetOmitted counts flights the 50 KB reply budget left out.
+		// BudgetOmitted counts flights the page limit left out.
 		BudgetOmitted int `json:"budget_omitted,omitempty"`
 	}
 	resp := enrichedFlightSearchResult{
@@ -502,42 +502,11 @@ func handleSearchFlights(ctx context.Context, args map[string]any, elicit Elicit
 		}
 	}
 
-	// The summary describes every flight found; when the 50 KB reply budget
-	// cuts the list, the lowest-ranked rows go first and the flights the
-	// summary names stay. Rows are indices into enrichedFlights.
-	summary := flightSummary(result, origin, dest)
-	for i := range enrichedFlights {
-		compactFlight(&enrichedFlights[i].FlightResult)
-	}
-	keepResults(ctx, "flights", enrichedFlights)
-	idx := make([]int, len(enrichedFlights))
-	pinned := map[int]bool{}
-	for i := range idx {
-		idx[i] = i
-	}
-	if len(result.Flights) > 0 && opts.SortBy == models.SortCheapest {
+	if c, ok := ctx.Value(captureKey{}).(*searchCapture); ok && len(result.Flights) > 0 && opts.SortBy == models.SortCheapest {
 		cheapest, nonstop := flightSummaryPicks(result.Flights)
-		pinned[cheapest], pinned[nonstop] = true, true
+		c.pinned = map[int]bool{cheapest: true, nonstop: true}
 	}
-	return fitSearchReply(idx, dropTail(func(i int) bool { return pinned[i] }), func(shown []int, trimmed bool) (string, any) {
-		view := resp
-		if !trimmed {
-			return summary, view
-		}
-		view.Flights = make([]enrichedFlight, len(shown))
-		for j, i := range shown {
-			view.Flights[j] = enrichedFlights[i]
-		}
-		view.Count, view.BudgetOmitted = len(shown), len(enrichedFlights)-len(shown)
-		shownSummary := summary
-		if opts.SortBy != models.SortCheapest {
-			subset := *result
-			subset.Flights = result.Flights[:len(shown)]
-			subset.Count = len(shown)
-			shownSummary = flightSummary(&subset, origin, dest)
-		}
-		return shownSummary + budgetNote(len(shown), len(enrichedFlights), "flights", "max_stops, airline, max_price or sort_by"), view
-	})
+	return nil, resp, nil
 }
 
 // bookingContext is the time-and-place context attached to a flight search

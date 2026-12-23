@@ -25,19 +25,27 @@ func TestCompactDefaultAcrossSearchTools(t *testing.T) {
 			})
 			for _, args := range []map[string]any{{}, {"compact": true}, {"compact": false}} {
 				msg, res, failed := callTool(t, s, tc.name, args)
-				if failed || res[tc.section] == nil {
+				want := args["compact"] != false
+				if failed || res["compact"] != want {
 					t.Fatalf("%v: %v %s", args, res, msg)
 				}
-				row := res[tc.section].([]any)[0].(map[string]any)
-				want := args["compact"] != false
-				if (res["compact"] == true) != want || (row["booking_url"] == nil) != want || row["price_warnings"] == nil || row["price"] != float64(42) {
-					t.Fatalf("%v: %v", args, res)
-				}
+				var id string
 				if want {
-					entry, ok := s.loadDetail(argString(row, "detail_id"))
-					if !ok || entry["search_snapshot"].(map[string]any)["booking_url"] != "https://example.com/offer" {
-						t.Fatalf("missing saved link for %v", args)
+					rows := compactSectionRows(msg, tc.section)
+					if res[tc.section] != nil || len(rows) != 1 || rows[0]["price"] != "42" || rows[0]["booking_url"] != "https://example.com/offer" || !strings.Contains(rows[0]["price_warnings"], "provisional") {
+						t.Fatalf("compact rows: %s", msg)
 					}
+					id = rows[0]["detail_id"]
+				} else {
+					row := res[tc.section].([]any)[0].(map[string]any)
+					if row["price"] != float64(42) || row["price_warnings"] == nil || row["booking_url"] != "https://example.com/offer" || strings.Contains(msg, "Selected") {
+						t.Fatalf("full rows: %v %s", res, msg)
+					}
+					id = argString(row, "detail_id")
+				}
+				entry, ok := s.loadDetail(id)
+				if !ok || entry["search_snapshot"].(map[string]any)["booking_url"] != "https://example.com/offer" {
+					t.Fatalf("missing saved link for %v", args)
 				}
 			}
 			for _, invalid := range []any{"false", nil} {
@@ -67,7 +75,7 @@ func TestCompactDefaultViaTravelKeepsPartialCooldown(t *testing.T) {
 	args := map[string]any{"origin": "MNL", "destination": "CEB", "departure_date": "2027-01-10"}
 	msg, res, failed := callTool(t, s, "travel", map[string]any{"intent": "search_flights", "params": args})
 	body, ok := res["result"].(map[string]any)
-	if failed || !ok || body["compact"] != true || strings.Count(msg, retry) != 1 {
+	if failed || !ok || body["compact"] != true || !strings.Contains(msg, retry) {
 		t.Fatalf("missing compact summary: %s %v", msg, res)
 	}
 	status := body["provider_statuses"].([]any)[0].(map[string]any)

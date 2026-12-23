@@ -42,11 +42,16 @@ func TestMonthlyComparisonInMCP(t *testing.T) {
 		}
 		return &hotels.RoomAvailability{}, nil
 	}
-	args := map[string]any{"location": "Vienna", "check_in": "2027-02-01", "check_out": "2027-02-23", "sort": "price"}
+	args := map[string]any{"compact": false, "location": "Vienna", "check_in": "2027-02-01", "check_out": "2027-02-23", "sort": "price"}
 	for _, tool := range []string{"search_hotels", "search_hotels_with_details"} {
-		r := callGroundTool(t, tool, args)
+		request := args
+		if tool == "search_hotels_with_details" {
+			request = mergeArgs(args, nil)
+			delete(request, "compact")
+		}
+		r := callGroundTool(t, tool, request)
 		data, _ := json.Marshal(r.structured)
-		if r.isError || !strings.Contains(r.userText, "2027-03-01") || !strings.Contains(string(data), `"comparison_total":660`) || strings.Contains(string(data), `"verified_rate":`) {
+		if r.isError || !strings.Contains(string(data), "2027-03-01") || !strings.Contains(string(data), `"comparison_total":660`) || strings.Contains(string(data), `"verified_rate":`) {
 			t.Errorf("%s monthly row or summary wrong: %.500s %.500s", tool, r.userText, data)
 		}
 	}
@@ -63,7 +68,7 @@ func TestMonthlyComparisonInMCP(t *testing.T) {
 		if err := json.Unmarshal(raw, &body); err != nil {
 			t.Fatal(err)
 		}
-		if failed || len(body.MonthlyAlternatives) != 1 || !strings.Contains(summary, "2027-03-01") || body.MonthlyAlternatives[0].MonthlyOption.ComparisonTotal != 660 {
+		if failed || len(body.MonthlyAlternatives) != 1 || !strings.Contains(string(raw), "2027-03-01") || body.MonthlyAlternatives[0].MonthlyOption.ComparisonTotal != 660 {
 			t.Fatalf("full month absent: %.500s %.500s", summary, raw)
 		}
 		if checks.Load() != 1 || body.CandidateCount != len(rows)-1 || body.BookingReadyCount != 0 || body.FinalTripCostReadyCount != 0 {
@@ -106,13 +111,9 @@ func TestMonthlyAlternativesShareReplyBudget(t *testing.T) {
 		})
 	}
 	resp.MonthlyAlternatives[0].HotelID = "first-monthly"
-	_, structured, err := fitAccommodationReply(resp, "comparison")
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := structured.(accommodationSearchResponse)
+	got := fullAccommodationPage(t, resp)
 	shown := len(got.MonthlyAlternatives)
-	if shown < 1 || shown >= 8 || got.MonthlyAlternatives[0].HotelID != "first-monthly" ||
+	if shown < 1 || shown != 8 || got.MonthlyAlternatives[0].HotelID != "first-monthly" ||
 		got.MonthlyAlternativesOmitted != 10-shown || got.BudgetOmitted != 0 || len(got.Offers) != 1 ||
 		got.Offers[0].OfferID != "exact-1" || got.MatchingCount != 1 {
 		t.Fatalf("received %d monthly comparisons, omitted %d, matched %d", shown, got.MonthlyAlternativesOmitted, got.MatchingCount)
@@ -180,7 +181,7 @@ func TestMonthlyListingsKeepVerificationSlots(t *testing.T) {
 	} {
 		monthly := models.HotelResult{Name: "Flat", HotelID: "/g/flat", PriceBasis: models.PriceBasisMonthly, Price: tc.price, Currency: "USD", MinStayMonths: 1}
 		rows = []models.HotelResult{monthly, monthly, {Name: "Hotel", HotelID: "/g/nightly", Price: 40, Currency: "USD", PriceBasis: models.PriceBasisRoomNightly}}
-		args := map[string]any{"location": "Vienna", "check_in": "2027-02-01", "check_out": tc.co, "max_candidates": 1}
+		args := map[string]any{"compact": false, "location": "Vienna", "check_in": "2027-02-01", "check_out": tc.co, "max_candidates": 1}
 		checks.Store(0)
 		summary, structured, failed := callTool(t, NewServer(), "search_accommodations", args)
 		var body accommodationSearchResponse
@@ -220,12 +221,27 @@ func TestMonthlyOversizeListingPreservesVerifiedDetails(t *testing.T) {
 		t.Fatal("monthly listing displaced verified room")
 	}
 	resp := accommodationSearchResponse{Success: true, TotalAvailable: 2, Count: 1, Offers: []models.AccommodationOffer{{OfferID: "verified"}}, MonthlyAlternatives: []monthlyAlternative{{Name: monthly.Name, MonthlyOption: monthly.MonthlyOption}}}
-	_, structured, err = fitAccommodationReply(resp, accommodationSearchSummary(resp))
+	gotSearch := fullAccommodationPage(t, resp)
+	if len(gotSearch.Offers) != 1 || gotSearch.MonthlyAlternativesOmitted != 0 || len(gotSearch.MonthlyAlternatives) != 1 {
+		t.Fatal("monthly listing displaced matched offer")
+	}
+}
+
+func fullAccommodationPage(t *testing.T, resp accommodationSearchResponse) accommodationSearchResponse {
+	t.Helper()
+	t.Setenv("TRVL_DETAIL_CACHE_DIR", t.TempDir())
+	c := searchCapture{server: NewServer(), tool: "search_accommodations", category: searchCategory("search_accommodations")}
+	_, raw, err := c.prepareSearchPages(resp)
 	if err != nil {
 		t.Fatal(err)
 	}
-	gotSearch := structured.(accommodationSearchResponse)
-	if len(gotSearch.Offers) != 1 || gotSearch.MonthlyAlternativesOmitted != 1 || len(gotSearch.MonthlyAlternatives) != 0 {
-		t.Fatal("monthly listing displaced matched offer")
+	data, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
 	}
+	var page accommodationSearchResponse
+	if err = json.Unmarshal(data, &page); err != nil {
+		t.Fatal(err)
+	}
+	return page
 }

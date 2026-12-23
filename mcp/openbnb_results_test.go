@@ -88,8 +88,8 @@ func TestOpenBNBAlternativeDatesKeepOwnDetailParams(t *testing.T) {
 			if got.isError {
 				t.Fatalf("%s failed: %s", tool, got.errText)
 			}
-			assertUnderPromise(t, got)
-			assertTextCopyMatches(t, got)
+			assertSearchResultUnder200K(t, got)
+			assertFullSearchSummary(t, got)
 			body := replyBody(t, got)
 			info, _ := body["openbnb"].(map[string]any)
 			alts, _ := body["date_alternatives"].([]any)
@@ -132,17 +132,16 @@ func TestOpenBNBAlternativeDatesKeepOwnDetailParams(t *testing.T) {
 func TestOpenBNBAlternativeBudget(t *testing.T) {
 	t.Setenv("TRVL_DETAIL_CACHE_DIR", t.TempDir())
 	stubDateAlternatives(t, budgetHotelFixture(200, 800), 100)
-	args := map[string]any{"location": "Berlin", "check_in": "2027-02-01", "check_out": "2027-02-23", "discover_partial_stays": true}
+	args := map[string]any{"location": "Berlin", "check_in": "2027-02-01", "check_out": "2027-02-23", "discover_partial_stays": true, "compact": true}
 	got := callGroundTool(t, "search_hotels", args)
-	assertUnderPromise(t, got)
-	assertPointerReply(t, got)
+	assertCompactLimits(t, got)
 	body := replyBody(t, got)
-	alts, _ := body["date_alternatives"].([]any)
-	if len(alts) == 0 || int(body["date_alternatives_omitted"].(float64))+len(alts) != 100 || len(rowNames(body, "hotels", "hotel_id")) == 0 {
+	alts := compactSectionRows(got.userText, "date_alternatives")
+	if len(alts) == 0 || len(compactSectionRows(got.userText, "hotels")) == 0 || body["date_alternatives"] != nil {
 		t.Fatal("a whole section was lost")
 	}
 	for _, item := range alts {
-		if id := argString(item.(map[string]any), "detail_id"); id == "" {
+		if item["detail_id"] == "" {
 			t.Fatal("missing detail handle")
 		}
 	}

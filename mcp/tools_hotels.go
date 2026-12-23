@@ -36,7 +36,7 @@ type hotelSearchRequest struct {
 type hotelSearchResponse struct {
 	*models.HotelSearchResult
 	Suggestions []Suggestion `json:"suggestions,omitempty"`
-	// BudgetOmitted counts hotels the 50 KB reply budget left out.
+	// BudgetOmitted counts hotels the page limit left out.
 	BudgetOmitted int `json:"budget_omitted,omitempty"`
 }
 
@@ -358,29 +358,17 @@ func handleSearchHotels(ctx context.Context, args map[string]any, elicit ElicitF
 	captureHotels(ctx, req, result.Hotels)
 	suggestions := staySuggestions(ctx, "search_hotels", args, result, req.Options)
 
-	// The orchestrating LLM receives the hotel list in structuredContent JSON
-	// and can select and rank picks without any server-side sampling round-trip.
-	// (curateHotelsViaSampling was removed: sampling is not wired in production.)
-	// The summary describes every hotel found; when the 50 KB reply budget cuts
-	// the list, the lowest-ranked rows go first and the hotels the summary
-	// names stay.
-	summary := hotelSummary(result, req.Location)
-	total := len(result.Hotels)
-	pinned := hotelSummaryPins(result.Hotels)
-	rows := discoveryRows(result.Hotels, req.Options.EnrichRooms)
-	keepResults(ctx, "hotels", rows)
-	content, structured, err := fitSearchReply(rows, dropTail(func(h models.HotelResult) bool { return pinned[hotelPinKey(h)] }),
-		func(shown []models.HotelResult, trimmed bool) (string, any) {
-			view := *result
-			view.Hotels, view.Count = shown, len(shown)
-			resp := hotelSearchResponse{HotelSearchResult: &view, Suggestions: suggestions}
-			if !trimmed {
-				return summary, resp
+	if c, ok := ctx.Value(captureKey{}).(*searchCapture); ok {
+		pins := hotelSummaryPins(result.Hotels)
+		c.pinned = map[int]bool{}
+		for i, h := range result.Hotels {
+			if pins[hotelPinKey(h)] {
+				c.pinned[i] = true
 			}
-			resp.BudgetOmitted = total - len(shown)
-			return summary + budgetNote(len(shown), total, "hotels", "stars, min_rating, max_price or property_type, or change sort"), resp
-		})
-	return withOfferNote(note, content), structured, err
+		}
+	}
+	resp := hotelSearchResponse{HotelSearchResult: result, Suggestions: suggestions}
+	return withOfferNote(note, nil), resp, nil
 }
 
 // hotelSummaryPins marks the hotels hotelSummaryText names (the lead-in and

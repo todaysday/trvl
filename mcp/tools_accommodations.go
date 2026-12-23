@@ -39,7 +39,7 @@ type accommodationSearchResponse struct {
 	MaxDistanceKm              float64                        `json:"max_distance_km,omitempty"`
 	UnpricedOmitted            int                            `json:"unpriced_omitted,omitempty"`
 	FartherOmitted             int                            `json:"farther_omitted,omitempty"`
-	// BudgetOmitted counts offers the 50 KB reply budget left out.
+	// BudgetOmitted counts offers deferred to later pages.
 	BudgetOmitted int    `json:"budget_omitted,omitempty"`
 	Error         string `json:"error,omitempty"`
 }
@@ -219,7 +219,8 @@ func accommodationSearchOutputSchema() interface{} {
 			"warnings": schemaStringArray(),
 			"error":    schemaString(),
 		},
-		"required": []string{"success", "count", "offers"},
+		"required": []string{"success", "count"},
+		"allOf":    []any{fullAccommodationOffersCondition()},
 	}
 }
 
@@ -477,13 +478,6 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 		offers = offers[:min(len(offers), offerLimit)]
 		rejected = rejected[:min(len(rejected), offerLimit)]
 	}
-	keepResults(ctx, "offers", offers)
-	keepResults(ctx, "candidates", candidates)
-	keepResults(ctx, "rejected_offers", rejected)
-	// Bound the initial response work. All remaining rows are available through search_page.
-	offers = offers[:min(12, len(offers))]
-	rejected = rejected[:min(12, len(rejected))]
-	candidates = candidates[:min(40, len(candidates))]
 	var monthlyStats *monthlyVerification
 	if joinMonthly != nil {
 		joinMonthly()
@@ -531,15 +525,11 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 		}
 	}
 
-	summary := accommodationSearchSummary(resp)
 	// Best-effort destination intelligence on the default search path: a plain
 	// hotel search returns weather, safety, holidays, currency, and country
 	// facts inline, with no extra switch. Silent degrade — never blocks search.
 	resp.Destination = enrichDestination(ctx, req.Location, models.DateRange{CheckIn: req.CheckIn, CheckOut: req.CheckOut})
-	keepResults(ctx, "monthly_alternatives", resp.MonthlyAlternatives)
-	keepResults(ctx, "split_stays", resp.SplitStays)
-	content, structured, err := fitAccommodationReply(resp, summary)
-	return withOfferNote(note, content), structured, err
+	return withOfferNote(note, nil), resp, nil
 }
 
 func handleReverifyAccommodation(ctx context.Context, req hotelSearchRequest, need models.AccommodationNeed, args map[string]any) ([]ContentBlock, interface{}, error) {
@@ -620,7 +610,7 @@ func handleReverifyAccommodation(ctx context.Context, req hotelSearchRequest, ne
 			Warnings:       []string{"reverified_before_booking_handoff", "room_level_reverify_failed"},
 			Error:          err.Error(),
 		}
-		return fitAccommodationReply(resp, accommodationSearchSummary(resp))
+		return nil, resp, nil
 	}
 
 	var rooms []hotels.RoomType
@@ -695,138 +685,5 @@ func handleReverifyAccommodation(ctx context.Context, req hotelSearchRequest, ne
 		}
 	}
 
-	return fitAccommodationReply(resp, accommodationSearchSummary(resp))
-}
-
-// accommodationReplyRow is one row the reply budget may drop: an offer (with
-// its evidence) or an evidence row that belongs to no offer.
-type accommodationReplyRow struct {
-	split      int // one based, always trim a whole pair
-	monthly    int // one based, a longer lease outside the offer ledger
-	candidate  int // one based, for candidate rows dropped before room offers
-	offer      models.AccommodationOffer
-	matched    bool
-	evidenceAt int // index into the full evidence list; -1 for an offer row
-}
-
-// fitAccommodationReply sends resp within the 50 KB reply budget. Evidence
-// for offers outside the reply never ships: the ledger covers what the reply
-// shows. When the budget cuts, rejected offers go first, then monthly rows and matched offers
-// from the tail, each with its evidence, then the evidence rows that repeat
-// provider_statuses or a candidate's detail_errors. The best offer stays. summary describes the full result.
-func fitAccommodationReply(resp accommodationSearchResponse, summary string) ([]ContentBlock, any, error) {
-	rows := make([]accommodationReplyRow, 0, len(resp.Offers)+len(resp.RejectedOffers)+len(resp.Evidence))
-	pinned := false
-	for i, o := range resp.Offers {
-		rows = append(rows, accommodationReplyRow{offer: o, matched: true, evidenceAt: -1})
-		if i == 0 {
-			pinned = true
-			// Unattached evidence sits right after the best offer, so it is the
-			// last thing dropped.
-			for j, e := range resp.Evidence {
-				if e.OfferID == "" {
-					rows = append(rows, accommodationReplyRow{evidenceAt: j})
-				}
-			}
-		}
-	}
-	if !pinned {
-		for j, e := range resp.Evidence {
-			if e.OfferID == "" {
-				rows = append(rows, accommodationReplyRow{evidenceAt: j})
-			}
-		}
-	}
-	// Preserve the rental shortlist ahead of already-rejected rooms,
-	// while keeping matched exact-date offers first.
-	for i := range resp.MonthlyAlternatives {
-		rows = append(rows, accommodationReplyRow{monthly: i + 1})
-	}
-	for i := range resp.SplitStays {
-		rows = append(rows, accommodationReplyRow{split: i + 1})
-	}
-	for _, o := range resp.RejectedOffers {
-		rows = append(rows, accommodationReplyRow{offer: o, evidenceAt: -1})
-	}
-	// Drop whole candidates so saved pages can match visible rows exactly.
-	for i := range resp.Candidates {
-		rows = append(rows, accommodationReplyRow{candidate: i + 1})
-	}
-	totalOffers := len(resp.Offers) + len(resp.RejectedOffers)
-	best := func(r accommodationReplyRow) bool {
-		return r.monthly == 1 && !pinned && len(resp.Candidates) == 0 ||
-			pinned && r.matched && r.offer.OfferID == resp.Offers[0].OfferID
-	}
-
-	drop := dropTail(best)
-	trim := func(rows []accommodationReplyRow) ([]accommodationReplyRow, bool) {
-		// A pair may be the only result and carry long original URLs. Omit
-		// it whole rather than returning a truncated booking reference.
-		if len(rows) == 1 && rows[0].split > 0 {
-			return nil, true
-		}
-		return drop(rows)
-	}
-	return fitSearchReply(rows, trim, func(shown []accommodationReplyRow, trimmed bool) (string, any) {
-		view := resp
-		view.SplitStays = nil
-		view.MonthlyAlternatives = nil
-		view.MonthlyAlternativesOmitted += len(resp.MonthlyAlternatives)
-		view.Candidates = nil
-		view.Offers = make([]models.AccommodationOffer, 0)
-		view.RejectedOffers = make([]models.AccommodationOffer, 0)
-		view.BookingReadyCount, view.FinalTripCostReadyCount = 0, 0
-		keptOffer, keptEvidence := map[string]bool{}, map[int]bool{}
-		for _, r := range shown {
-			switch {
-			case r.split > 0:
-				view.SplitStays = append(view.SplitStays, resp.SplitStays[r.split-1])
-			case r.monthly > 0:
-				view.MonthlyAlternatives = append(view.MonthlyAlternatives, resp.MonthlyAlternatives[r.monthly-1])
-				view.MonthlyAlternativesOmitted--
-			case r.candidate > 0:
-				view.Candidates = append(view.Candidates, resp.Candidates[r.candidate-1])
-			case r.evidenceAt >= 0:
-				keptEvidence[r.evidenceAt] = true
-			case r.matched:
-				keptOffer[r.offer.OfferID] = true
-				view.Offers = append(view.Offers, r.offer)
-				if r.offer.BookingReadyStatus {
-					view.BookingReadyCount++
-				}
-				if r.offer.FinalTripCostReadyStatus {
-					view.FinalTripCostReadyCount++
-				}
-			default:
-				keptOffer[r.offer.OfferID] = true
-				view.RejectedOffers = append(view.RejectedOffers, r.offer)
-			}
-		}
-		view.Evidence = make([]models.AccommodationEvidence, 0, len(resp.Evidence))
-		for i, e := range resp.Evidence {
-			if keptEvidence[i] || (e.OfferID != "" && keptOffer[e.OfferID]) {
-				view.Evidence = append(view.Evidence, e)
-			}
-		}
-		view.Count, view.MatchingCount = len(view.Offers), countMatched(view.Offers)
-		if !trimmed {
-			return splitSummary(summary, view), view
-		}
-		shownOffers := len(view.Offers) + len(view.RejectedOffers)
-		view.BudgetOmitted = totalOffers - shownOffers
-		note := summary
-		if len(view.MonthlyAlternatives) < len(resp.MonthlyAlternatives) {
-			if len(view.MonthlyAlternatives) == 0 {
-				note = accommodationSearchSummary(view)
-			}
-			note += " Some monthly alternatives were omitted to fit the reply budget."
-		} else if view.BudgetOmitted == 0 {
-			note += " Some candidate quotes or evidence were omitted to fit the reply budget."
-		}
-		note = splitSummary(note, view)
-		if view.BudgetOmitted == 0 {
-			return note, view
-		}
-		return note + budgetNote(shownOffers, totalOffers, "offers", "max_candidates or max_offers"), view
-	})
+	return nil, resp, nil
 }

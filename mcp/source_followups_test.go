@@ -125,7 +125,7 @@ func TestSourceFollowupsSearchOrderingUsesActualOutcomes(t *testing.T) {
 				t.Fatalf("empty successful query lost: %s", data)
 			}
 			assertUnderPromise(t, got)
-			assertTextCopyMatches(t, got)
+			assertFullSearchSummary(t, got)
 		}
 	}
 }

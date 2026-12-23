@@ -65,7 +65,7 @@ func groundSearchOutputSchema() interface{} {
 		"type": "object",
 		"properties": map[string]interface{}{
 			"success":                 schemaBool(),
-			"count":                   schemaIntDesc("Routes returned in this response (the tool shows up to 20 per direction, fewer when the result would pass 50 KB)."),
+			"count":                   schemaIntDesc("Routes returned in this response (the first page shows up to 20 per direction within the response limits)."),
 			"total_count":             schemaIntDesc("Routes found before the cap; narrow with type, provider or max_price to see the rest."),
 			"routes":                  groundRoutesOutputSchema(),
 			"budget_unverified":       groundRoutesOutputSchema(),
@@ -163,7 +163,7 @@ func groundRoutesOutputSchema() interface{} {
 				"type":        "object",
 				"description": "How likely the headline price is bookable as shown.",
 				"properties": map[string]interface{}{
-					"label":   schemaStringDesc("high, medium, low or unrated"),
+					"rated": schemaBool(), "freshness": schemaString(), "label": schemaStringDesc("high, medium, low or unrated"),
 					"score":   schemaNumDesc("0 to 1; absent when unrated"),
 					"basis":   schemaString(),
 					"signals": schemaStringArray(),
@@ -379,119 +379,18 @@ func handleSearchGround(ctx context.Context, args map[string]any, elicit ElicitF
 		result.Destination = enrichDestination(ctx, to, models.DateRange{CheckIn: date, CheckOut: opts.ReturnDate})
 	}
 
-	// trvl sizes the result itself (no limit knob): the best-ranked rows per
-	// direction, then fewer while the reply would pass the shared budget.
-	total := len(result.Routes)
+	if c, ok := ctx.Value(captureKey{}).(*searchCapture); ok {
+		c.explicitOrder = order != ""
+	}
 	captureSellers(ctx, result.Routes, result.BudgetUnverified, result.CabinUnverified)
-	for _, section := range []struct {
-		name string
-		rows []models.GroundRoute
-	}{{"routes", result.Routes}, {"budget_unverified", result.BudgetUnverified}, {"cabin_unverified", result.CabinUnverified}} {
-		if c, ok := ctx.Value(captureKey{}).(*searchCapture); ok && len(section.rows) > 0 {
-			c.lists = append(c.lists, searchList{section.name, len(section.rows), func() any {
-				rows := make([]groundRouteOut, len(section.rows))
-				for i, r := range section.rows {
-					rows[i] = display.compact(r)
-				}
-				return rows
-			}})
+	rows := func(routes []models.GroundRoute) []groundRouteOut {
+		out := make([]groundRouteOut, len(routes))
+		for i, r := range routes {
+			out[i] = display.route(r)
 		}
+		return out
 	}
-	found, dirs := groundDirectionCounts(result.Routes)
-	ranked := capGroundDisplay(result.Routes, groundRowsPerDirection, order == "")
-	combined := append(ranked, capGroundDisplay(result.BudgetUnverified, groundRowsPerDirection, order == "")...)
-	firstCabin := len(combined)
-	combined = append(combined, capGroundDisplay(result.CabinUnverified, groundRowsPerDirection, order == "")...)
-	dropRoute := func(rows []models.GroundRoute) ([]models.GroundRoute, bool) {
-		if len(rows) <= 1 {
-			return rows, false
-		}
-		// Shrink the last nonempty section first, preserving matches.
-		for _, start := range []int{firstCabin, len(ranked), 0} {
-			if len(rows) > start {
-				return append(rows[:start], dropGroundDisplayRow(rows[start:], order == "")...), true
-			}
-		}
-		return rows, false
-	}
-	return fitSearchReply(combined, dropRoute, func(all []models.GroundRoute, trimmed bool) (string, any) {
-		n := min(len(all), len(ranked))
-		shown := all[:n]
-		// A copy per probe: fitReply builds several candidate replies.
-		view := *result
-		view.Count = len(shown)
-		resp := groundSearchResponse{GroundSearchResult: &view, TotalCount: total, Routes: make([]groundRouteOut, 0, len(shown))}
-		resp.UnverifiedCount = len(result.BudgetUnverified)
-		resp.CabinUnverifiedCount = len(result.CabinUnverified)
-		cabinStart := min(firstCabin, len(all))
-		for _, r := range all[n:cabinStart] {
-			resp.Unverified = append(resp.Unverified, display.compact(r))
-		}
-		for _, r := range all[cabinStart:] {
-			resp.CabinUnverified = append(resp.CabinUnverified, display.compact(r))
-		}
-		if len(shown) < total {
-			resp.HiddenByType = map[string]int{}
-			for _, r := range result.Routes {
-				resp.HiddenByType[r.Type]++
-			}
-			for _, r := range shown {
-				resp.HiddenByType[r.Type]--
-				if resp.HiddenByType[r.Type] == 0 {
-					delete(resp.HiddenByType, r.Type)
-				}
-			}
-		}
-		for _, r := range shown {
-			resp.Routes = append(resp.Routes, display.compact(r))
-		}
-		summary := buildGroundRouteSummary(
-			fmt.Sprintf("Found %d ground routes from %s to %s on %s", total, from, to, date),
-			shown, len(shown),
-		)
-		if len(shown) < total {
-			shownBy, _ := groundDirectionCounts(shown)
-			parts := make([]string, 0, len(dirs))
-			for _, d := range dirs {
-				label := d
-				if label == "" {
-					label = "routes"
-				}
-				parts = append(parts, fmt.Sprintf("%d of %d %s", shownBy[d], found[d], label))
-			}
-			var hidden []string
-			for mode, n := range resp.HiddenByType {
-				hidden = append(hidden, fmt.Sprintf("%s %d", mode, n))
-			}
-			slices.Sort(hidden)
-			summary += "\n\nShowing " + strings.Join(parts, ", ") + ". Hidden by type (" + strings.Join(hidden, ", ") + "). Narrow with type, provider or max_price."
-			if trimmed {
-				summary += " Fewer rows fit the 50 KB result budget."
-			}
-		}
-		if resp.UnverifiedCount > 0 {
-			if total == 0 {
-				summary = "No fare was confirmed within the budget."
-			}
-			summary += fmt.Sprintf("\n\nShowing %d of %d additional routes in budget_unverified. Their fare units or conversion could not be confirmed.", len(resp.Unverified), resp.UnverifiedCount)
-		}
-		if resp.CabinUnverifiedCount > 0 {
-			if total == 0 && resp.UnverifiedCount == 0 {
-				summary = "No returned offer confirmed a private cabin for two with the requested filters."
-			}
-			summary += fmt.Sprintf("\n\nShowing %d of %d alternatives in cabin_unverified. Confirm exclusive occupancy with the operator.", len(resp.CabinUnverified), resp.CabinUnverifiedCount)
-		}
-		// Partial-failure caveat: some providers returned routes but others timed
-		// out / failed, so this set is not exhaustive — say so rather than imply the
-		// cheapest shown is the cheapest available.
-		if note := result.Completeness.IncompleteNote(); note != "" {
-			summary += "\n\n" + note
-		}
-		if len(view.AlternativeDates) > 0 {
-			summary += fmt.Sprintf("\n\nSee alternative_dates for %d separate calendar suggestions.", len(view.AlternativeDates))
-		}
-		return summary, resp
-	})
+	return nil, groundSearchResponse{GroundSearchResult: result, Routes: rows(result.Routes), TotalCount: len(result.Routes), Unverified: rows(result.BudgetUnverified), UnverifiedCount: len(result.BudgetUnverified), CabinUnverified: rows(result.CabinUnverified), CabinUnverifiedCount: len(result.CabinUnverified)}, nil
 }
 
 // groundRowsPerDirection caps each direction of a search_ground result.
@@ -683,7 +582,7 @@ func transferPicks(routes []models.GroundRoute) (cheapest, fastest int) {
 type airportTransferResponse struct {
 	*trip.AirportTransferResult
 	Comparison models.TransferComparison `json:"comparison"`
-	// BudgetOmitted counts routes the 50 KB reply budget left out.
+	// BudgetOmitted counts routes the page limit left out.
 	BudgetOmitted int `json:"budget_omitted,omitempty"`
 }
 
@@ -844,73 +743,10 @@ type groundSearchResponse struct {
 	CabinUnverifiedCount int              `json:"cabin_unverified_count,omitempty"`
 }
 
-// groundRouteOut drops what repeats the route: legs that add nothing, leg
-// cities already known, and confidence fields the label already carries.
+// Add computed display fields without projecting away legs or source quotes.
 type groundRouteOut struct {
 	models.GroundRoute
-	ArrivalDayOffset   int                  `json:"arrival_day_offset,omitempty"`
-	TimezoneUnresolved bool                 `json:"timezone_unresolved,omitempty"`
-	RouteCost          *groundRouteCost     `json:"route_cost,omitempty"`
-	Legs               []groundLegOut       `json:"legs,omitempty"`
-	Confidence         *groundConfidenceOut `json:"confidence,omitempty"`
-}
-
-type groundLegOut struct {
-	models.GroundLeg
-	Departure groundStopOut `json:"departure"`
-	Arrival   groundStopOut `json:"arrival"`
-}
-
-// groundStopOut is models.GroundStop with an omittable city.
-type groundStopOut struct {
-	ID          string `json:"id,omitempty"`
-	IDNamespace string `json:"id_namespace,omitempty"`
-	City        string `json:"city,omitempty"`
-	Station     string `json:"station,omitempty"`
-	Time        string `json:"time"`
-}
-
-type groundConfidenceOut struct {
-	Score   float64  `json:"score,omitempty"`
-	Label   string   `json:"label"`
-	Basis   string   `json:"basis"`
-	Signals []string `json:"signals,omitempty"`
-}
-
-func compactGroundRoute(r models.GroundRoute) groundRouteOut {
-	if len(r.Sources) == 1 && len(r.SourceRefs) == 0 {
-		q := r.Sources[0]
-		if len(q.SourceRefs) == 0 && q.Provider == r.Provider && q.Currency == r.Currency && q.Price == r.Price &&
-			q.PriceBasis == "" && q.Seller == "" && q.RateID == "" && q.Class == "" && q.Cabin == "" &&
-			q.Passengers == nil && q.Seat == "" && q.MatchesRequest == nil && q.Refundable == nil && q.CancellationPolicy == "" &&
-			len(q.SegmentSources) == 0 && len(q.Warnings) == 0 && (q.BookingURL == "" || q.BookingURL == r.BookingURL) {
-			r.Sources = nil
-		}
-	}
-	out := groundRouteOut{GroundRoute: r}
-	if c := r.Confidence; c != nil {
-		out.Confidence = &groundConfidenceOut{Score: c.Score, Label: c.Label, Basis: c.Basis, Signals: c.Signals}
-	}
-	if len(r.Legs) == 1 {
-		l := r.Legs[0]
-		if l.ServiceNumber == "" && l.Type == r.Type && l.Provider == r.Provider && l.Departure == r.Departure && l.Arrival == r.Arrival {
-			return out
-		}
-	}
-	prevArrival := ""
-	for _, l := range r.Legs {
-		known := func(city string) bool {
-			return city == r.Departure.City || city == r.Arrival.City || city == prevArrival
-		}
-		leg := groundLegOut{GroundLeg: l, Departure: groundStopOut(l.Departure), Arrival: groundStopOut(l.Arrival)}
-		if known(l.Departure.City) {
-			leg.Departure.City = ""
-		}
-		if known(l.Arrival.City) {
-			leg.Arrival.City = ""
-		}
-		prevArrival = l.Arrival.City
-		out.Legs = append(out.Legs, leg)
-	}
-	return out
+	ArrivalDayOffset   int              `json:"arrival_day_offset,omitempty"`
+	TimezoneUnresolved bool             `json:"timezone_unresolved,omitempty"`
+	RouteCost          *groundRouteCost `json:"route_cost,omitempty"`
 }

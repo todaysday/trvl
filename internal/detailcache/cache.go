@@ -95,7 +95,15 @@ func sweep(dir string, writing map[string]pending) bool {
 		}
 	}
 	if excess := len(live) + len(writing) - maxEntries; excess > 0 {
-		sort.Slice(live, func(i, j int) bool { return live[i].ModTime().Before(live[j].ModTime()) })
+		// Reading a page writes its detail cards. Evict older cards before
+		// breaking a continuation chain by removing one of its chunks.
+		sort.Slice(live, func(i, j int) bool {
+			a, b := live[i], live[j]
+			if (a.Name()[:2] == "p_") != (b.Name()[:2] == "p_") {
+				return b.Name()[:2] == "p_"
+			}
+			return a.ModTime().Before(b.ModTime())
+		})
 		for _, old := range live[:excess] {
 			if os.Remove(filepath.Join(dir, old.Name())) != nil {
 				return false

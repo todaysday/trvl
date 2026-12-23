@@ -3,7 +3,6 @@ package mcp
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -113,7 +112,7 @@ func TestHandleSearchAccommodationsReturnsOnlyCriteriaMatchedOffers(t *testing.T
 		}, nil
 	}
 
-	content, structured, err := handleSearchAccommodations(context.Background(), map[string]any{
+	_, structured, err := handleSearchAccommodations(context.Background(), map[string]any{
 		"location":            "Paris",
 		"check_in":            futureDateAfter(30),
 		"check_out":           futureDateAfter(32),
@@ -130,9 +129,6 @@ func TestHandleSearchAccommodationsReturnsOnlyCriteriaMatchedOffers(t *testing.T
 	}, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("handleSearchAccommodations: %v", err)
-	}
-	if len(content) == 0 || !strings.Contains(content[0].Text, "criteria-matched accommodation offer") {
-		t.Fatalf("summary content = %#v, want criteria-matched summary", content)
 	}
 	resp, ok := structured.(accommodationSearchResponse)
 	if !ok {

@@ -302,10 +302,26 @@ func (s *Server) wrapHandler(name string, inner ToolHandler) ToolHandler {
 		// Catalog reads never change trip state. Avoid a JSON round-trip
 		// through recordSearchFromArgs on their large responses.
 		if pool != "catalog" {
-			content = s.addResourceLinks(content, args)
 			s.recordSearchFromArgs(args, structured)
-			if capture != nil {
-				content, structured = capture.annotate(content, structured)
+			if capture != nil && supportsCompact(name) && structured != nil {
+				capture.route, _ = ctx.Value(searchRouteKey{}).(*searchRoute)
+				// Only out-of-band notices survive replacement of the raw handler summary.
+				for _, b := range content {
+					if b.Type == "text" && b.Annotations == nil {
+						capture.extra = append(capture.extra, b)
+					}
+				}
+				capture.extra = s.addResourceLinks(capture.extra, args)
+				content, structured, err = capture.prepareSearchPages(structured)
+				if err != nil {
+					return nil, nil, err
+				}
+				content = append(content, capture.extra...)
+			} else {
+				content = s.addResourceLinks(content, args)
+				if capture != nil {
+					content, structured = capture.annotate(content, structured)
+				}
 			}
 			s.notifyTripUpdate(args)
 		}

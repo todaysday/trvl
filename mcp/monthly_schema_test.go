@@ -31,7 +31,11 @@ func TestHotelListsShowMonthlyRentalForMonthLongStay(t *testing.T) {
 	}
 	long := map[string]any{"location": "Vienna", "check_in": "2027-04-10", "check_out": "2027-05-10"}
 	for _, tool := range []string{"search_hotels", "search_hotels_with_details"} {
-		reply := callGroundTool(t, tool, long)
+		args := long
+		if tool == "search_hotels" {
+			args = mergeArgs(long, map[string]any{"compact": false})
+		}
+		reply := callGroundTool(t, tool, args)
 		if reply.isError {
 			t.Fatalf("%s: isError: %s", tool, reply.errText)
 		}

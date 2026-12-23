@@ -65,7 +65,7 @@ func priceWinHotelSnapshot(body map[string]any, refs []models.SourceRef) *models
 			h.SourceRefs = append(h.SourceRefs, ref)
 		}
 	}
-	// discoveryRows omits a repeated headline URL or source reference.
+	// A seller may omit the headline URL or source reference.
 	for i := range h.Sources {
 		q := &h.Sources[i]
 		if q.Provider != "pricewin" {

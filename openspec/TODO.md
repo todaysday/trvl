@@ -7,3 +7,4 @@
 - Verify the new amenity handling and HotelsCombined Gottem fallback on CapRover after the user authorizes the next deployment; confirm multiple eligible configured routes and the 145-second shared deadline against live provider behavior.
 - Complete the full short regression suite for hotels, travelmcp, models and MCP; focused amenity and search regressions passed, but the full run was interrupted while hotel tests were still running.
 - For each later engine release, publish both verified architecture archives before updating the TravelMCP Dockerfile release, source commit and checksums together.
+- Search response pages — verify the released engine through TravelMCP in OpenCode, Muse and ChatGPT when the rollout is authorized.

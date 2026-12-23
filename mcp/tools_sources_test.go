@@ -124,7 +124,7 @@ func TestMCPGroundCompactionKeepsIndependentQuoteAndStationIDs(t *testing.T) {
 	ref := models.SourceRef{Source: "virail", ID: "fare"}
 	stop := models.GroundStop{ID: "station-id", IDNamespace: "registry", City: "A", Station: "A Main", Time: "2027-04-01T10:00"}
 	route := models.GroundRoute{Provider: "virail", Type: "train", Price: 80, Currency: "EUR", SourceRefs: []models.SourceRef{ref}, Sources: []models.PriceSource{{Provider: "virail", Price: 100, Currency: "USD", SourceRefs: []models.SourceRef{ref}}}, Departure: stop, Arrival: models.GroundStop{City: "B"}, Legs: []models.GroundLeg{{Type: "train", Provider: "Rail", Departure: stop, Arrival: models.GroundStop{City: "B"}}}}
-	raw, err := json.Marshal(compactGroundRoute(route))
+	raw, err := json.Marshal((groundDisplayOptions{}).route(route))
 	if err != nil {
 		t.Fatal(err)
 	}

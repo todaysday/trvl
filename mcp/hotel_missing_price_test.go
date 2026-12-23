@@ -17,18 +17,29 @@ func TestHotelMissingPriceMCP(t *testing.T) {
 	models.FinalizeHotelResultPriceTrust(&h, "USD", time.Now(), nil)
 	stubHotelSearch(t, []models.HotelResult{h})
 	for _, compact := range []bool{false, true} {
-		body := replyBody(t, callGroundTool(t, "search_hotels", mergeArgs(budgetHotelArgs, map[string]any{"compact": compact})))
-		row := body["hotels"].([]any)[0].(map[string]any)
-		if price, ok := row["price"]; !ok || price != nil || row["price_provenance"] != "unavailable" || row["price_warnings"] == nil {
-			t.Fatalf("missing price compact=%v: %+v", compact, row)
+		got := callGroundTool(t, "search_hotels", mergeArgs(budgetHotelArgs, map[string]any{"compact": compact}))
+		body := replyBody(t, got)
+		var detailID string
+		if compact {
+			rows := compactSectionRows(got.userText, "hotels")
+			if len(rows) != 1 || rows[0]["price"] != "" || rows[0]["price_provenance"] != "unavailable" || rows[0]["price_warnings"] == "" {
+				t.Fatalf("missing compact price metadata: %+v", rows)
+			}
+			detailID = rows[0]["detail_id"]
+		} else {
+			row := body["hotels"].([]any)[0].(map[string]any)
+			if price, ok := row["price"]; !ok || price != nil || row["price_provenance"] != "unavailable" || row["price_warnings"] == nil {
+				t.Fatalf("missing price compact=%v: %+v", compact, row)
+			}
+			src := row["sources"].([]any)[0].(map[string]any)
+			if price, ok := src["price"]; !ok || price != nil {
+				t.Fatalf("zero source: %v", src)
+			}
+			detailID = argString(row, "detail_id")
 		}
-		src := row["sources"].([]any)[0].(map[string]any)
-		if price, ok := src["price"]; (!ok && !compact) || price != nil {
-			t.Fatalf("zero source: %v", src)
-		}
-		entry, ok := NewServer().loadDetail(argString(row, "detail_id"))
+		entry, ok := NewServer().loadDetail(detailID)
 		if !ok {
-			t.Fatalf("detail unavailable: %+v", row)
+			t.Fatalf("detail unavailable: %s", detailID)
 		}
 		snap := entry["search_snapshot"].(map[string]any)
 		if price, ok := snap["price"]; !ok || price != nil || snap["price_provenance"] != "unavailable" {

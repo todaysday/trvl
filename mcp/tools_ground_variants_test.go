@@ -26,7 +26,7 @@ func TestGroundCappedResultsShowAvailableModesInOrder(t *testing.T) {
 	if len(capped) != 19 || capped[17].Type != "train" || capped[18].Type != "mixed" {
 		t.Errorf("byte budget dropped only example %+v", capped)
 	}
-	single := compactGroundRoute(models.GroundRoute{Provider: "channel", Price: 10, Currency: "EUR", Sources: []models.PriceSource{{Seller: "agent", Provider: "channel", Price: 10, Currency: "EUR", Class: "first"}}})
+	single := (groundDisplayOptions{}).route(models.GroundRoute{Provider: "channel", Price: 10, Currency: "EUR", Sources: []models.PriceSource{{Seller: "agent", Provider: "channel", Price: 10, Currency: "EUR", Class: "first"}}})
 	if len(single.Sources) != 1 || single.Sources[0].Seller != "agent" {
 		t.Errorf("lost single offer %+v", single)
 	}

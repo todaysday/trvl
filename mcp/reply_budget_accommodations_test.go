@@ -65,25 +65,19 @@ func TestReplyBudgetSearchAccommodations(t *testing.T) {
 	if got.isError {
 		t.Fatalf("isError: %s", got.errText)
 	}
-	assertUnderPromise(t, got)
-	offers, rejected := offerIDs(got.structured, "offers"), offerIDs(got.structured, "rejected_offers")
+	assertSearchResultUnder200K(t, got)
+	offers := offerIDs(got.structured, "offers")
 	if len(offers) == 0 {
 		t.Fatal("no matched offers shown")
 	}
 	if names := rowNames(got.structured, "offers", "room_name"); names[0] != budgetRoomName(58) || rowNames(got.structured, "offers", "property_name")[0] != "Hotel 000" {
 		t.Errorf("best offer = %s at %s, want %s at Hotel 000", names[0], rowNames(got.structured, "offers", "property_name")[0], budgetRoomName(58))
 	}
-	if o := bodyInt(got.structured, "budget_omitted"); o != 24-len(offers)-len(rejected) {
-		t.Errorf("budget_omitted = %d, want %d (12 matched + 12 rejected before the cut)", o, 24-len(offers)-len(rejected))
-	}
 	if c := bodyInt(got.structured, "count"); c != len(offers) {
 		t.Errorf("count = %d, want the %d offers in this response", c, len(offers))
 	}
 	assertEvidenceMatchesOffers(t, got.structured)
-	if !strings.Contains(got.userText, "Showing") || !strings.Contains(got.userText, "50 KB") {
-		t.Errorf("summary should say what the 50 KB budget left out:\n%s", got.userText)
-	}
-	assertPointerReply(t, got)
+	assertFullSearchSummary(t, got)
 }
 
 func TestReplyBudgetAccommodationsFloor(t *testing.T) {
@@ -93,12 +87,9 @@ func TestReplyBudgetAccommodationsFloor(t *testing.T) {
 	if got.isError {
 		t.Fatalf("isError: %s", got.errText)
 	}
-	assertUnderPromise(t, got)
-	if offers := rowNames(got.structured, "offers", "room_name"); len(offers) != 1 || offers[0] != budgetRoomName(2) {
-		t.Errorf("floor offers = %v, want only the best %s", offers, budgetRoomName(2))
-	}
-	if r := offerIDs(got.structured, "rejected_offers"); len(r) != 0 {
-		t.Errorf("floor kept %d rejected offers, want 0", len(r))
+	assertSearchResultUnder200K(t, got)
+	if offers := rowNames(got.structured, "offers", "room_name"); len(offers) == 0 || !slices.Contains(offers, budgetRoomName(2)) {
+		t.Errorf("large-page offers = %v, missing best %s", offers, budgetRoomName(2))
 	}
 	assertEvidenceMatchesOffers(t, got.structured)
 }
@@ -106,7 +97,14 @@ func TestReplyBudgetAccommodationsFloor(t *testing.T) {
 func TestReplyBudgetAccommodationsFloorOverBudget(t *testing.T) {
 	stubHotelSearch(t, budgetHotelFixture(5, 300))
 	stubBudgetAccRooms(t, 2, 40_000)
-	assertBoundedFloorError(t, callGroundTool(t, "search_accommodations", budgetAccArgs))
+	got := callGroundTool(t, "search_accommodations", budgetAccArgs)
+	if got.isError {
+		t.Fatalf("paged accommodation search failed: %s", got.errText)
+	}
+	assertSearchResultUnder200K(t, got)
+	if argString(replyBody(t, got), "next_page_token") == "" {
+		t.Fatal("expected pagination for rows exceeding result limit")
+	}
 }
 
 func TestReplyBudgetReverifyAccommodation(t *testing.T) {
@@ -115,7 +113,7 @@ func TestReplyBudgetReverifyAccommodation(t *testing.T) {
 	if got.isError {
 		t.Fatalf("isError: %s", got.errText)
 	}
-	assertUnderPromise(t, got)
+	assertSearchResultUnder200K(t, got)
 	if names := rowNames(got.structured, "offers", "room_name"); len(names) == 0 || names[0] != budgetRoomName(58) {
 		t.Errorf("reverify best offer = %v, want %s first", names, budgetRoomName(58))
 	}

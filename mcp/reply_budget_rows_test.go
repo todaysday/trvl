@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -38,8 +39,8 @@ func TestReplyBudgetLiveSizeHotelsDoubleTheRows(t *testing.T) {
 			if got.isError {
 				t.Fatalf("isError: %s", got.errText)
 			}
-			assertUnderPromise(t, got)
-			assertPointerReply(t, got)
+			assertSearchResultUnder200K(t, got)
+			assertFullSearchSummary(t, got)
 			shown := len(rowNames(replyBody(t, got), "hotels", "name"))
 			t.Logf("hotels shown = %d of 104", shown)
 			if shown < 22 {
@@ -59,14 +60,14 @@ func TestReplyBudgetPointerAloneKeepsEveryRow(t *testing.T) {
 			if got.isError {
 				t.Fatalf("isError: %s", got.errText)
 			}
-			assertUnderPromise(t, got)
-			assertPointerReply(t, got)
+			assertSearchResultUnder200K(t, got)
+			assertFullSearchSummary(t, got)
 			body := replyBody(t, got)
 			if n := len(rowNames(body, "hotels", "name")); n != 18 {
 				t.Errorf("hotels shown = %d, want all 18", n)
 			}
-			if o := bodyInt(body, "budget_omitted"); o != 0 {
-				t.Errorf("budget_omitted = %d, want 0", o)
+			if body["next_page_token"] != nil {
+				t.Errorf("small full page unexpectedly paginated")
 			}
 		})
 	}
@@ -79,23 +80,15 @@ func TestReplyBudgetSmallReplyKeepsJSONCopy(t *testing.T) {
 	if got.isError {
 		t.Fatalf("isError: %s", got.errText)
 	}
-	assertTextCopyMatches(t, got)
+	assertFullSearchSummary(t, got)
 	if n := len(rowNames(replyBody(t, got), "hotels", "name")); n != 5 {
 		t.Errorf("hotels shown = %d, want all 5", n)
 	}
 }
 
-// The pointer reply sends the summary once, to both audiences, and the
-// pointer to the assistant only.
-func TestPointerContentBlocksAudiences(t *testing.T) {
-	blocks := pointerContentBlocks("Found 104 hotels")
-	if len(blocks) != 2 || blocks[0].Text != "Found 104 hotels" || blocks[1].Text != structuredOnlyNote {
-		t.Fatalf("blocks = %+v", blocks)
-	}
-	if a := blocks[0].Annotations.Audience; len(a) != 2 || a[0] != "user" || a[1] != "assistant" {
-		t.Errorf("summary audience = %v, want [user assistant]", a)
-	}
-	if a := blocks[1].Annotations.Audience; len(a) != 1 || a[0] != "assistant" {
-		t.Errorf("pointer audience = %v, want [assistant]", a)
+func TestSearchSummaryOmitsCardRows(t *testing.T) {
+	content, body := renderSearchContent("search_hotels", false, map[string]any{"count": 1, "hotels": []any{map[string]any{"name": "Hotel"}}})
+	if len(content) != 1 || !strings.Contains(content[0].Text, "count=1") || strings.Contains(content[0].Text, "Hotel") || body["hotels"] == nil {
+		t.Fatalf("full response duplicated or lost card: %v, %v", content, body)
 	}
 }

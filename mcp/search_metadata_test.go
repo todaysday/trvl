@@ -49,7 +49,7 @@ func TestSearchMetadataHotelResponseAndStatelessFallback(t *testing.T) {
 			t.Fatalf("search_hotels: %s", got.errText)
 		}
 		assertUnderPromise(t, got)
-		assertTextCopyMatches(t, got)
+		assertFullSearchSummary(t, got)
 		body := replyBody(t, got)
 		params, _ := body["detail_params"].(map[string]any)
 		for key, value := range want {
@@ -84,7 +84,7 @@ func TestSearchMetadataOffersCarryOnlyUnambiguousSourceRefs(t *testing.T) {
 	if got.isError {
 		t.Fatalf("search_accommodations: %s", got.errText)
 	}
-	assertTextCopyMatches(t, got)
+	assertFullSearchSummary(t, got)
 	for _, section := range []string{"offers", "rejected_offers"} {
 		rows, _ := replyBody(t, got)[section].([]any)
 		if len(rows) != 1 {
@@ -110,7 +110,7 @@ func TestSearchMetadataOffersCarryOnlyUnambiguousSourceRefs(t *testing.T) {
 	}
 }
 
-func TestSearchMetadataSellersIncludeTrimmedRows(t *testing.T) {
+func TestSearchMetadataSellersIncludeRowsBeyondCompactBudget(t *testing.T) {
 	t.Setenv("TRVL_DETAIL_CACHE_DIR", filepath.Join(t.TempDir(), "details"))
 	rows := budgetHotelFixture(60, 1800)
 	// Last row is pinned by the summary, the penultimate should be omitted.
@@ -122,11 +122,11 @@ func TestSearchMetadataSellersIncludeTrimmedRows(t *testing.T) {
 		if got.isError {
 			t.Fatalf("%s: %s", via, got.errText)
 		}
-		assertUnderPromise(t, got)
-		assertPointerReply(t, got)
+		assertSearchResultUnder200K(t, got)
+		assertFullSearchSummary(t, got)
 		body := replyBody(t, got)
-		if bodyInt(body, "budget_omitted") == 0 || slices.Contains(rowNames(body, "hotels", "name"), omitted.Name) {
-			t.Fatalf("%s fixture did not trim the expected row", via)
+		if !slices.Contains(rowNames(body, "hotels", "name"), omitted.Name) {
+			t.Fatalf("%s full page lost hotel row %s", via, omitted.Name)
 		}
 		sellers, _ := body["observed_sellers"].(map[string]any)
 		if !reflect.DeepEqual(sellers["pricewin"], []any{"Tail seller"}) {
@@ -135,7 +135,7 @@ func TestSearchMetadataSellersIncludeTrimmedRows(t *testing.T) {
 	}
 }
 
-func TestSearchMetadataCountsJSONMirrorAgainstBudget(t *testing.T) {
+func TestSearchMetadataFullModeKeepsRowsOnlyInStructuredContent(t *testing.T) {
 	t.Setenv("TRVL_DETAIL_CACHE_DIR", filepath.Join(t.TempDir(), "details"))
 	c := searchCapture{category: sources.Hotels, server: &Server{}}
 	ctx := context.WithValue(context.Background(), captureKey{}, &c)
@@ -148,44 +148,23 @@ func TestSearchMetadataCountsJSONMirrorAgainstBudget(t *testing.T) {
 		evidence = append(evidence, models.PriceSource{Provider: "pricewin", Seller: fmt.Sprintf("Seller %03d %s", i, strings.Repeat("x", 50))})
 	}
 	captureSellers(ctx, evidence)
-	content, err := buildAnnotatedContentBlocks("One hotel", result)
-	if err != nil {
-		t.Fatal(err)
+	content, body := renderSearchContent("search_hotels", false, map[string]any{"count": 1, "hotels": []any{map[string]any{"hotel_id": h.HotelID, "description": h.Description}}, "observed_sellers": map[string]any{"pricewin": evidence}})
+	raw, err := json.Marshal(ToolCallResult{Content: content, StructuredContent: body})
+	if err != nil || len(raw) > 200_000 {
+		t.Fatalf("full result size %d, %v", len(raw), err)
 	}
-	raw, err := json.Marshal(ToolCallResult{Content: content, StructuredContent: result})
-	if err != nil || len(raw) >= replyBudget {
-		t.Fatalf("unannotated mirror should fit: %d bytes, %v", len(raw), err)
+	if len(content) != 1 || strings.Contains(content[0].Text, h.HotelID) || !strings.Contains(content[0].Text, "count=1") {
+		t.Fatal("full mode text should be concise and omit hotel rows")
 	}
-	content, body := c.annotate(content, result)
-	raw, err = json.Marshal(ToolCallResult{Content: content, StructuredContent: body})
-	if err != nil || len(raw) >= replyBudget {
-		t.Fatalf("metadata and content exceeded reply budget: %d bytes, %v", len(raw), err)
-	}
-	if len(content) < 2 || content[1].Text != structuredOnlyNote {
-		t.Fatal("stale or oversized JSON mirror retained after annotation")
-	}
-	if !strings.Contains(string(raw), "Seller 119") || !strings.Contains(string(raw), h.HotelID) {
-		t.Fatal("seller inventory or hotel was dropped despite fitting without the duplicate")
+	if body["hotels"] == nil || body["observed_sellers"] == nil {
+		t.Fatal("full structured result lost rows or seller inventory")
 	}
 }
 
-func TestSearchMetadataNearLimitKeepsPointerReplyUnderPromise(t *testing.T) {
-	t.Setenv("TRVL_DETAIL_CACHE_DIR", filepath.Join(t.TempDir(), "details"))
-	c := searchCapture{category: sources.Hotels, server: &Server{}, stay: map[string]any{
-		"category": "hotels", "check_in": "2027-02-01", "check_out": "2027-02-11", "adults": 2, "rooms": 1,
-		// Simulate parameter metadata larger than the normal 2 KB headroom.
-		"children_ages": make([]int, 1100),
-	}}
-	content := pointerContentBlocks("One hotel")
-	body := map[string]any{"hotels": []any{map[string]any{"hotel_id": "opaque"}}}
-	// A field named "pad" adds nine bytes of punctuation and key.
-	body["pad"] = strings.Repeat("x", replyBudget-encodedSize(ToolCallResult{Content: content, StructuredContent: body})-10)
-	if n := encodedSize(ToolCallResult{Content: content, StructuredContent: body}); n != replyBudget-1 {
-		t.Fatalf("unexpected fixture size %d", n)
-	}
-	content, annotated := c.annotate(content, body)
-	raw, err := json.Marshal(ToolCallResult{Content: content, StructuredContent: annotated})
-	if err != nil || len(raw) >= replyBudgetPromise || !strings.Contains(string(raw), `"hotel_id":"opaque"`) {
+func TestSearchMetadataFullPageNearPriorBudgetRemainsComplete(t *testing.T) {
+	content, body := renderSearchContent("search_hotels", false, map[string]any{"count": 1, "hotels": []any{map[string]any{"hotel_id": "opaque"}}})
+	raw, err := json.Marshal(ToolCallResult{Content: content, StructuredContent: body})
+	if err != nil || len(raw) > 200_000 || !strings.Contains(string(raw), `"hotel_id":"opaque"`) {
 		t.Fatalf("oversized reply or missing hotel: %d bytes, %v", len(raw), err)
 	}
 }

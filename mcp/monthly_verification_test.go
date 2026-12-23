@@ -68,7 +68,7 @@ func TestMonthlyShortlistChecksDatedTotalBeforeBudget(t *testing.T) {
 		}
 		return facts, nil
 	}
-	args := map[string]any{"location": "Miami", "check_in": "2027-02-01", "check_out": "2027-02-23", "adults": 2, "max_candidates": 2, "max_total_price": 700, "sources": []any{"anyplace"}}
+	args := map[string]any{"compact": false, "location": "Miami", "check_in": "2027-02-01", "check_out": "2027-02-23", "adults": 2, "max_candidates": 2, "max_total_price": 700, "sources": []any{"anyplace"}}
 	s := NewServer()
 	read := func() accommodationSearchResponse {
 		t.Helper()
@@ -206,12 +206,8 @@ func TestMonthlyShortlistSurvivesLargeRejectedRoom(t *testing.T) {
 		MonthlyAlternatives: []monthlyAlternative{{Name: "Lease", Cost: &rentalCost{Tier: "confirmed", KnownTotal: 660}}},
 		RejectedOffers:      []models.AccommodationOffer{{OfferID: "rejected", RoomName: strings.Repeat("x", replyBudget)}},
 	}
-	_, v, err := fitAccommodationReply(resp, "shortlist")
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := v.(accommodationSearchResponse)
-	if len(got.Offers) != 1 || len(got.MonthlyAlternatives) != 1 || len(got.RejectedOffers) != 0 || got.MonthlyAlternativesOmitted != 0 || got.BudgetOmitted != 1 {
+	got := fullAccommodationPage(t, resp)
+	if len(got.Offers) != 1 || len(got.MonthlyAlternatives) != 1 || len(got.RejectedOffers) != 1 || got.MonthlyAlternativesOmitted != 0 || got.BudgetOmitted != 0 {
 		t.Fatal("a rejected room displaced a priced monthly rental")
 	}
 }

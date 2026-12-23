@@ -57,7 +57,7 @@ func TestSplitStayEndToEnd(t *testing.T) {
 		}
 		return &models.HotelSearchResult{Success: true, Count: 1, Hotels: []models.HotelResult{h}}, nil
 	}
-	args := map[string]any{"location": "Boracay", "adults": 2, "rooms": 1, "check_in": start, "check_out": end, "currency": "USD", "sources": []string{"booking", "agoda"}}
+	args := map[string]any{"compact": false, "location": "Boracay", "adults": 2, "rooms": 1, "check_in": start, "check_out": end, "currency": "USD", "sources": []string{"booking", "agoda"}}
 	single := callGroundTool(t, "search_accommodations", args)
 	if calls.Load() != 1 || single.structured["split_stays"] != nil || single.isError {
 		t.Fatalf("default search changed %+v", single)
@@ -160,8 +160,7 @@ func TestSplitStayRequirementsAndReplyLimit(t *testing.T) {
 		t.Fatal("overlapping lease accepted")
 	}
 	resp := accommodationSearchResponse{SplitStaySearch: &splitStaySearch{Eligible: 1}, SplitStays: []splitStay{{Segments: [2]splitSegment{{Name: strings.Repeat("a", 60000)}, {Name: "B"}}}}}
-	_, raw, err := fitAccommodationReply(resp, "summary")
-	if err != nil || len(raw.(accommodationSearchResponse).SplitStays) != 0 {
-		t.Fatalf("did not trim whole pair %v", err)
+	if len(fullAccommodationPage(t, resp).SplitStays) != 1 {
+		t.Fatal("lost split pair within full JSON budget")
 	}
 }

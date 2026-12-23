@@ -13,7 +13,7 @@ import (
 	"github.com/MikkoParkkola/trvl/internal/models"
 )
 
-// These contracts cover full rows, including links and the optional JSON copy.
+// These contracts cover full rows in structuredContent and compact rows in TSV.
 var budgetHotelArgs = map[string]any{"compact": false, "location": "Vienna", "check_in": "2027-03-10", "check_out": "2027-03-11"}
 
 // budgetHotel is a hotel row padded to roughly pad bytes, priced in EUR with
@@ -66,6 +66,21 @@ func mergeArgs(base map[string]any, extra map[string]any) map[string]any {
 	return out
 }
 
+func assertFullSearchSummary(t *testing.T, got groundCall) {
+	t.Helper()
+	if strings.Contains(got.userText, "\n[hotels]") || strings.Contains(got.userText, "\n[offers]") {
+		t.Errorf("full mode should expose a summary without card JSON: %q", got.userText)
+	}
+	assertSearchResultUnder200K(t, got)
+}
+
+func assertSearchResultUnder200K(t *testing.T, got groundCall) {
+	t.Helper()
+	if got.size > 200_000 {
+		t.Errorf("full result = %d bytes, want at most 200000", got.size)
+	}
+}
+
 func TestReplyBudgetSearchHotels(t *testing.T) {
 	stubHotelSearch(t, budgetHotelFixture(300, 900))
 	for _, via := range []string{"search_hotels", "travel"} {
@@ -79,8 +94,11 @@ func TestReplyBudgetSearchHotels(t *testing.T) {
 			if got.isError {
 				t.Fatalf("isError: %s", got.errText)
 			}
-			assertUnderPromise(t, got)
+			assertSearchResultUnder200K(t, got)
 			body := replyBody(t, got)
+			if !strings.Contains(got.userText, "search_hotels: count=") {
+				t.Fatalf("missing concise summary: %q", got.userText)
+			}
 			names := rowNames(body, "hotels", "name")
 			if len(names) == 0 || len(names) >= 300 {
 				t.Fatalf("hotels shown = %d, want a cut between 1 and 299", len(names))
@@ -88,21 +106,12 @@ func TestReplyBudgetSearchHotels(t *testing.T) {
 			if c := bodyInt(body, "count"); c != len(names) {
 				t.Errorf("count = %d, want the %d rows in this response", c, len(names))
 			}
-			if o := bodyInt(body, "budget_omitted"); o != 300-len(names) {
-				t.Errorf("budget_omitted = %d, want %d", o, 300-len(names))
-			}
 			for _, want := range []string{"Hotel 000", "Hotel 299"} {
 				if !slices.Contains(names, want) {
 					t.Errorf("%s (named by the summary) was cut", want)
 				}
 			}
-			if !strings.Contains(got.userText, fmt.Sprintf("Showing %d of 300 hotels", len(names))) || !strings.Contains(got.userText, "50 KB") {
-				t.Errorf("summary should say Showing %d of 300 hotels and name the 50 KB budget:\n%s", len(names), got.userText)
-			}
-			if !strings.Contains(got.userText, "Found 300 hotels") {
-				t.Errorf("summary should still describe all 300 found:\n%s", got.userText)
-			}
-			assertPointerReply(t, got)
+			assertFullSearchSummary(t, got)
 		})
 	}
 }
@@ -122,13 +131,10 @@ func TestReplyBudgetHotelsPinsCurrencyAwareLeadIn(t *testing.T) {
 	if got.isError {
 		t.Fatalf("isError: %s", got.errText)
 	}
-	assertUnderPromise(t, got)
+	assertSearchResultUnder200K(t, got)
 	names := rowNames(got.structured, "hotels", "name")
 	if !slices.Contains(names, "Hotel 299") {
 		t.Errorf("the EUR 25 lead-in hotel was cut; shown %d rows", len(names))
-	}
-	if !strings.Contains(got.userText, "Lowest lead-in: EUR25/night (Hotel 299)") {
-		t.Errorf("summary lead-in should be the comparable minimum:\n%s", got.userText)
 	}
 }
 
@@ -138,9 +144,6 @@ func TestReplyBudgetHotelsUnderBudgetUnchanged(t *testing.T) {
 	if got.isError {
 		t.Fatalf("isError: %s", got.errText)
 	}
-	if _, ok := got.structured["budget_omitted"]; ok {
-		t.Errorf("budget_omitted present on an under-budget reply")
-	}
 	if c := bodyInt(got.structured, "count"); c != 5 {
 		t.Errorf("count = %d, want 5", c)
 	}
@@ -149,7 +152,7 @@ func TestReplyBudgetHotelsUnderBudgetUnchanged(t *testing.T) {
 	}
 	// Check both copies with the generated IDs intact. Only the per-call
 	// detail ID is absent from the original hotel search fixture.
-	assertTextCopyMatches(t, got)
+	assertFullSearchSummary(t, got)
 	rows, _ := got.structured["hotels"].([]any)
 	for _, item := range rows {
 		row, _ := item.(map[string]any)
@@ -173,17 +176,21 @@ func TestReplyBudgetHotelsFloor(t *testing.T) {
 	if got.isError {
 		t.Fatalf("isError: %s", got.errText)
 	}
-	assertUnderPromise(t, got)
+	assertSearchResultUnder200K(t, got)
 	names := rowNames(got.structured, "hotels", "name")
-	if strings.Join(names, ",") != "Hotel 000,Hotel 299" {
-		t.Errorf("floor kept %d rows, want only the two pinned hotels", len(names))
-	}
-	if o := bodyInt(got.structured, "budget_omitted"); o != 298 {
-		t.Errorf("budget_omitted = %d, want 298", o)
+	if !slices.Contains(names, "Hotel 000") || !slices.Contains(names, "Hotel 299") {
+		t.Errorf("page lost pinned hotels: %v", names)
 	}
 }
 
 func TestReplyBudgetHotelsFloorOverBudget(t *testing.T) {
 	stubHotelSearch(t, budgetHotelFixture(10, 30_000))
-	assertBoundedFloorError(t, callGroundTool(t, "search_hotels", budgetHotelArgs))
+	got := callGroundTool(t, "search_hotels", budgetHotelArgs)
+	if got.isError {
+		t.Fatalf("paged search failed: %s", got.errText)
+	}
+	assertSearchResultUnder200K(t, got)
+	if argString(replyBody(t, got), "next_page_token") == "" {
+		t.Fatal("expected pagination for records exceeding result limit")
+	}
 }

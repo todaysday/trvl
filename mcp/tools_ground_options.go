@@ -218,8 +218,11 @@ func (o groundDisplayOptions) sort(rows []models.GroundRoute, order string) {
 	})
 }
 
-func (o groundDisplayOptions) compact(r models.GroundRoute) groundRouteOut {
-	out := compactGroundRoute(r)
+func (o groundDisplayOptions) route(r models.GroundRoute) groundRouteOut {
+	if r.Legs == nil {
+		r.Legs = []models.GroundLeg{}
+	}
+	out := groundRouteOut{GroundRoute: r}
 	out.ArrivalDayOffset = groundDayOffset(r)
 	if o.adults > 1 || len(o.transfers) > 0 {
 		out.RouteCost = o.cost(r)

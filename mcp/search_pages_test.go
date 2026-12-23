@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -30,7 +29,7 @@ func TestSearchPagesPinnedRowsAndExpiry(t *testing.T) {
 				stubFlightSearch(t, budgetFlightFixture(n, 1350))
 			}
 			first := callGroundTool(t, "search_"+kind, args)
-			assertUnderPromise(t, first)
+			assertSearchResultUnder200K(t, first)
 			body := replyBody(t, first)
 			token := argString(body, "next_page_token")
 			if token == "" {
@@ -59,7 +58,7 @@ func TestSearchPagesPinnedRowsAndExpiry(t *testing.T) {
 					t.Fatal("cycle")
 				}
 				got := callGroundTool(t, "travel", map[string]any{"intent": "search_page", "params": map[string]any{"page_token": token}})
-				assertUnderPromise(t, got)
+				assertSearchResultUnder200K(t, got)
 				next := replyBody(t, got)
 				if got.isError || next["from_snapshot"] != true || next["section"] != kind || next["captured_at"] == nil {
 					t.Fatalf("page error: %.240s %v", got.errText, next["status"])
@@ -103,21 +102,13 @@ func TestCompactDiscoveryAndFlightEvidence(t *testing.T) {
 		rows[i].SourceDetails = []models.HotelSourceDetails{{Source: "openbnb", Details: json.RawMessage(`{"gallery":"` + strings.Repeat("g", 22000) + `"}`), RelaxedAmenities: []string{"wifi"}}}
 	}
 	stubHotelSearch(t, rows)
-	got := callGroundTool(t, "search_hotels", budgetHotelArgs)
-	assertUnderPromise(t, got)
+	got := callGroundTool(t, "search_hotels", mergeArgs(budgetHotelArgs, map[string]any{"compact": true}))
+	assertSearchResultUnder200K(t, got)
 	if got.isError || bodyInt(got.structured, "count") != 18 {
 		t.Fatalf("compact count %v, %s", got.structured["count"], got.errText)
 	}
-	data, _ := json.Marshal(got.structured["hotels"])
-	if strings.Contains(string(data), "gallery") || strings.Count(string(data), "relaxed_amenities") != 18 || strings.Count(string(data), "detail_id") != 18 || len(rows[0].SourceDetails[0].Details) == 0 {
+	if got.structured["hotels"] != nil || !strings.Contains(got.userText, "relaxed_amenities") || len(compactSectionRows(got.userText, "hotels")) != 18 || len(rows[0].SourceDetails[0].Details) == 0 {
 		t.Fatal("lost filter evidence, details or original data")
-	}
-	legs := []models.FlightLeg{{FlightNumber: "111"}}
-	prices := []models.PriceSource{{FlightLegs: legs, Price: 80, PriceBasis: "group_total", Warnings: []string{"test"}}, {FlightLegs: []models.FlightLeg{{FlightNumber: "222"}}}}
-	f := models.FlightResult{Legs: legs, Sources: prices}
-	compactFlight(&f)
-	if f.Sources[0].FlightLegs != nil || len(prices[0].FlightLegs) != 1 || !reflect.DeepEqual(f.Sources[1], prices[1]) || f.Sources[0].PriceBasis != "group_total" || !slices.Contains(f.Sources[0].Warnings, "test") {
-		t.Fatal("seller evidence changed")
 	}
 }
 

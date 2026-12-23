@@ -261,3 +261,28 @@ func TestRefreshManyOnlyInvalidatesSupersededRecords(t *testing.T) {
 		t.Fatal("wrong key invalidated")
 	}
 }
+
+func TestReadingCardsPreservesOlderPageChunks(t *testing.T) {
+	dir := testDir(t)
+	page := "p_" + strings.Repeat("e", 32)
+	if !Put(page, "chunk") {
+		t.Fatal("page write")
+	}
+	age(t, filepath.Join(dir, page), time.Minute)
+	var cards []Item
+	for i := 0; i < maxEntries-1; i++ {
+		cards = append(cards, Item{Key: fmt.Sprintf("d_%032x", i), Value: i})
+	}
+	for _, saved := range PutMany(cards...) {
+		if !saved {
+			t.Fatal("card write")
+		}
+	}
+	if !Put("d_"+strings.Repeat("f", 32), "new") {
+		t.Fatal("new card write")
+	}
+	var got string
+	if !Get(page, &got) || got != "chunk" {
+		t.Fatal("detail write broke continuation")
+	}
+}

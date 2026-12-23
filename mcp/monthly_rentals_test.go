@@ -68,7 +68,11 @@ func hotelNamesIn(v any) []string {
 func TestNightlyHotelListsLeaveMonthlyRentalsOut(t *testing.T) {
 	terms := stubNightlyAndMonthly(t)
 	for _, tool := range []string{"search_hotels", "search_hotels_with_details"} {
-		reply := callGroundTool(t, tool, stayArgs)
+		args := stayArgs
+		if tool == "search_hotels" {
+			args = mergeArgs(args, map[string]any{"compact": false})
+		}
+		reply := callGroundTool(t, tool, args)
 		if reply.isError {
 			t.Fatalf("%s: isError: %s", tool, reply.errText)
 		}
@@ -100,7 +104,7 @@ func TestNightlyHotelListsLeaveMonthlyRentalsOut(t *testing.T) {
 // monthly rentals belong; the rental stays, labelled with its monthly basis.
 func TestAccommodationsKeepMonthlyRentalsLabelled(t *testing.T) {
 	terms := stubNightlyAndMonthly(t)
-	long := map[string]any{"location": "Vienna", "check_in": "2027-04-10", "check_out": "2027-05-10"}
+	long := map[string]any{"compact": false, "location": "Vienna", "check_in": "2027-04-10", "check_out": "2027-05-10"}
 	text, structured, isErr := callTool(t, NewServer(), "search_accommodations", long)
 	if isErr {
 		t.Fatalf("isError: %s", text)

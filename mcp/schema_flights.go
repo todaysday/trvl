@@ -8,7 +8,7 @@ func flightSearchOutputSchema() interface{} {
 		"type": "object",
 		"properties": map[string]interface{}{
 			"success":        schemaBool(),
-			"count":          schemaIntDesc("Flights in this response; budget_omitted counts the rows the 50 KB result budget left out."),
+			"count":          schemaIntDesc("Flights in this response. Follow next_page_token for saved remaining results."),
 			"budget_omitted": budgetOmittedSchema(),
 			"trip_type":      schemaString(),
 			"flights": schemaArray(map[string]interface{}{

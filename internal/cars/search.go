@@ -404,7 +404,7 @@ func normalizeCarOffer(m map[string]any, opts SearchOptions) (models.CarOffer, b
 		Dropoff:      endpointFrom(opts.DropoffLocation, opts.DropoffDate, opts.DropoffTime, m, "dropoff"),
 		Price:        price,
 		Currency:     currency,
-		TaxesAndFees: firstFloat(m, "taxesAndFees", "taxes_and_fees", "fees", "price.taxesAndFees", "price.taxes_and_fees"),
+		TaxesAndFees: optionalFloat(m, "taxesAndFees", "taxes_and_fees", "fees", "price.taxesAndFees", "price.taxes_and_fees"),
 		BookingURL:   firstString(m, "bookingUrl", "booking_url", "deepLink", "deeplink", "url"),
 		Freshness:    time.Now().UTC().Format(time.RFC3339),
 	}
@@ -544,11 +544,18 @@ func firstString(m map[string]any, paths ...string) string {
 	return ""
 }
 
-func firstFloat(m map[string]any, paths ...string) float64 {
+func optionalFloat(m map[string]any, paths ...string) *float64 {
 	for _, path := range paths {
 		if f, ok := floatValue(lookupPath(m, path)); ok {
-			return f
+			return &f
 		}
+	}
+	return nil
+}
+
+func firstFloat(m map[string]any, paths ...string) float64 {
+	if value := optionalFloat(m, paths...); value != nil {
+		return *value
 	}
 	return 0
 }

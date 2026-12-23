@@ -140,14 +140,16 @@ func TestReplyBudgetAirportTransfersFloorOverBudget(t *testing.T) {
 	assertBoundedFloorError(t, callGroundTool(t, "search_airport_transfers", budgetTransferArgs))
 }
 
-// TestReplyBudgetGroundFloorOverBudget: a single route too big for the budget
-// is a bounded error, not an oversized success.
 func TestReplyBudgetGroundFloorOverBudget(t *testing.T) {
 	routes := make([]models.GroundRoute, 3)
 	for i := range routes {
 		routes[i] = models.GroundRoute{Provider: "flixbus", Type: "bus", Price: float64(10 + i), Currency: "EUR",
-			BookingURL: budgetTransferURL(i) + "?pad=" + strings.Repeat("u", 60_000)}
+			BookingURL: budgetTransferURL(i) + "?pad=" + strings.Repeat("u", 210_000)}
 	}
 	stubGroundRoutes(t, routes)
-	assertBoundedFloorError(t, callSearchGround(t, groundContractArgs))
+	got := callSearchGround(t, mergeArgs(groundContractArgs, map[string]any{"compact": false}))
+	if got.isError || got.structured["truncated"] != true || got.structured["next_page_token"] == nil {
+		t.Fatalf("missing shortened route or continuation: %.300s", got.userText)
+	}
+	assertFullSearchSummary(t, got)
 }

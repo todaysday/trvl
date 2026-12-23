@@ -166,22 +166,13 @@ func handleSearchCars(ctx context.Context, args map[string]any, elicit ElicitFun
 		return nil, nil, err
 	}
 
-	summary := buildCarSearchSummary(result, opts)
 	if result != nil {
 		captureSellers(ctx, result.Offers)
 	}
 	if result == nil {
 		return nil, nil, fmt.Errorf("no rental car result")
 	}
-	keepResults(ctx, "offers", result.Offers)
-	return fitSearchReply(result.Offers, dropTail[models.CarOffer](nil), func(shown []models.CarOffer, trimmed bool) (string, any) {
-		if !trimmed {
-			return summary, result
-		}
-		view := *result
-		view.Offers, view.Count = shown, len(shown)
-		return buildCarSearchSummary(&view, opts) + budgetNote(len(shown), len(result.Offers), "cars", "vehicle_class or max_price"), &view
-	})
+	return nil, result, nil
 }
 
 func buildCarSearchSummary(result *models.CarSearchResult, opts cars.SearchOptions) string {

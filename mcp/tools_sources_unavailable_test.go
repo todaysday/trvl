@@ -27,7 +27,7 @@ func TestMCPSourceUnavailableKeepsStructuredEvidence(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.args["sources"] = []any{tc.source}
-			content, structured, err := tc.handler(context.Background(), tc.args, nil, nil, nil)
+			content, structured, err := NewServer().wrapHandler("search_"+tc.name, tc.handler)(context.Background(), tc.args, nil, nil, nil)
 			if err != nil {
 				t.Fatalf("provider outcome became a tool error: %v", err)
 			}

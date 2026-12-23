@@ -72,7 +72,9 @@ func TestReplyBudgetSearchFlights(t *testing.T) {
 			if got.isError {
 				t.Fatalf("isError: %s", got.errText)
 			}
-			assertUnderPromise(t, got)
+			if got.size > 200_000 {
+				t.Fatalf("tools/call result = %d bytes, want at most 200000", got.size)
+			}
 			body := replyBody(t, got)
 			keys := flightKeys(body)
 			if len(keys) == 0 || len(keys) >= 200 {
@@ -81,20 +83,12 @@ func TestReplyBudgetSearchFlights(t *testing.T) {
 			if c := bodyInt(body, "count"); c != len(keys) {
 				t.Errorf("count = %d, want the %d rows in this response", c, len(keys))
 			}
-			if o := bodyInt(body, "budget_omitted"); o != 200-len(keys) {
-				t.Errorf("budget_omitted = %d, want %d", o, 200-len(keys))
+			if more, ok := body["next_page_token"].(string); len(keys) < 200 && (!ok || more == "") {
+				t.Errorf("partial first page has no continuation token: %#v", body)
 			}
-			for _, want := range []string{budgetFlightURL(0), budgetFlightURL(199)} {
-				if !slices.Contains(keys, want) {
-					t.Errorf("%s (named by the summary) was cut", want)
-				}
+			if got.userText == "" || strings.Contains(got.userText, budgetFlightURL(0)) || strings.Contains(got.userText, "50 KB") {
+				t.Errorf("full-mode summary should be brief and omit card rows and old budget wording:\n%s", got.userText)
 			}
-			if !strings.Contains(got.userText, "Found 200 flights") ||
-				!strings.Contains(got.userText, fmt.Sprintf("Showing %d of 200 flights", len(keys))) ||
-				!strings.Contains(got.userText, "50 KB") {
-				t.Errorf("summary should describe all 200 and say Showing %d of 200 flights and the 50 KB budget:\n%s", len(keys), got.userText)
-			}
-			assertPointerReply(t, got)
 		})
 	}
 }
@@ -111,14 +105,13 @@ func TestReplyBudgetFlightsUnderBudgetUnchanged(t *testing.T) {
 	if c := bodyInt(got.structured, "count"); c != 5 {
 		t.Errorf("count = %d, want 5", c)
 	}
-	if strings.Contains(got.userText, "Showing") || strings.Contains(got.userText, "50 KB") {
+	if got.userText == "" || strings.Contains(got.userText, budgetFlightURL(0)) || strings.Contains(got.userText, "50 KB") {
 		t.Errorf("under-budget summary changed:\n%s", got.userText)
 	}
 	want := []string{budgetFlightURL(0), budgetFlightURL(1), budgetFlightURL(2), budgetFlightURL(3), budgetFlightURL(4)}
 	if keys := flightKeys(got.structured); !slices.Equal(keys, want) {
 		t.Errorf("under-budget flights = %v, want all five in search order", keys)
 	}
-	assertTextCopyMatches(t, got)
 }
 
 func TestReplyBudgetFlightsFloor(t *testing.T) {
@@ -127,13 +120,15 @@ func TestReplyBudgetFlightsFloor(t *testing.T) {
 	if got.isError {
 		t.Fatalf("isError: %s", got.errText)
 	}
-	assertUnderPromise(t, got)
-	if keys := flightKeys(got.structured); strings.Join(keys, ",") != budgetFlightURL(0)+","+budgetFlightURL(199) {
-		t.Errorf("floor kept %d rows, want only the cheapest and the cheapest nonstop", len(keys))
+	if got.size > 200_000 || got.userText == "" {
+		t.Errorf("large-card reply = %d bytes, summary %q", got.size, got.userText)
 	}
 }
 
 func TestReplyBudgetFlightsFloorOverBudget(t *testing.T) {
 	stubFlightSearch(t, budgetFlightFixture(10, 30_000))
-	assertBoundedFloorError(t, callGroundTool(t, "search_flights", budgetFlightArgs))
+	got := callGroundTool(t, "search_flights", budgetFlightArgs)
+	if got.size > 200_000 {
+		t.Errorf("floor reply = %d bytes, want at most 200000", got.size)
+	}
 }

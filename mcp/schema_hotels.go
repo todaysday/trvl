@@ -10,7 +10,7 @@ func hotelSearchOutputSchema() interface{} {
 		"type": "object",
 		"properties": map[string]interface{}{
 			"success": schemaBool(),
-			"count":   schemaIntDesc("Hotels in this response; budget_omitted counts the rows the 50 KB result budget left out."),
+			"count":   schemaIntDesc("Hotels in this response; budget_omitted counts the rows the page limit left out."),
 			"hotels": schemaArray(map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{

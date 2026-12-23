@@ -25,7 +25,7 @@ type CarOffer struct {
 	Dropoff          CarEndpoint `json:"dropoff"`
 	Price            float64     `json:"price"`
 	Currency         string      `json:"currency"`
-	TaxesAndFees     float64     `json:"taxes_and_fees,omitempty"`
+	TaxesAndFees     *float64    `json:"taxes_and_fees,omitempty"`
 	FreeCancellation *bool       `json:"free_cancellation,omitempty"`
 	UnlimitedMileage *bool       `json:"unlimited_mileage,omitempty"`
 	BookingURL       string      `json:"booking_url,omitempty"`

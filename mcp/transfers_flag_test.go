@@ -51,7 +51,7 @@ func TestTransfersFlag_GroundAndRouteReplies(t *testing.T) {
 // The compacted search_ground route keeps the flag only when it is set.
 func TestCompactGroundRoute_TransfersFlag(t *testing.T) {
 	for _, set := range []bool{false, true} {
-		b, err := json.Marshal(compactGroundRoute(models.GroundRoute{Provider: "oebb", Type: "train", TransfersUnknown: set}))
+		b, err := json.Marshal((groundDisplayOptions{}).route(models.GroundRoute{Provider: "oebb", Type: "train", TransfersUnknown: set}))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -19,12 +19,11 @@ func travelTool() ToolDef {
 	return ToolDef{
 		Name:  "travel",
 		Title: "Run additional travel tools",
-		Description: "Use all_tools_list to discover tools. Run by intent and params. Use action describe with an intent for its full schema. " +
-			"Other capabilities include transfers, routes, weather, visas, trip planning, price watches and preferences. " +
-			"Use search_accommodations for room offers or search_hotels for discovery. Searches request USD where supported. Check each quote currency. " +
-			"search_flights needs destination and departure_date (YYYY-MM-DD), origin optional (IATA code or known city). " +
-			"search_ground needs from, to and date (YYYY-MM-DD). " +
-			"Use providers_list for sources and sellers, list_filters for parameters and list_amenities for lodging. " + untrustedTextGuidance,
+		Description: "Discover via all_tools_list. Supply intent and params. Use action describe for schema. " +
+			"search_accommodations for rooms, search_hotels for discovery. Check quote currency. " +
+			"search_flights needs destination and departure_date, origin optional. search_ground needs from, to and date. Dates YYYY-MM-DD. " +
+			"Search defaults to TSV text. compact=false puts cards in structuredContent.result. Pass next_page_token to search_page as page_token. " +
+			"See providers_list, list_filters and list_amenities. " + untrustedTextGuidance,
 		InputSchema: InputSchema{
 			Type: "object",
 			Properties: map[string]Property{
@@ -48,6 +47,10 @@ func travelTool() ToolDef {
 		},
 		OutputSchema: map[string]interface{}{
 			"type": "object",
+			"allOf": []any{map[string]any{
+				"if":   map[string]any{"properties": map[string]any{"dispatched_to": map[string]any{"const": "search_accommodations"}}, "required": []string{"dispatched_to"}},
+				"then": map[string]any{"properties": map[string]any{"result": map[string]any{"allOf": []any{fullAccommodationOffersCondition()}}}},
+			}},
 			"properties": map[string]interface{}{
 				"query":         schemaString(),
 				"intent":        schemaString(),
@@ -406,7 +409,6 @@ func (s *Server) handleTravel(ctx context.Context, args map[string]any, elicit E
 	}
 	notes := routerNotes(def, renamed, unrecognized)
 
-	content, structured, err := handler(ctx, params, elicit, sampling, progress)
 	result := travelSmartResult{
 		// Normalize before redacting: the reply sanitizer strips hidden
 		// characters later, and a key or URL split by a zero-width character
@@ -418,8 +420,17 @@ func (s *Server) handleTravel(ctx context.Context, args map[string]any, elicit E
 		Params:             redactSecretParams(sanitizeParamTree(params)),
 		Renamed:            renamed,
 		UnrecognizedParams: unrecognized,
-		Result:             structured,
 	}
+	if supportsCompact(target) || target == "search_page" {
+		route := &searchRoute{envelope: result}
+		if notes != "" {
+			route.extra = append(route.extra, ContentBlock{Type: "text", Text: notes})
+		}
+		route.extra = s.addResourceLinks(route.extra, args)
+		ctx = context.WithValue(ctx, searchRouteKey{}, route)
+	}
+	content, structured, err := handler(ctx, params, elicit, sampling, progress)
+	result.Result = structured
 	if target == "get_details" && (params["items"] != nil || params["detail_ids"] != nil) {
 		// The batch already preserves the ordering. Do not duplicate large links.
 		result.Params = nil

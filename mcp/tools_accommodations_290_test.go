@@ -130,7 +130,11 @@ func TestAccommodationOslobDiscovery(t *testing.T) {
 		got := callGroundTool(t, "search_accommodations", args)
 		seen := map[string]map[string]bool{"offers": {}, "candidates": {}}
 		for step := 0; ; step++ {
-			assertUnderPromise(t, got)
+			if compact {
+				assertCompactLimits(t, got)
+			} else {
+				assertSearchResultUnder200K(t, got)
+			}
 			body := replyBody(t, got)
 			if bodyInt(body, "matching_count") > 0 || bodyInt(body, "booking_ready_count") > 0 {
 				t.Fatal("property estimate became a verified match")
@@ -139,7 +143,13 @@ func TestAccommodationOslobDiscovery(t *testing.T) {
 				t.Fatalf("page %d: %v", step, got.errText)
 			}
 			for section, field := range map[string]string{"offers": "property_name", "candidates": "name"} {
-				for _, name := range rowNames(body, section, field) {
+				names := rowNames(body, section, field)
+				if compact {
+					for _, row := range compactSectionRows(got.userText, section) {
+						names = append(names, row[field])
+					}
+				}
+				for _, name := range names {
 					if name == "" || seen[section][name] {
 						t.Fatalf("duplicate or blank %s: %s", section, name)
 					}
