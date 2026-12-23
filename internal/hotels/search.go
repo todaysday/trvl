@@ -102,7 +102,8 @@ const DefaultDatedSort = "total_price"
 
 // HotelSearchOptions configures a hotel search.
 type HotelSearchOptions struct {
-	SeparateUnverified bool
+	HostelworldInventory string
+	SeparateUnverified   bool
 	// Per-provider local report. Never shared across concurrent providers.
 	pageCoverage *hotelPageCoverage
 	// A name search with an explicit city uses this for free-text backends.
@@ -441,7 +442,7 @@ googleSearch:
 	// successful probe. Zero results without an error counts as success.
 	addAux := func(id, name, source string, search func(context.Context, string, HotelSearchOptions) ([]models.HotelResult, error)) {
 		var timeout time.Duration
-		if id == "trivago" || id == "wunderflats" || id == "blueground" {
+		if id == "hostelworld" || id == "trivago" || id == "wunderflats" || id == "blueground" {
 			timeout = sharedHotelSearchTimeout
 		} else if id == "agoda" && opts.MaxPages > 1 {
 			timeout = time.Duration(min(opts.MaxPages, 5)) * hotelAuxProviderTimeout
@@ -504,6 +505,7 @@ googleSearch:
 		})
 	}
 
+	addAux("hostelworld", "Hostelworld", "hostelworld", SearchHostelworld)
 	addAux("trivago", "Trivago", "", SearchTrivago)
 
 	// HomeToGo vacation-rental aggregator (Airbnb/Vrbo/Booking + local hosts).
@@ -617,7 +619,7 @@ googleSearch:
 
 	// External providers (user-configured via configure_provider MCP tool).
 	// This includes any provider the user has set up: Booking.com, Airbnb,
-	// Hostelworld, VRBO, etc. — all configured through the provider system.
+	// VRBO and other external sources — all configured through the provider system.
 	if eprt := getExternalProviderRuntime(); eprt != nil && sources.AnyRuntime(opts.Sources) {
 		auxTasks = append(auxTasks, hotelAuxTask{id: "external", name: "Configured hotel providers", run: func(providerCtx context.Context) hotelAuxOutcome {
 			lat, lon, err := ResolveLocation(providerCtx, location)

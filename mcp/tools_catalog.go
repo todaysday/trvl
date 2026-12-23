@@ -222,7 +222,7 @@ func channelKind(id string) string {
 		return "group"
 	case "openstreetmap-hotels":
 		return "directory"
-	case "hostelworld", "vrbo", "sncf":
+	case "vrbo", "sncf":
 		return "unavailable"
 	default:
 		return "direct"
@@ -239,7 +239,7 @@ func (s *Server) configurationStatus(id string) string {
 			return "configured"
 		}
 		return "requires_key"
-	case "hostelworld", "vrbo":
+	case "vrbo":
 		return "not_implemented"
 	case "sncf":
 		return "status_only"
@@ -311,6 +311,8 @@ func searchFilters(c sources.Category, id string) []string {
 			fields = dated + " rooms children_ages min_price max_price stars min_rating free_cancellation refundable_required"
 		case "booking":
 			fields = dated + " rooms children_ages sort"
+		case "hostelworld":
+			fields = dated + " hostelworld_inventory max_pages sort"
 		case "expedia", "airbnb":
 			fields = dated
 		case "anyplace":

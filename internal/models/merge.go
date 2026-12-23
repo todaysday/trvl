@@ -55,6 +55,10 @@ func MergeHotelResults(sources ...[]HotelResult) []HotelResult {
 			match := -1
 			for i := range result {
 				existing := &result[i]
+				// A shared property ID does not make a dorm bed and a private room interchangeable.
+				if existing.HostelworldInventory != h.HostelworldInventory {
+					continue
+				}
 				sameRef, conflict := sourceRefMatch(existing.SourceRefs, h.SourceRefs)
 				if conflict {
 					continue

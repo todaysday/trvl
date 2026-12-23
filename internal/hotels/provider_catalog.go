@@ -1,11 +1,12 @@
 package hotels
 
 // marketedKeylessProviderNames lists the hotel sources a default search runs
-// with no API key or setup. Expedia needs an endpoint; Airbnb and Hostelworld
-// are catalog providers that run only once configured, so they stay out.
+// with no API key or setup. Expedia needs an endpoint; Airbnb is a catalog
+// provider that runs only once configured.
 var marketedKeylessProviderNames = []string{
 	"google_hotels",
 	"trivago",
+	"hostelworld",
 	"hometogo",
 	"anyplace",
 	"uniplaces",

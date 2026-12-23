@@ -9,14 +9,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: travelmcp-binaries-2.0.0.18
+  group: travelmcp-binaries-2.0.0.19
   cancel-in-progress: false
 
 env:
   SOURCE_COMMIT: ${{ github.sha }}
   RELEASE_REPOSITORY: todaysday/trvl
-  RELEASE_VERSION: 2.0.0-travelmcp.18
-  RELEASE_TAG: trvl-fork-2.0.0.18
+  RELEASE_VERSION: 2.0.0-travelmcp.19
+  RELEASE_TAG: trvl-fork-2.0.0.19
   GOTOOLCHAIN: local
   CGO_ENABLED: "0"
   TRVL_NO_BROWSER_COOKIES: "1"

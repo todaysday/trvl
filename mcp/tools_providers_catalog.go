@@ -88,27 +88,6 @@ var availableProviders = []providerSuggestion{
 		ConfigSkeleton: skeletonGraphQLHeaders(),
 	},
 	{
-		ID:          "hostelworld",
-		Name:        "Hostelworld",
-		Category:    "hotels",
-		Description: "Hostels and budget accommodation worldwide.",
-		AuthPattern: "rest_apikey",
-		AuthHint: "REST API with API key from page source. Global coverage (100+ cities).\n" +
-			"Reference: search GitHub for 'hostelworld api' or 'hostelworld-api'\n" +
-			"  - Look for src/client.ts or similar for the API base URL and endpoints\n" +
-			"  - Auth: APIGEE API key extracted from homepage HTML via regex APIGEE_KEY:\"([^\"]+)\"\n" +
-			"  - City IDs: numeric (e.g. Paris=14, London=3, Bangkok=149, Tokyo=452, New York=13, Sydney=81)\n" +
-			"  - Resolve city IDs: visit hostelworld.com/hostels/CityName, extract id= from map link\n" +
-			"  - Coverage: Europe, Asia-Pacific, Americas, Middle East/Africa, Oceania\n" +
-			"  - Rating: 0-100 scale, set rating_scale: 0.1 to normalize to 0-10\n" +
-			"  - Note: REST API, results in .properties[] array",
-		Reference:      "search GitHub for hostelworld api",
-		TosURL:         "https://www.hostelworld.com/securityprivacy/terms-and-conditions",
-		TLS:            "standard",
-		RateLimit:      "1 req/s",
-		ConfigSkeleton: skeletonHostelworld(),
-	},
-	{
 		ID:          "tripadvisor",
 		Name:        "TripAdvisor",
 		Category:    "reviews",
@@ -263,34 +242,6 @@ func skeletonRESTAPIKey() map[string]any {
 		},
 		"query_params": map[string]any{
 			"FILL_location_param": "${location}",
-			"FILL_checkin_param":  "${checkin}",
-			"FILL_checkout_param": "${checkout}",
-			"FILL_guests_param":   "${guests}",
-			"FILL_currency_param": "${currency}",
-		},
-		"response_mapping": skeletonResponseMapping(),
-	}
-}
-
-func skeletonHostelworld() map[string]any {
-	return map[string]any{
-		"auth": map[string]any{
-			"type":          "preflight",
-			"preflight_url": "FILL: Hostelworld search page URL (e.g. https://www.hostelworld.com/hostels/paris)",
-			"extractions": map[string]any{
-				"api_key": map[string]any{
-					"pattern":  "FILL: regex to extract API key from page source",
-					"variable": "api_key",
-				},
-			},
-		},
-		"endpoint": "FILL: REST API endpoint (e.g. https://api.hostelworld.com/v2/properties/)",
-		"method":   "GET",
-		"headers": map[string]any{
-			"FILL_key_header": "${api_key}",
-		},
-		"query_params": map[string]any{
-			"FILL_city_id_param":  "FILL: numeric city_id (Paris=14, London=3, Bangkok=149, Tokyo=452, New York=13, Sydney=81)",
 			"FILL_checkin_param":  "${checkin}",
 			"FILL_checkout_param": "${checkout}",
 			"FILL_guests_param":   "${guests}",

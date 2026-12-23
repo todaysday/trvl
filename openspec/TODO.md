@@ -10,3 +10,4 @@
 - Search response pages — verify the released engine through TravelMCP in OpenCode, Muse and ChatGPT when the rollout is authorized.
 - Verify stay budget snapshots and provider currency bounds against TravelMCP openspec/changes/require-stay-price-bounds before release. HomeToGo changes and live requests remain deferred.
 - Verify published .18 archives and the deployed gateway against their source revisions. Keep HomeToGo paused until the scheduled manual recheck.
+- [ ] On the next Hostelworld release, verify the published binary against a live city with more than 100 properties. Multi-page provider traversal currently has fixture coverage. Keep average prices provisional until actual room capacity, availability and taxes can be checked.

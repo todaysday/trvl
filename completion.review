@@ -20,3 +20,6 @@ Code Simplifier — checked explicit stops, cursor failure and narrow saturation
 Code Simplifier — removed median splitting. Offline Trivago band and stop tests passed.
 Code Simplifier — reviewed monthly bounds, repeated pages and sequential shortfall recovery. Focused catalogue tests passed. HomeToGo remains deferred.
 Code Simplifier — .18 release configuration and guide only. No runtime symbols changed. Checked the staged scope manually because GitNexus is unavailable. All ten short package suites and the guarded gateway tests passed.
+
+Hostelworld — fixed synthetic room offers from property averages. Regression test failed for beds and rooms before the fix and passed afterwards. Live Paris (2027-03-10 to 2027-03-15, two adults, USD 45–150 nightly) returned 30 bed rates and 35 private rates across 50 properties, 65 candidates and zero verified offers. Both paged compact searches preserved all 65 distinct detail IDs and the full result's URL, category and price tuples.
+Code Simplifier — reviewed Hostelworld paging, party prices, inventory selection, synthetic-room exclusion and .19 workflow. Short tests passed for hotels, models, sources and mcp.

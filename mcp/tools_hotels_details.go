@@ -657,6 +657,10 @@ func roomTypeFromSearchRoom(hotel models.HotelResult, room models.Room, need mod
 }
 
 func propertyLevelRoomsFromHotelSources(hotel models.HotelResult, need models.AccommodationNeed, checkedAt time.Time) []hotels.RoomType {
+	// Hostelworld averages describe separate inventory categories, not a specific room.
+	if hotel.HostelworldInventory != "" {
+		return nil
+	}
 	rooms := make([]hotels.RoomType, 0, len(hotel.Sources))
 	for _, source := range hotel.Sources {
 		// A monthly rent is not a stay total (#802): it stays on the

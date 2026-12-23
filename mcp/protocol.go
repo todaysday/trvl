@@ -146,6 +146,7 @@ type Property struct {
 	Type        string    `json:"type"`
 	Description string    `json:"description,omitempty"`
 	Items       *Property `json:"items,omitempty"`
+	Enum        []string  `json:"enum,omitempty"`
 	Default     any       `json:"default,omitempty"`
 }
 

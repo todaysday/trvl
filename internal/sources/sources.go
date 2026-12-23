@@ -186,7 +186,7 @@ func ContextKey(ctx context.Context) string { return Key(From(ctx)) }
 // AnyRuntime tells the hotel pipeline whether native configured providers may
 // contribute. The runtime applies the individual filter again before dispatch.
 func AnyRuntime(names []string) bool {
-	for _, name := range []string{"external", "airbnb", "booking", "hostelworld", "vrbo", "openstreetmap-hotels"} {
+	for _, name := range []string{"external", "airbnb", "booking", "vrbo", "openstreetmap-hotels"} {
 		if Allows(names, name) {
 			return true
 		}

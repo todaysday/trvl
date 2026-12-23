@@ -349,7 +349,7 @@ func persistPageDetails(page map[string]any) bool {
 
 func shortSearchCard(row map[string]any) map[string]any {
 	short := map[string]any{"detail_id": row["detail_id"], "truncated": true}
-	for _, k := range []string{"name", "property_name", "vehicle_name", "title", "type", "provider", "duration", "stops", "price", "total_price", "currency", "price_reason", "criteria_matched", "booking_ready", "final_trip_cost_ready"} {
+	for _, k := range []string{"name", "property_name", "vehicle_name", "title", "type", "provider", "duration", "stops", "price", "total_price", "currency", "price_reason", "hostelworld_inventory", "criteria_matched", "booking_ready", "final_trip_cost_ready"} {
 		if v, ok := row[k]; ok && encodedSize(v) < 1024 {
 			short[k] = v
 		}

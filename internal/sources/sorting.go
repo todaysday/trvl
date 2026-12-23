@@ -135,6 +135,9 @@ func HotelSortCapabilities(source string) HotelSortingCapabilities {
 		add("price", "desc", "highToLow", "advertised_minimum_monthly_rent")
 		add("newest", "desc", "mostRecent", "")
 		cap.Limitations = []string{"source_order_values_describe_dated_route", "native_price_uses_advertised_minimum_not_selected_date_rent"}
+	case "hostelworld":
+		add("price", "asc", "price", "lowest_average_price_per_night")
+		cap.Limitations = []string{"source_price_may_be_per_bed", "no_native_descending_price"}
 	case "agoda":
 		add("price", "asc", "Price/Asc", "source_advertised_price")
 		add("price", "desc", "Price/Desc", "source_advertised_price")

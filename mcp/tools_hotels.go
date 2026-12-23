@@ -97,6 +97,15 @@ func buildHotelSearchRequest(args map[string]any) (hotelSearchRequest, error) {
 	location := models.ResolveLocationName(argString(args, "location"))
 	checkIn := argString(args, "check_in")
 	checkOut := argString(args, "check_out")
+	hostelworldInventory := "both"
+	if value, provided := args["hostelworld_inventory"]; provided && sources.Allows(selected, "hostelworld") {
+		switch value {
+		case "beds", "rooms", "both":
+			hostelworldInventory = value.(string)
+		default:
+			return hotelSearchRequest{}, fmt.Errorf("hostelworld_inventory must be beds, rooms, or both")
+		}
+	}
 
 	if location == "" || checkIn == "" || checkOut == "" {
 		return hotelSearchRequest{}, fmt.Errorf("location, check_in, and check_out are required")
@@ -150,6 +159,7 @@ func buildHotelSearchRequest(args map[string]any) (hotelSearchRequest, error) {
 	}
 
 	opts := hotels.HotelSearchOptions{
+		HostelworldInventory:        hostelworldInventory,
 		Sources:                     selected,
 		HotelsCombinedSites:         argStringSlice(args, "hotelscombined_sites"),
 		HotelsCombinedExcludedSites: argStringSlice(args, "hotelscombined_excluded_sites"),

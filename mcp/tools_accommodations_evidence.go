@@ -260,7 +260,7 @@ func normalizeAccommodationSearchArgs(args map[string]any) map[string]any {
 			out["room_type"] = "entire_home"
 		case models.AccommodationTypePrivateRoom:
 			out["room_type"] = "private_room"
-		case models.AccommodationTypeSharedRoom:
+		case models.AccommodationTypeSharedRoom, models.AccommodationTypeHostelBed:
 			out["room_type"] = "shared_room"
 		case models.AccommodationTypeHotelRoom:
 			out["room_type"] = "hotel_room"
@@ -343,16 +343,17 @@ func appendAccommodationSearchAmenity(value any, amenity string) any {
 
 func accommodationCandidateFromHotel(hotel models.HotelResult) accommodationCandidate {
 	candidate := accommodationCandidate{
-		Sources:             append([]models.PriceSource(nil), hotel.Sources...),
-		UnverifiedAmenities: append([]string(nil), hotel.UnverifiedAmenities...),
-		SourceRefs:          append([]models.SourceRef(nil), hotel.SourceRefs...),
-		HeadlineProvider:    hotel.HeadlineProvider,
-		Name:                hotel.Name,
-		HotelID:             hotel.HotelID,
-		Rating:              hotel.Rating,
-		ReviewCount:         hotel.ReviewCount,
-		Stars:               hotel.Stars,
-		NightlyPrice:        hotel.NightlyPrice, TotalPrice: hotel.TotalPrice,
+		Sources:              append([]models.PriceSource(nil), hotel.Sources...),
+		UnverifiedAmenities:  append([]string(nil), hotel.UnverifiedAmenities...),
+		SourceRefs:           append([]models.SourceRef(nil), hotel.SourceRefs...),
+		HeadlineProvider:     hotel.HeadlineProvider,
+		Name:                 hotel.Name,
+		HotelID:              hotel.HotelID,
+		HostelworldInventory: hotel.HostelworldInventory,
+		Rating:               hotel.Rating,
+		ReviewCount:          hotel.ReviewCount,
+		Stars:                hotel.Stars,
+		NightlyPrice:         hotel.NightlyPrice, TotalPrice: hotel.TotalPrice,
 		PriceScope: hotel.PriceScope, PriceDerived: hotel.PriceDerived,
 		LeadInPrice:     hotel.Price,
 		Currency:        hotel.Currency,

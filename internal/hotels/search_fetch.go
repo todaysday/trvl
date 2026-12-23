@@ -84,7 +84,7 @@ func hotelSearchKey(location string, opts HotelSearchOptions) string {
 	// page, even in a mixed search with other sources.
 	bridge := (len(opts.Sources) > 0 || config != "none") &&
 		(sources.Allows(opts.Sources, "openbnb") || sources.Allows(opts.Sources, "pricewin"))
-	preserveCap := bridge || sources.Allows(opts.Sources, "trivago") || sources.Allows(opts.Sources, "blueground") || sources.Allows(opts.Sources, "wunderflats")
+	preserveCap := bridge || sources.Allows(opts.Sources, "hostelworld") || sources.Allows(opts.Sources, "trivago") || sources.Allows(opts.Sources, "blueground") || sources.Allows(opts.Sources, "wunderflats")
 	onePageDefault := sources.Allows(opts.Sources, "flatio") || allowsMonthly(opts) &&
 		(sources.Allows(opts.Sources, "housinganywhere") || sources.Allows(opts.Sources, "blueground") ||
 			sources.Allows(opts.Sources, "landing") || sources.Allows(opts.Sources, "spotahome"))

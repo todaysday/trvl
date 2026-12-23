@@ -14,6 +14,7 @@ import (
 // provider tests that need live or mock-server calls restore the flags
 // themselves (or use their own mock transport).
 func TestMain(m *testing.M) {
+	hostelworldEnabled = false
 	trivagoEnabled = false
 	hometogoEnabled = false
 	anyplaceEnabled = false

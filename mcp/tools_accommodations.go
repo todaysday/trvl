@@ -55,6 +55,7 @@ type accommodationCandidate struct {
 	AmenityMatchStatus     string                 `json:"amenity_match_status,omitempty"`
 	Name                   string                 `json:"name"`
 	HotelID                string                 `json:"hotel_id,omitempty"`
+	HostelworldInventory   string                 `json:"hostelworld_inventory,omitempty"`
 	Rating                 float64                `json:"rating,omitempty"`
 	ReviewCount            int                    `json:"review_count,omitempty"`
 	Stars                  int                    `json:"stars,omitempty"`
@@ -180,19 +181,23 @@ func accommodationSearchOutputSchema() interface{} {
 			"candidates": schemaArray(map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
-					"name":         schemaString(),
-					"hotel_id":     schemaString(),
-					"rating":       schemaNum(),
-					"review_count": schemaInt(),
-					"stars":        schemaInt(),
-					"sources":      schemaArray(schemaObject()),
-					"source_refs":  schemaArray(sourceReferenceSchema()),
+					"name":                  schemaString(),
+					"hotel_id":              schemaString(),
+					"hostelworld_inventory": schemaStringDesc("Hostelworld inventory represented by this separate provisional property candidate: beds or rooms. Room identity and availability still require verification."),
+					"rating":                schemaNum(),
+					"review_count":          schemaInt(),
+					"stars":                 schemaInt(),
+					"sources":               schemaArray(schemaObject()),
+					"source_refs":           schemaArray(sourceReferenceSchema()),
 
 					"headline_provider":         schemaString(),
 					"unverified_amenities":      schemaStringArray(),
 					"relaxed_amenities":         schemaStringArrayDesc("Requested filters relaxed on the OpenBNB listing."),
 					"amenity_match_status":      schemaStringDesc("OpenBNB's match status for requested amenities."),
 					"lead_in_price":             schemaNumDesc("Discovery-only property-level price. Do not rank as a final booking quote."),
+					"nightly_price":             schemaNumDesc("Provisional party-wide nightly price after stay pricing; room choice remains unverified."),
+					"total_price":               schemaNumDesc("Provisional party-wide stay price after stay pricing; room choice and extra charges remain unverified."),
+					"price_scope":               schemaStringDesc("Scope of displayed property price, such as entire_party."),
 					"currency":                  schemaString(),
 					"address":                   schemaString(),
 					"property_type":             schemaString(),
@@ -390,7 +395,7 @@ func handleSearchAccommodations(ctx context.Context, args map[string]any, elicit
 				nativeID := hotels.NativeHotelID(hotel)
 				entityKey := hotels.GoogleRoomKey(ctx, hotel, req.Options.Rooms)
 				rooms := searchInventoryRooms
-				if (nativeID != "" || entityKey != "") && nativeHotelDetailsSelected(ctx) && lookupCtx.Err() == nil {
+				if hotel.HostelworldInventory == "" && (nativeID != "" || entityKey != "") && nativeHotelDetailsSelected(ctx) && lookupCtx.Err() == nil {
 					availability, err := getRoomAvailabilityWithOptsFunc(lookupCtx, hotels.RoomSearchOptions{
 						HotelID:         nativeID,
 						GoogleEntityKey: entityKey,

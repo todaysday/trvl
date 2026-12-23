@@ -456,6 +456,16 @@ the 0–10 scale are 7, 8 and 9. Check `ordering_by_source` for actual coverage.
 of a property name. Source-specific filters affect only supporting channels.
 Use `list_amenities` to see which amenities Google accepts.
 
+Use `sources: ["hostelworld"]` for a dated Hostelworld search. In both
+`search_hotels` and `search_accommodations`, set `hostelworld_inventory` to
+`beds` for dorm beds, `rooms` for private rooms, or `both` (default).
+This selection applies only to Hostelworld. Read each row's inventory type.
+A property can appear once per type. The nightly budget covers the party.
+A bed rate is multiplied by the adult count. A private room rate covers
+one room. Check capacity, availability and taxes on the property page.
+These are provisional average rates for the requested dates. Hostelworld
+is skipped for children, infants or multiple rooms.
+
 ## OpenBNB dates and search controls
 
 A dated OpenBNB quote may contain both an interim price and a precise final line. Check tax and fee evidence separately. Rounding, conflicting amounts, estimates or possible extra charges prevent a final cost claim even when the property is available.
