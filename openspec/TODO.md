@@ -9,3 +9,4 @@
 - For each later engine release, publish both verified architecture archives before updating the TravelMCP Dockerfile release, source commit and checksums together.
 - Search response pages — verify the released engine through TravelMCP in OpenCode, Muse and ChatGPT when the rollout is authorized.
 - Verify stay budget snapshots and provider currency bounds against TravelMCP openspec/changes/require-stay-price-bounds before release. HomeToGo changes and live requests remain deferred.
+- Verify published .18 archives and the deployed gateway against their source revisions. Keep HomeToGo paused until the scheduled manual recheck.

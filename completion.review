@@ -19,3 +19,4 @@ Code Simplifier — reviewed price ties, incomparable currencies and explicit or
 Code Simplifier — checked explicit stops, cursor failure and narrow saturation. Offline wide and interval fixture produced 382 IDs. Short travelmcp suite passed.
 Code Simplifier — removed median splitting. Offline Trivago band and stop tests passed.
 Code Simplifier — reviewed monthly bounds, repeated pages and sequential shortfall recovery. Focused catalogue tests passed. HomeToGo remains deferred.
+Code Simplifier — .18 release configuration and guide only. No runtime symbols changed. Checked the staged scope manually because GitNexus is unavailable. All ten short package suites and the guarded gateway tests passed.

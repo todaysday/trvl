@@ -418,10 +418,12 @@ currency's decimal precision where known, preserving small positive rates
 that would round to zero. Ranking and calculations use the unrounded
 amounts. An explicitly free fare can still have a price of zero.
 
-A positive `min_price` or `max_price` excludes listings without a usable
-nightly rate. `unpriced_omitted` counts those exclusions in the local
-filter. Priced offers in currencies that could not be converted retain
-their original currency and stay outside the numeric comparison.
+Both `search_hotels` and `search_accommodations` require inclusive nightly
+`min_price` and `max_price` for the entire party. Ask for both bounds.
+Zero is allowed only as the minimum. Currency defaults to USD.
+Read `price_unverified` separately from matches and check `price_reason`.
+OpenBNB follows batches sequentially and supplements a 15-page search
+with price bands of two units per night when the range is wider than two.
 
 For fixed check-in and check-out dates, `search_hotels`,
 `search_hotels_with_details`, `search_accommodations` and the `hotels` CLI
@@ -475,6 +477,8 @@ The following request explores up to two additional windows if moving is possibl
   "check_in": "2027-03-01",
   "check_out": "2027-03-23",
   "sources": ["openbnb"],
+  "min_price": 45,
+  "max_price": 55,
   "guests": 2,
   "amenities": "wifi,kitchen",
   "min_review_count": 5,
@@ -1204,10 +1208,10 @@ out. Search defaults to three pages and accepts up to five. The gateway derives
 TRVL_HOTEL_RENDER_ROUTES and its navigation-capable subset TRVL_HOTEL_PAGINATION_ROUTES
 from the same Gottem route_order. Page N uses the renderer config with a .pageN
 suffix. A renderer returning the wrong active page is skipped. Agoda requests up
-to five native pages. Trivago uses one initial query and up to four additional
-ascending price bands. Its MCP has no sort or page selector. Searches including Trivago with
-price sorting always rank fetched results from lowest to highest.
-Both sources default to one query.
+to five native pages. Agoda defaults to one page. Trivago starts with the full
+range. At 25 cards it tries intervals of two units per night and then one
+for saturated intervals. Explicit page limits cap the calls. Local ranking
+respects supported explicit sort choices.
 Provider-specific booking-site, style, deal and property-type filters only apply
 to HotelsCombined. The booking-site inclusion and exclusion filters cannot be
 combined.
